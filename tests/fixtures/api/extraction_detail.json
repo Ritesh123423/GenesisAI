@@ -1,0 +1,234 @@
+{
+ "evidence_id": "8a4b0d478ca9",
+ "filename": "service_agreement_beta.pdf",
+ "format": {
+  "declared": ".pdf",
+  "detected": ".pdf",
+  "effective": ".pdf",
+  "matches_extension": true,
+  "readable": true,
+  "method": "signature",
+  "detail": "PDF document",
+  "mime_type": "application/pdf"
+ },
+ "contract_version": "1.0",
+ "metadata": {
+  "evidence_id": "8a4b0d478ca9",
+  "filename": "service_agreement_beta.pdf",
+  "sha256": "563ed180a44e10af41d3cf252b81d4c826824274f1a3dd4112866007dc93b702",
+  "version": 1,
+  "document_type": "service_agreement",
+  "document_type_confidence": 0.611,
+  "document_purpose": "Contractual service terms",
+  "candidate_financial_content": [
+   "amount"
+  ],
+  "potential_audit_relevance": "supporting_contract_not_transaction_evidence",
+  "missing_information": [],
+  "parser": "pdf_reader",
+  "parser_version": "1",
+  "extraction_method": "pdftotext",
+  "processing_status": "PARTIAL",
+  "extraction_status": "PARTIAL",
+  "contract_version": "1.0"
+ },
+ "clause_candidates": [
+  {
+   "field_name": "clause_parties",
+   "raw_value": "SERVICE AGREEMENT This Service Agreement is made between Harbour Support Private Limited and Cedar Retail LLP.",
+   "normalized_value": [
+    "Harbour Support Private Limited",
+    "Cedar Retail LLP"
+   ],
+   "transformation": "names following 'between ... and'",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_effective_date",
+   "raw_value": "1. Effective Date. This Agreement takes effect on 1 March 2026.",
+   "normalized_value": "1 March 2026",
+   "transformation": "first matching value in the clause",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_duration",
+   "raw_value": "2. Term. The Agreement continues for a duration of 12 months from the Effective Date.",
+   "normalized_value": "12 months",
+   "transformation": "first matching value in the clause",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_fee",
+   "raw_value": "3. Fees. The Client shall pay a monthly fee of INR 92,500 exclusive of GST.",
+   "normalized_value": "INR 92,500",
+   "transformation": "first matching value in the clause",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_payment_terms",
+   "raw_value": "4. Payment Terms. Each invoice is payable within 15 days of receipt by bank transfer.",
+   "normalized_value": "15 days",
+   "transformation": "first matching value in the clause",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_confidentiality",
+   "raw_value": "5. Confidentiality. Each party shall keep information confidential for five years after termination.",
+   "normalized_value": "five years",
+   "transformation": "first matching value in the clause",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_termination",
+   "raw_value": "6. Termination. Either party may terminate with 60 days written notice.",
+   "normalized_value": "60 days",
+   "transformation": "first matching value in the clause",
+   "confidence": 0.5,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  },
+  {
+   "field_name": "clause_dispute_resolution",
+   "raw_value": "7. Dispute Resolution. Any dispute shall be referred to arbitration seated in Pokhara.",
+   "normalized_value": null,
+   "transformation": "clause quoted verbatim",
+   "confidence": 0.35,
+   "review_required": true,
+   "review_reason": "Clause located by wording; confirm against the document.",
+   "source_location": {
+    "kind": "passage",
+    "page": 1,
+    "sheet": null,
+    "row": null,
+    "column": null,
+    "cell": null,
+    "paragraph": null,
+    "section": null
+   }
+  }
+ ],
+ "field_candidates": [
+  {
+   "field_name": "amount",
+   "raw_value": "92,500",
+   "normalized_value": "92500",
+   "transformation": "currency symbols removed; source sign and separator convention retained; grouping commas removed; debit/credit sign retained",
+   "confidence": 0.6,
+   "review_required": true,
+   "review_reason": "Value was extracted from prose using a nearby monetary label; confirm the complete clause and currency.",
+   "source_location": {
+    "kind": "text_line",
+    "page": null,
+    "sheet": null,
+    "row": 9,
+    "column": null,
+    "cell": null,
+    "table": null,
+    "paragraph": null,
+    "section": "fee",
+    "coordinates": null
+   }
+  }
+ ],
+ "field_candidate_count": 9,
+ "tables": [],
+ "sections": 1,
+ "warnings": [
+  {
+   "code": "table_structure_not_found",
+   "message": "Readable text was extracted, but no reliable table structure was identified.",
+   "location": null,
+   "severity": "review"
+  }
+ ],
+ "validations": [
+  {
+   "code": "extraction_completeness",
+   "status": "passed",
+   "message": "A supported extraction path returned content.",
+   "location": null
+  }
+ ]
+}

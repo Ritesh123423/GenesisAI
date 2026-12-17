@@ -1,0 +1,2 @@
+# GST / VAT / Tax Return vs General Ledger Reconciliation
+Use `custom_reconcile` with `keys: ['invoice_id']` or `keys: ['vendor', 'date']` and `amount_tolerance: 1.0` to compare tax portal filings against GL tax accounts.

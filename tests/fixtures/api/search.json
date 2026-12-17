@@ -1,0 +1,41 @@
+{
+ "query": "arbitration",
+ "page": null,
+ "results": [
+  {
+   "evidence_id": "ab98e0ca51bf",
+   "passage_id": "S111",
+   "page": 6,
+   "sheet": null,
+   "row": null,
+   "paragraph": null,
+   "section": null,
+   "text": "7. Dispute Resolution. Any dispute shall be referred to arbitration seated in Pokhara.",
+   "filename": "service_agreement_alpha.pdf"
+  },
+  {
+   "evidence_id": "8a4b0d478ca9",
+   "passage_id": "S8",
+   "page": 1,
+   "sheet": null,
+   "row": null,
+   "paragraph": null,
+   "section": null,
+   "text": "7. Dispute Resolution. Any dispute shall be referred to arbitration seated in Pokhara.",
+   "filename": "service_agreement_beta.pdf"
+  },
+  {
+   "evidence_id": "a596faa6314e",
+   "passage_id": "S8",
+   "page": 1,
+   "sheet": null,
+   "row": null,
+   "paragraph": null,
+   "section": null,
+   "text": "7. Dispute Resolution. Any dispute shall be referred to arbitration seated in Pokhara.",
+   "filename": "misnamed.csv"
+  }
+ ],
+ "searched_documents": 6,
+ "not_searched": []
+}

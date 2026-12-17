@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Local databases and backups
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Generated files
+uploads/
+outputs/
+reports/
+temp/
+tmp/
+
+# System
+.DS_Store
+.idea/
+.vscode/
+
+# Local data: databases, evidence and generated outputs. Never commit.
+audit_output/
+
+# Local safety copies
+.stage1-backup-*/
+
+# Other environment files; example files stay tracked
+.env.*
+!.env.example
+
+# Client workbooks
+sample_audit_data/

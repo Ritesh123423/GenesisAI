@@ -1,0 +1,38 @@
+{
+ "ok": true,
+ "evidence": {
+  "id": "a596faa6314e",
+  "engagement_id": "6d67dc0feab2",
+  "org_id": "aa17504cf991",
+  "original_filename": "misnamed.csv",
+  "stored_path": "<local>/out/evidence/aa17504cf991/6d67dc0feab2/a596faa6314e_misnamed.csv",
+  "sha256": "563ed180a44e10af41d3cf252b81d4c826824274f1a3dd4112866007dc93b702",
+  "size_bytes": 1421,
+  "extension": ".csv",
+  "category": "General Evidence",
+  "version": 1,
+  "duplicate_of": "8a4b0d478ca9",
+  "processing_status": "PARSED",
+  "validation_error": "",
+  "uploaded_by": "4501c5d38046",
+  "uploaded_at": "2026-12-01T19:14:52.385353+00:00",
+  "metadata": {
+   "columns": [
+    "%PDF-1.4"
+   ],
+   "sample_row_count": 50,
+   "sheet_name": "",
+   "header_row": ""
+  },
+  "format": {
+   "declared": ".csv",
+   "detected": ".pdf",
+   "effective": ".pdf",
+   "matches_extension": false,
+   "readable": true,
+   "method": "signature",
+   "detail": "PDF document",
+   "mime_type": "application/pdf"
+  }
+ }
+}

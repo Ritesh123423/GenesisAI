@@ -1,0 +1,18 @@
+event: clarity
+data: {"session_id": "c12080524c2e45d2bea6ac092b309e74", "target_files": ["service_agreement_beta.pdf"], "evidence_references": [{"evidence_id": "c5c3baec3538", "filename": "service_agreement_beta.pdf", "document_type": "service_agreement", "processing_status": "PARSED", "extraction_status": "PARTIAL", "source_locations": [{"page": 1}], "context_truncated": true, "document_purpose": "Contractual service terms", "potential_audit_relevance": "supporting_contract_not_transaction_evidence", "candidate_financial_fields": ["amount"], "missing_information": []}], "evidence_statuses": [{"evidence_id": "c5c3baec3538", "filename": "service_agreement_beta.pdf", "document_type": "service_agreement", "processing_status": "PARSED", "extraction_status": "PARTIAL", "source_locations": [{"page": 1}], "context_truncated": true, "document_purpose": "Contractual service terms", "potential_audit_relevance": "supporting_contract_not_transaction_evidence", "candidate_financial_fields": ["amount"], "missing_information": []}], "context_truncated": true, "recommended_tools": ["classify_document", "parse_tabular_file", "parse_unstructured_text", "read_document_intelligence", "read_docx", "read_pdf", "read_text"], "lessons_applied": 0, "rag_sources": [], "plan": {"action": "extract", "items": ["parties"], "evidence_ids": ["c5c3baec3538"], "reason_code": "read_request"}, "capability": {"requested": "auto", "applied": "extract", "overridden": false, "reason": null}, "schema_version": 1, "turn_id": "c8de875385f64d10", "seq": 1}
+
+event: status
+data: {"step": 1, "phase": "retrieve", "message": "Reading service_agreement_beta.pdf (1 of 1)\u2026", "document_index": 1, "document_total": 1, "schema_version": 1, "turn_id": "c8de875385f64d10", "seq": 2, "session_id": "c12080524c2e45d2bea6ac092b309e74"}
+
+event: tool_start
+data: {"step": 1, "tool": "read_document_intelligence", "arguments": {"evidence_id": "c5c3baec3538", "question": "Who are the parties?"}, "call_id": "c1", "schema_version": 1, "turn_id": "c8de875385f64d10", "seq": 3, "session_id": "c12080524c2e45d2bea6ac092b309e74"}
+
+event: status
+data: {"step": 1, "phase": "model", "message": "Asking the local model about service_agreement_beta.pdf (1 of 1)\u2026", "document_index": 1, "document_total": 1, "schema_version": 1, "turn_id": "c8de875385f64d10", "seq": 4, "session_id": "c12080524c2e45d2bea6ac092b309e74"}
+
+event: tool_result
+data: {"call_id": "c1", "step": 1, "tool": "read_document_intelligence", "arguments": {"evidence_id": "c5c3baec3538", "question": "Who are the parties?"}, "ok": false, "preview_truncated": false, "preview": {"error": "Could not connect to local Ollama. Check that `ollama serve` is running, then retry."}, "error": "Could not connect to local Ollama. Check that `ollama serve` is running, then retry.", "error_code": "unavailable", "schema_version": 1, "turn_id": "c8de875385f64d10", "seq": 5, "session_id": "c12080524c2e45d2bea6ac092b309e74"}
+
+event: error
+data: {"code": "unavailable", "message": "I retrieved source content, but the local model could not explain it. Could not connect to local Ollama. Check that `ollama serve` is running, then retry.", "session_id": "c12080524c2e45d2bea6ac092b309e74", "coverage": {"complete": false, "documents": [{"evidence_id": "c5c3baec3538", "filename": "service_agreement_beta.pdf", "status": "omitted", "reason_code": "model_failed", "detail": "Could not connect to local Ollama. Check that `ollama serve` is running, then retry."}]}, "retrieved_evidence_ids": ["c5c3baec3538"], "retryable": true, "schema_version": 1, "turn_id": "c8de875385f64d10", "seq": 6}
+

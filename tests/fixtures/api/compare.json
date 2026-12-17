@@ -1,0 +1,375 @@
+{
+ "mode": "deterministic",
+ "review_required": true,
+ "items": [
+  {
+   "key": "parties",
+   "label": "Parties",
+   "comparison": "different",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": [
+      "Northwind Facility Services Private Limited",
+      "Bluepeak Analytics LLP"
+     ],
+     "other_passages": 2,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "SERVICE AGREEMENT This Service Agreement is made between Northwind Facility Services Private Limited and Bluepeak Analytics LLP."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": [
+      "Harbour Support Private Limited",
+      "Cedar Retail LLP"
+     ],
+     "other_passages": 2,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "SERVICE AGREEMENT This Service Agreement is made between Harbour Support Private Limited and Cedar Retail LLP."
+     }
+    }
+   ]
+  },
+  {
+   "key": "effective_date",
+   "label": "Effective date",
+   "comparison": "same",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": "1 March 2026",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "1. Effective Date. This Agreement takes effect on 1 March 2026."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": "1 March 2026",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "1. Effective Date. This Agreement takes effect on 1 March 2026."
+     }
+    }
+   ]
+  },
+  {
+   "key": "duration",
+   "label": "Duration",
+   "comparison": "different",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": "24 months",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 2,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "2. Term. The Agreement continues for a duration of 24 months from the Effective Date."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": "12 months",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "2. Term. The Agreement continues for a duration of 12 months from the Effective Date."
+     }
+    }
+   ]
+  },
+  {
+   "key": "fee",
+   "label": "Fee or rent",
+   "comparison": "different",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": "INR 1,85,000",
+     "other_passages": 0,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 3,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "3. Fees. The Client shall pay a monthly fee of INR 1,85,000 exclusive of GST."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": "INR 92,500",
+     "other_passages": 0,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "3. Fees. The Client shall pay a monthly fee of INR 92,500 exclusive of GST."
+     }
+    }
+   ]
+  },
+  {
+   "key": "payment_terms",
+   "label": "Payment terms",
+   "comparison": "same",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": "15 days",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 4,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "4. Payment Terms. Each invoice is payable within 15 days of receipt by bank transfer."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": "15 days",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "4. Payment Terms. Each invoice is payable within 15 days of receipt by bank transfer."
+     }
+    }
+   ]
+  },
+  {
+   "key": "confidentiality",
+   "label": "Confidentiality",
+   "comparison": "same",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": "five years",
+     "other_passages": 0,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 4,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "5. Confidentiality. Each party shall keep information confidential for five years after"
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": "five years",
+     "other_passages": 0,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "5. Confidentiality. Each party shall keep information confidential for five years after termination."
+     }
+    }
+   ]
+  },
+  {
+   "key": "termination",
+   "label": "Termination",
+   "comparison": "same",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": "60 days",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 5,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "6. Termination. Either party may terminate with 60 days written notice."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": "60 days",
+     "other_passages": 1,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "6. Termination. Either party may terminate with 60 days written notice."
+     }
+    }
+   ]
+  },
+  {
+   "key": "dispute_resolution",
+   "label": "Dispute resolution",
+   "comparison": "cannot_compare",
+   "entries": [
+    {
+     "evidence_id": "ab98e0ca51bf",
+     "status": "located",
+     "value": null,
+     "other_passages": 0,
+     "citation": {
+      "evidence_id": "ab98e0ca51bf",
+      "filename": "service_agreement_alpha.pdf",
+      "page": 6,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "7. Dispute Resolution. Any dispute shall be referred to arbitration seated in Pokhara."
+     }
+    },
+    {
+     "evidence_id": "8a4b0d478ca9",
+     "status": "located",
+     "value": null,
+     "other_passages": 0,
+     "citation": {
+      "evidence_id": "8a4b0d478ca9",
+      "filename": "service_agreement_beta.pdf",
+      "page": 1,
+      "sheet": null,
+      "row": null,
+      "cell": null,
+      "section": null,
+      "paragraph": null,
+      "quote": "7. Dispute Resolution. Any dispute shall be referred to arbitration seated in Pokhara."
+     }
+    }
+   ]
+  }
+ ],
+ "tables": {
+  "documents": [
+   {
+    "evidence_id": "ab98e0ca51bf",
+    "filename": "service_agreement_alpha.pdf",
+    "tables": []
+   },
+   {
+    "evidence_id": "8a4b0d478ca9",
+    "filename": "service_agreement_beta.pdf",
+    "tables": []
+   }
+  ],
+  "shared_columns": []
+ },
+ "coverage": {
+  "complete": true,
+  "documents": [
+   {
+    "evidence_id": "ab98e0ca51bf",
+    "filename": "service_agreement_alpha.pdf",
+    "status": "included_full",
+    "reason_code": null,
+    "passages_total": 126
+   },
+   {
+    "evidence_id": "8a4b0d478ca9",
+    "filename": "service_agreement_beta.pdf",
+    "status": "included_full",
+    "reason_code": null,
+    "passages_total": 8
+   }
+  ]
+ },
+ "note": "Located by wording and quoted from the source. Confirm each item before relying on it."
+}

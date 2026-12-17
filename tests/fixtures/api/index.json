@@ -1,0 +1,54 @@
+{
+ "ok": true,
+ "documents": [
+  {
+   "evidence_id": "ab98e0ca51bf",
+   "filename": "service_agreement_alpha.pdf",
+   "status": "indexed",
+   "extraction_status": "PARTIAL",
+   "warnings": [
+    "Readable text was extracted, but no reliable table structure was identified."
+   ]
+  },
+  {
+   "evidence_id": "8a4b0d478ca9",
+   "filename": "service_agreement_beta.pdf",
+   "status": "indexed",
+   "extraction_status": "PARTIAL",
+   "warnings": [
+    "Readable text was extracted, but no reliable table structure was identified."
+   ]
+  },
+  {
+   "evidence_id": "c52b3742749e",
+   "filename": "ledger.xlsx",
+   "status": "indexed",
+   "extraction_status": "REVIEW_REQUIRED",
+   "warnings": []
+  },
+  {
+   "evidence_id": "53aac34c4c7d",
+   "filename": "statement.xlsx",
+   "status": "indexed",
+   "extraction_status": "REVIEW_REQUIRED",
+   "warnings": []
+  },
+  {
+   "evidence_id": "f72b30ae3a7b",
+   "filename": "broken.pdf",
+   "status": "failed",
+   "extraction_status": "FAILED",
+   "warnings": []
+  },
+  {
+   "evidence_id": "a596faa6314e",
+   "filename": "misnamed.csv",
+   "status": "indexed",
+   "extraction_status": "PARTIAL",
+   "warnings": [
+    "The file is named .csv but its content is: PDF document",
+    "Readable text was extracted, but no reliable table structure was identified."
+   ]
+  }
+ ]
+}
