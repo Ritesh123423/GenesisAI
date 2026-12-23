@@ -97,11 +97,12 @@ class _Doc:
             self.y -= size * 1.45
         self.y -= gap
 
-    def table(self, columns: list[str], rows: list[list[Any]]) -> None:
+    def table(self, columns: list[str], rows: list[list[Any]], given: list[int] | None = None) -> None:
         size, pad = 8, 3
         total = PAGE_W - 2 * MARGIN
         texts = [[_text(c) for c in columns]] + [[_text(r[i]) if i < len(r) else "" for i in range(len(columns))] for r in rows]
         weights = [max(8, min(40, max(len(t[i]) for t in texts[:60]))) for i in range(len(columns))]
+        weights = given or weights
         widths = [total * w / sum(weights) for w in weights]
 
         def row_height(cells: list[str], bold: bool) -> tuple[float, list[list[str]]]:
@@ -186,11 +187,11 @@ def render_pdf(report: dict[str, Any], path: Path) -> dict[str, Any]:
             elif kind == "caveat":
                 doc.paragraph(block["text"], 9, italic=True, fill=(0.99, 0.95, 0.78), gap=6)
             elif kind == "table":
-                rows, note = limited(block["rows"], "pdf")
+                rows, note = limited(block["rows"], "pdf", block.get("full", False))
                 if block.get("caption"):
                     doc.need(30)
                     doc.paragraph(block["caption"], 10, bold=True, gap=2)
-                doc.table(block["columns"], rows)
+                doc.table(block["columns"], rows, block.get("widths"))
                 tables += 1
                 if block.get("note") or note:
                     doc.paragraph(" ".join(x for x in (block.get("note"), note) if x), 8, italic=True)

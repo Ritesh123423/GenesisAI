@@ -1,0 +1,21 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "genesisai",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "audit_agent",
+        "web",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8787",
+        "--workspace",
+        "./sample_audit_data"
+      ],
+      "port": 8787
+    }
+  ]
+}

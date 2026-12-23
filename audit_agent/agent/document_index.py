@@ -22,7 +22,7 @@ from audit_agent.agent import retrieval
 from audit_agent.tools.document_intelligence import CONTRACT_VERSION
 
 # Change when passage splitting changes, so stored passages are rebuilt.
-INDEX_VERSION = f"{CONTRACT_VERSION}/passages-1"
+INDEX_VERSION = f"{CONTRACT_VERSION}/passages-2"
 MAX_PAYLOAD_BYTES = 40 * 1024 * 1024
 
 

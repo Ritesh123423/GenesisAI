@@ -45,16 +45,17 @@ def _cell(text: str, width: int, header: bool = False, bold: bool = False) -> st
 
 def _table(block: dict[str, Any]) -> str:
     columns = block["columns"] or [""]
-    rows, note = limited(block["rows"], "docx")
-    width = PAGE_WIDTH_TWIPS // len(columns)
+    rows, note = limited(block["rows"], "docx", block.get("full", False))
+    weights = block.get("widths") or [1] * len(columns)
+    widths = [PAGE_WIDTH_TWIPS * w // sum(weights) for w in weights]
     borders = "".join(f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="BFC5CD"/>'
                       for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
-    head = '<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>' + "".join(_cell(c, width, header=True) for c in columns) + "</w:tr>"
+    head = '<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>' + "".join(_cell(c, widths[i], header=True) for i, c in enumerate(columns)) + "</w:tr>"
     body = "".join('<w:tr><w:trPr><w:cantSplit/></w:trPr>' + "".join(
-        _cell(clean(row[i]) if i < len(row) else "", width) for i in range(len(columns))) + "</w:tr>" for row in rows)
+        _cell(clean(row[i]) if i < len(row) else "", widths[i]) for i in range(len(columns))) + "</w:tr>" for row in rows)
     xml = (f'<w:tbl><w:tblPr><w:tblW w:w="{PAGE_WIDTH_TWIPS}" w:type="dxa"/><w:tblBorders>{borders}</w:tblBorders>'
            f'<w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="70" w:type="dxa"/><w:right w:w="70" w:type="dxa"/></w:tblCellMar></w:tblPr>'
-           f'<w:tblGrid>{"".join(f"<w:gridCol w:w={chr(34)}{width}{chr(34)}/>" for _ in columns)}</w:tblGrid>{head}{body}</w:tbl>')
+           f'<w:tblGrid>{"".join(f"<w:gridCol w:w={chr(34)}{width}{chr(34)}/>" for width in widths)}</w:tblGrid>{head}{body}</w:tbl>')
     out = (_p(block["caption"], bold=True, keep_next=True) if block.get("caption") else "") + xml
     extra = " ".join(x for x in (block.get("note"), note) if x)
     return out + (_p(extra, italic=True, size=17) if extra else _p(""))

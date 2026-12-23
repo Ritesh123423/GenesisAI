@@ -111,9 +111,29 @@ def prompt_terms(prompt: str) -> list[str]:
     return [term for term in re.findall(r"[^\W_]{3,}", (prompt or "").casefold()) if term not in _STOPWORDS]
 
 
+# A line opening with clause numbering ("3. Fees", "3.3 One-time fee"). "lf" is how OCR commonly reads "If".
+_CLAUSE_START = re.compile(r"""\s*(?:\d{1,2}(?:\.\d{1,3})+\.?|\d{1,2}\.)\s+(?:[A-Z"“(]|lf\b)""")
+_CROSS_REFERENCE = re.compile(r"\b(?:clause|section|article|paragraph|schedule|annexure)s?\s*$", re.I)
+
+
+def _with_clause_breaks(text: str) -> str:
+    """Insert a blank line before each numbered clause.
+
+    pdftotext keeps the blank lines between clauses; pdfplumber, pypdf and Tesseract do not.
+    """
+    out: list[str] = []
+    previous = ""
+    for line in (text or "").splitlines():
+        if previous and _CLAUSE_START.match(line) and not _CROSS_REFERENCE.search(previous):
+            out.append("")
+        out.append(line)
+        previous = line if line.strip() else ""
+    return "\n".join(out)
+
+
 def _blocks(text: str) -> list[str]:
     """Paragraph or clause blocks, with headings joined to the text that follows."""
-    raw = [" ".join(block.split()) for block in re.split(r"\n\s*\n", text or "")]
+    raw = [" ".join(block.split()) for block in re.split(r"\n\s*\n", _with_clause_breaks(text))]
     blocks: list[str] = []
     heading = ""
     for block in (b for b in raw if b):
@@ -147,6 +167,8 @@ def passages_from(document: dict[str, Any]) -> list[Passage]:
     sections = document.get("sections") or []
     for section in sections:
         where = section.get("source_location") or {}
+        if where.get("kind") == "ocr_line":
+            continue  # coordinates for one line of a page whose full text is already a section
         for block in _blocks(str(section.get("text") or "")):
             add(block, page=where.get("page"), paragraph=where.get("paragraph"), section=where.get("section"))
     if not sections:

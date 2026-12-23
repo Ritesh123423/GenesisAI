@@ -69,7 +69,7 @@ def _docx(report: dict[str, Any], path: Path, rendered: dict[str, Any]) -> str |
     if len(headings) != len(report["sections"]) + 1:
         return "The section headings do not match the report."
     for block in table_blocks(report):
-        rows, _ = limited(block["rows"], "docx")
+        rows, _ = limited(block["rows"], "docx", block.get("full", False))
         if rows and clean(rows[-1][0]) and clean(rows[-1][0]) not in text:
             return f"The last row of table '{block.get('caption') or 'results'}' is missing."
     return None

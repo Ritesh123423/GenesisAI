@@ -46,7 +46,7 @@ def write_workbook(path: Path, sheets: list[dict[str, Any]], title: str = "Genes
     """Each sheet: ``{name, columns, rows (iterable), notes (list[str], optional)}``. Returns what was written."""
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
-    from openpyxl.styles import Alignment, Font
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
     wb = Workbook(write_only=True)
     taken: set[str] = set()
@@ -55,6 +55,9 @@ def write_workbook(path: Path, sheets: list[dict[str, Any]], title: str = "Genes
         ws = wb.create_sheet(_sheet_name(str(sheet["name"]), taken))
         bold = Font(bold=True)
         wrap = Alignment(wrap_text=True, vertical="top")
+        side = Side(style="thin", color="8A93A3")
+        border = Border(left=side, right=side, top=side, bottom=side)
+        fill = PatternFill("solid", fgColor="1F2A44")
         widths = sheet.get("widths") or [max(12, min(42, len(str(c)) + 6)) for c in sheet["columns"]]
         for position, width in enumerate(widths, 1):  # set before any row is written (write-only mode)
             ws.column_dimensions[_letter(position)].width = width
@@ -65,7 +68,8 @@ def write_workbook(path: Path, sheets: list[dict[str, Any]], title: str = "Genes
         head = []
         for column in sheet["columns"]:
             cell = WriteOnlyCell(ws, value=str(column))
-            cell.font = bold
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill, cell.border, cell.alignment = fill, border, wrap
             head.append(cell)
         ws.append(head)
         ws.freeze_panes = None
@@ -78,7 +82,9 @@ def write_workbook(path: Path, sheets: list[dict[str, Any]], title: str = "Genes
                 cell = WriteOnlyCell(ws, value=value)
                 if isinstance(value, str):
                     cell.data_type = "s"  # text stays text, even when it starts with "="
-                    cell.alignment = wrap
+                elif isinstance(value, float):
+                    cell.number_format = "#,##0.00"
+                cell.alignment, cell.border = wrap, border
                 cells.append(cell)
             ws.append(cells)
             count += 1

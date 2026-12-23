@@ -77,18 +77,21 @@ _FILE_REQUESTS = (
                r"(?:excel|xlsx|csv|pdf|workbook|spreadsheet|word|docx|powerpoint|pptx)\b"),
 )
 _FORMAT_NOUNS = (r"(?:ms\s+)?word(?:\s+(?:document|doc|file|memo|summary|report))?|docx|excel(?:\s+(?:sheet|file|workbook|workpaper))?|xlsx|workbook|"
-                 r"spreadsheet|powerpoint|pptx|presentation|slides?|deck|csv|markdown|plain[- ]text|text\s+file|txt|pdf(?:\s+(?:report|copy|file|summary))?")
+                 r"spreadsheet|powerpoint|pptx?|presentation|slides?|deck|csv|markdown|plain[- ]text|text\s+file|txt|pdf(?:\s+(?:report|copy|file|summary))?")
 _FORMAT_PHRASE = r"\b(?:in|as|into|to)\s+(?:an?\s+)?(?:" + _FORMAT_NOUNS + r")\b"
 _DELIVERABLE = re.compile(
     r"\b(?:export|download|save|generate|create|produce|prepare|build|attach|make|draft|write|compile|"
     r"(?:put|turn|convert)\s+(?:it|this|them|that)\s+(?:in|into|as|to))\b"
     r"[^.?!]{0,70}?\b(excel|xlsx|workbook|spreadsheet|workpaper|csv|pdf|word\s+(?:document|report|file|memo|summary|version)|docx|memo|"
-    r"powerpoint|pptx|presentation|slides?|deck|markdown|plain[- ]text|text\s+file|txt)\b|"
-    r"\b(?:give|send|provide|show)\s+(?:me|us)\b[^.?!]{0,60}?\b(excel|xlsx|workbook|spreadsheet|workpaper|csv|powerpoint|pptx|presentation|slides|"
+    r"powerpoint|pptx?|presentation|slides?|deck|markdown|plain[- ]text|text\s+file|txt)\b|"
+    r"\b(?:give|send|provide|show)\s+(?:me|us)\b[^.?!]{0,60}?\b(excel|xlsx|workbook|spreadsheet|workpaper|csv|powerpoint|pptx?|presentation|slides|"
     r"word\s+(?:document|doc|report|file|memo|summary|version)|docx|pdf\s+(?:report|copy|file|summary|version)|markdown|plain[- ]text|text\s+file|txt)\b|"
-    r"\b(?:put|summari[sz]e|list|present|write|show|give|set\s+out|lay\s+out|prepare|produce|findings|summary)\b[^.?!]{0,90}?" + _FORMAT_PHRASE)
-_OUTPUT_KINDS = (("pptx", r"\bpptx\b|powerpoint|presentation|\bslides?\b|\bdeck\b"),
-                 ("docx", r"\bdocx\b|\bword\s+(?:document|report|file|doc|memo|summary|version)\b|\bmemo\b|\b(?:in|as|to|into)\s+(?:an?\s+)?(?:ms\s+)?word\b"),
+    r"\b(?:put|summari[sz]e|list|present|write|show|give|set\s+out|lay\s+out|prepare|produce|findings|summary)\b[^.?!]{0,90}?" + _FORMAT_PHRASE
+    # Everyday wording: "break this into a ppt", "i want pdf of this agreement".
+    + r"|\b(?:make|break|split|extract|tabulate|arrange|organi[sz]e)\b[^.?!]{0,90}?" + _FORMAT_PHRASE
+    + r"|\b(?:give|send|want|need|get)\s+(?:me\s+|us\s+)?(?:an?\s+)?(?:ppt|pptx|pdf|excel|docx|word\s+file|word\s+(?:of|for)\s+(?:this|the|that|it))\b")
+_OUTPUT_KINDS = (("pptx", r"\bpptx?\b|powerpoint|presentation|\bslides?\b|\bdeck\b"),
+                 ("docx", r"\bdocx\b|\bword\s+(?:document|report|file|doc|memo|summary|version)\b|\bmemo\b|\bword\s+(?:of|for)\s+(?:this|the|that|it)\b|\b(?:in|as|to|into)\s+(?:an?\s+)?(?:ms\s+)?word\b"),
                  ("csv", r"\bcsv\b"), ("md", r"\bmarkdown\b|\bmd\s+file\b|\.md\b"),
                  ("txt", r"plain[- ]text|\btext\s+file\b|\btxt\b|\.txt\b"), ("pdf", r"\bpdf\b"),
                  ("xlsx", r"excel|xlsx|workbook|spreadsheet|workpaper"))
@@ -104,7 +107,7 @@ DEFAULT_STYLE = {"docx": "prose", "pdf": "prose", "md": "prose", "txt": "prose",
 
 
 _SOURCE_REFERENCE = re.compile(
-    r"\b(?:from|in|of|within|inside|on|using)\s+(?:this|the|that|these|those|my|our|attached|uploaded|selected)\s+(?:\w+\s+){0,2}?"
+    r"\b(?:from|in|of|within|inside|on|using)\s+(?:this|the|that|these|those|my|our|attached|uploaded|selected)\s+(?:(?!(?:in|into|as|to)\b)\w+\s+){0,2}?"
     r"(?:excel|xlsx|workbook|spreadsheet|pdf|csv|file|files|sheet|document|presentation|deck|word)\b", re.I)
 
 

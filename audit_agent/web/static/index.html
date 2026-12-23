@@ -2161,6 +2161,41 @@ html[data-theme="dark"] #shell .chat-shell[data-chat-workspace="1"] .conv-row:ha
   #shell .chat-shell[data-chat-workspace="1"][data-list="1"] .chat-aside { left: 0; }
   .ws-tasks-grid { grid-template-columns: 1fr; }
 }
+/* ---- Chat layout: one centred column for messages and composer ---- */
+#shell .chat-shell[data-chat-workspace="1"] { --chat-col: 768px; --chat-gutter: clamp(14px, 3vw, 24px); }
+#shell .chat-shell[data-chat-workspace="1"] .thread { padding: 24px var(--chat-gutter) 16px; }
+#shell .chat-shell[data-chat-workspace="1"] .thread-inner { width: 100%; max-width: var(--chat-col); gap: 22px; }
+#shell .chat-shell[data-chat-workspace="1"] .thread-inner > * { min-width: 0; max-width: 100%; }
+#shell .chat-shell[data-chat-workspace="1"] .turn-user { max-width: 80%; }
+#shell .chat-shell[data-chat-workspace="1"] .bubble-user { background: #f1f2f5; color: var(--text); border-radius: 18px; padding: 10px 16px; box-shadow: none; }
+html[data-theme="dark"] #shell .chat-shell[data-chat-workspace="1"] .bubble-user { background: #222c44; color: #f1f5f9; }
+#shell .chat-shell[data-chat-workspace="1"] .turn-ai .ai-mark { display: none; }
+#shell .chat-shell[data-chat-workspace="1"] .turn-ai > .u-grow { width: 100%; }
+#shell .chat-shell[data-chat-workspace="1"] .ai-body { overflow-wrap: anywhere; }
+#shell .chat-shell[data-chat-workspace="1"] .composer-dock { padding: 6px var(--chat-gutter) 14px; }
+#shell .chat-shell[data-chat-workspace="1"] .composer-dock .composer-inner,
+#shell .chat-shell[data-chat-workspace="1"] .ws-welcome-stage { width: 100%; max-width: var(--chat-col); }
+#shell .chat-shell[data-chat-workspace="1"] .ws-composer-card { max-width: var(--chat-col); padding: 10px 12px; }
+/* Fixed height: the box never resizes while typing; long text scrolls inside it. */
+#shell .chat-shell[data-chat-workspace="1"] .ws-composer-card textarea { box-sizing: border-box; height: 56px; min-height: 56px; max-height: 56px; overflow-y: auto; }
+#shell .chat-shell[data-chat-workspace="1"] .ws-composer-bar { padding-top: 6px; }
+@media (max-height: 700px) {
+  #shell .chat-shell[data-chat-workspace="1"] .ws-welcome-stage .ws-emblem { display: none; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-welcome-title { font-size: 24px; margin-bottom: 4px; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-welcome-sub { margin-bottom: 14px; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-tasks-head { margin: 16px 0 8px; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-task-card { padding: 9px 11px; }
+}
+@media (max-width: 560px) {
+  /* Phones: icon buttons on one row; labels stay available to screen readers. */
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-card textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-bar,
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-pills { flex-wrap: nowrap; gap: 6px; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-bar :is(.ws-pill-btn, .ws-send-btn) { position: relative; padding: 0 10px; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-bar :is(.ws-pill-btn, .ws-send-btn) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-bar [data-tools] svg:last-child,
+  #shell .chat-shell[data-chat-workspace="1"] .ws-composer-bar [data-w-tools] svg:last-child { display: none; }
+}
 </style>
 </head>
 <body>
@@ -9557,7 +9592,7 @@ async function renderChatSessions(aside) {
     if (!sr.ok) { list.appendChild(stateBlock({ icon: I.alert, inline: true, tone: 'error', title: 'Conversations unavailable', body: esc(sr.error || '') })); return; }
     Chat.sessions = (sr.data.sessions || []).map(s => ({
       id: s.session_id,
-      title: s.title || `Session ${String(s.session_id || '').slice(0, 8)}`,
+      title: shownText(s.title) || `Session ${String(s.session_id || '').slice(0, 8)}`,
       archived: !!s.archived,
       message_count: Number(s.message_count || 0),
       created_at: s.created_at,
@@ -9862,7 +9897,7 @@ async function loadConversation(id) {
     Chat.currentId = s.session_id || Chat.currentId;
     setChatComposerArchived(!!s.archived);
     const titleEl = Chat.el.querySelector('[data-title]');
-    if (titleEl) titleEl.textContent = s.title || (Store.engagement ? Store.engagement.name : 'Engagement assistant');
+    if (titleEl) titleEl.textContent = shownText(s.title) || (Store.engagement ? Store.engagement.name : 'Engagement assistant');
     if (s.archived) {
       const archBanner = h(`<div class="banner" data-tone="warn" style="margin-bottom:12px;justify-content:space-between;align-items:center;gap:12px">
           <span class="u-row" style="gap:8px;align-items:center">${I.alert}<span>This conversation is archived. Restore it to send new messages.</span></span>
@@ -10045,10 +10080,13 @@ function renderChatWelcome(inner) {
   inner.appendChild(box);
 }
 
+/* Saved prompts carry internal instructions for the model; show only what the person typed. */
+const shownText = t => String(t || '').replace(/\s*\[Resp(?:onse pref[\s\S]*|[a-z ]*…?)$/, '');
+
 function addUserTurn(text, attached) {
   const el = h(`<div class="turn turn-user">
       ${attached && attached.length ? `<div class="u-xs u-faint u-right" style="margin-bottom:3px">${I.file} ${esc(attached.join(', '))}</div>` : ''}
-      <div class="bubble-user">${esc(text)}</div>
+      <div class="bubble-user">${esc(shownText(text))}</div>
     </div>`);
   chatThread().appendChild(el);
   return el;
@@ -10640,7 +10678,6 @@ function renderConsoleMain(main) {
   main.appendChild(dock);
 
   const ta = dock.querySelector('textarea');
-  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; });
   ta.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
@@ -10946,8 +10983,8 @@ async function consoleSend(overrideText) {
     : ((welcomeTa && welcomeTa.value.trim()) ? welcomeTa.value : (dockTa ? dockTa.value : ''));
   const text = String(raw || '').trim();
   if (!text) return;
-  if (welcomeTa) { welcomeTa.value = ''; welcomeTa.style.height = 'auto'; }
-  if (dockTa) { dockTa.value = ''; dockTa.style.height = 'auto'; }
+  if (welcomeTa) { welcomeTa.value = ''; }
+  if (dockTa) { dockTa.value = ''; }
 
   const open = Console.thread.querySelector('.console-open');
   if (open) open.remove();
@@ -12045,7 +12082,6 @@ function consoleOpening() {
     </div>`);
 
   const ta = el.querySelector('textarea');
-  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px'; });
   ta.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();

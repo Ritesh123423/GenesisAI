@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zlib
 import csv
@@ -17,6 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.tools.document_classifier import classify_document
+
+
+def _which(name: str) -> str | None:
+    """Find a local tool on PATH, then beside the running Python environment.
+
+    The server is often started by full path without activating its virtualenv, which
+    leaves tools linked into the virtualenv off PATH and silently disables OCR.
+    """
+    return shutil.which(name) or shutil.which(name, path=str(Path(sys.prefix).resolve() / "bin"))
 
 
 def _extract_with_pdfplumber(path: Path, pages: list[int] | None, extract_tables: bool) -> dict[str, Any]:
@@ -76,7 +86,7 @@ def _extract_with_pypdf(path: Path, pages: list[int] | None) -> dict[str, Any]:
 
 
 def _extract_with_pdftotext(path: Path) -> dict[str, Any] | None:
-    binary = shutil.which("pdftotext")
+    binary = _which("pdftotext")
     if not binary:
         return None
     proc = subprocess.run([binary, "-layout", str(path), "-"], capture_output=True, text=True, check=False)
@@ -138,19 +148,20 @@ def _extract_with_ocr(path: Path, pages: list[int] | None = None) -> dict[str, A
     missing, callers keep the normal text extraction result and can report that
     OCR was unavailable.
     """
-    pdftoppm = shutil.which("pdftoppm") or shutil.which("pdftocairo")
-    tesseract = shutil.which("tesseract")
+    pdftoppm = _which("pdftoppm") or _which("pdftocairo")
+    tesseract = _which("tesseract")
     if not pdftoppm or not tesseract:
         return None
     try:
-        info = subprocess.run(["pdfinfo", str(path)], capture_output=True, text=True,
-                              check=False, timeout=15) if shutil.which("pdfinfo") else None
+        info = subprocess.run([_which("pdfinfo"), str(path)], capture_output=True, text=True,
+                              check=False, timeout=15) if _which("pdfinfo") else None
         page_match = re.search(r"^Pages:\s+(\d+)", info.stdout, flags=re.MULTILINE) if info else None
         total_pages = int(page_match.group(1)) if page_match else 0
         requested = sorted(set(p for p in (pages or []) if p > 0)) if pages else []
         if not requested:
             requested = list(range(1, total_pages + 1)) if total_pages else [1]
         page_texts: list[dict[str, Any]] = []
+        tables: list[dict[str, Any]] = []
         with tempfile.TemporaryDirectory(prefix="genesisai_ocr_") as tmp:
             for page_num in requested:
                 prefix = Path(tmp) / f"page_{page_num}"
@@ -159,17 +170,18 @@ def _extract_with_ocr(path: Path, pages: list[int] | None = None) -> dict[str, A
                 image_path = prefix.with_suffix(".png")
                 if rendered.returncode != 0 or not image_path.exists():
                     continue
-                ocr = subprocess.run([tesseract, str(image_path), "stdout", "-l", "eng", "--psm", "6",
+                ocr = subprocess.run([tesseract, str(image_path), "stdout", "-l", "eng", "--psm", "3",
                                      "-c", "preserve_interword_spaces=1", "tsv"],
                                      capture_output=True, text=True, check=False, timeout=120)
                 if ocr.returncode == 0:
                     lines = _tesseract_tsv_to_lines(ocr.stdout)
                     page_texts.append({"page": page_num, "text": "\n".join(x["text"] for x in lines),
                                        "ocr_lines": lines})
+                    tables += _ocr_tables(lines, page_num)
         if not page_texts:
             return None
         return {"engine": "tesseract_ocr", "total_pages": total_pages or len(page_texts),
-                "pages": page_texts, "tables": [],
+                "pages": page_texts, "tables": tables,
                 "full_text": "\n\n".join(p["text"] for p in page_texts)}
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -289,34 +301,71 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", "
 
 
 def _tesseract_tsv_to_lines(tsv: str) -> list[dict[str, Any]]:
-    """Turn Tesseract TSV output into ordered lines with per-word confidence.
+    """Turn Tesseract TSV output into ordered visual lines with per-word confidence.
 
-    Words are grouped by their true line identity (block, paragraph, line) so
-    reading order is preserved -- grouping on line_num alone merges lines from
-    different blocks and scrambles the text. Lines are ordered top-to-bottom,
-    words left-to-right within a line.
+    Words are placed on a line by their vertical position, not by Tesseract's
+    block numbers: it often reads each table column as a separate block, which
+    would tear a table row apart. Lines run top-to-bottom, words left-to-right.
     """
-    by_line: dict[tuple[int, int, int], dict[str, Any]] = {}
-    for item in csv.DictReader(io.StringIO(tsv), delimiter="\t"):
+    words: list[dict[str, Any]] = []
+    for item in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
         word = (item.get("text") or "").strip()
         if not word:
             continue
-        key = (int(item.get("block_num") or 0),
-               int(item.get("par_num") or 0),
-               int(item.get("line_num") or 0))
-        top = int(item.get("top") or 0)
-        entry = by_line.setdefault(key, {"top": top, "words": []})
-        entry["top"] = min(entry["top"], top)
-        entry["words"].append({
-            "text": word, "x0": int(item.get("left") or 0),
-            "x1": int(item.get("left") or 0) + int(item.get("width") or 0),
-            "y0": top, "y1": top + int(item.get("height") or 0),
-            "confidence": float(item.get("conf") or 0),
-        })
-    ordered = sorted(by_line.items(), key=lambda kv: (kv[1]["top"], kv[0]))
-    return [{"line": i + 1, "top": entry["top"], "words": entry["words"],
-             "text": " ".join(w["text"] for w in sorted(entry["words"], key=lambda x: x["x0"]))}
-            for i, (_key, entry) in enumerate(ordered)]
+        x0, y0 = int(item.get("left") or 0), int(item.get("top") or 0)
+        words.append({"text": word, "x0": x0, "x1": x0 + int(item.get("width") or 0),
+                      "y0": y0, "y1": y0 + int(item.get("height") or 0),
+                      "confidence": float(item.get("conf") or 0)})
+    if not words:
+        return []
+    height = sorted(w["y1"] - w["y0"] for w in words)[len(words) // 2] or 1
+    rows: list[list[dict[str, Any]]] = []
+    centre = 0.0
+    for word in sorted(words, key=lambda w: (w["y0"] + w["y1"], w["x0"])):
+        middle = (word["y0"] + word["y1"]) / 2
+        if rows and middle - centre <= 0.6 * height:
+            rows[-1].append(word)
+            centre += (middle - centre) / len(rows[-1])
+        else:
+            rows.append([word])
+            centre = middle
+    lines = []
+    for number, row in enumerate(rows, 1):
+        row.sort(key=lambda w: w["x0"])
+        lines.append({"line": number, "top": min(w["y0"] for w in row), "words": row,
+                      "text": " ".join(w["text"] for w in row)})
+    return lines
+
+
+def _cells(line: dict[str, Any]) -> list[str]:
+    """Split an OCR line where the gap between words is far wider than a space."""
+    words = line["words"]
+    height = sorted(w["y1"] - w["y0"] for w in words)[len(words) // 2] or 1
+    cells = [[words[0]["text"]]]
+    for before, word in zip(words, words[1:]):
+        if word["x0"] - before["x1"] > 1.8 * height:
+            cells.append([])
+        cells[-1].append(word["text"])
+    return [" ".join(cell) for cell in cells]
+
+
+def _ocr_tables(lines: list[dict[str, Any]], page: int) -> list[dict[str, Any]]:
+    """Tables in an OCR page: a header line without figures, then lines with the same number of columns (3 or more)."""
+    split = [_cells(line) for line in lines]
+    tables: list[dict[str, Any]] = []
+    i = 0
+    while i < len(split):
+        width = len(split[i])
+        header = width >= 3 and not any(":" in c or re.search(r"\d{2}", c) for c in split[i])
+        j = i + 1
+        while header and j < len(split) and len(split[j]) == width:
+            j += 1
+        if header and j - i >= 2:
+            tables.append({"page": page, "table_index": len(tables), "rows": split[i:j], "bbox": None})
+            i = j
+        else:
+            i += 1
+    return tables
 
 
 def _finalize_document(result: dict[str, Any], path: Path, extract_fields: bool) -> dict[str, Any]:
@@ -353,7 +402,7 @@ def read_image(path: str, extract_fields: bool = True) -> dict[str, Any]:
     if not img_path.exists() or not img_path.is_file():
         return {"error": f"Image file not found: {path}"}
 
-    tesseract = shutil.which("tesseract")
+    tesseract = _which("tesseract")
     if not tesseract:
         return {"error": "Tesseract OCR is not installed; cannot read an image document.",
                 "engine": "none", "full_text": "", "ocr_available": False}
@@ -373,7 +422,7 @@ def read_image(path: str, extract_fields: bool = True) -> dict[str, Any]:
                 source = img_path
 
         ocr = subprocess.run(
-            [tesseract, str(source), "stdout", "-l", "eng", "--psm", "6",
+            [tesseract, str(source), "stdout", "-l", "eng", "--psm", "3",
              "-c", "preserve_interword_spaces=1", "tsv"],
             capture_output=True, text=True, check=False, timeout=120)
     finally:
@@ -390,7 +439,7 @@ def read_image(path: str, extract_fields: bool = True) -> dict[str, Any]:
         "source_kind": "image",
         "total_pages": 1,
         "pages": [{"page": 1, "text": "\n".join(x["text"] for x in lines), "ocr_lines": lines}],
-        "tables": [],
+        "tables": _ocr_tables(lines, 1),
         "full_text": "\n".join(x["text"] for x in lines),
         "ocr_available": True,
     }
@@ -451,8 +500,8 @@ def read_pdf(
     # back short or noisy is the classic scanned document: run OCR and keep
     # whichever read is more confident, so the bot always reports its best.
     text_len = len((result.get("full_text") or "").strip())
-    ocr_capable = bool(shutil.which("tesseract") and
-                       (shutil.which("pdftoppm") or shutil.which("pdftocairo")))
+    ocr_capable = bool(_which("tesseract") and
+                       (_which("pdftoppm") or _which("pdftocairo")))
     needs_ocr = text_len < 120 or result["extraction_confidence"]["score"] < 0.55
     result["ocr_available"] = ocr_capable
 

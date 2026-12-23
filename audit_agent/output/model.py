@@ -17,6 +17,7 @@ RECON_CAUTION = ("The reconciliation engine has not yet had an independent accur
 GENERAL_CAUTION = ("This is an automated draft built from the results listed above and the attached evidence. A reviewer must "
                    "check it against the source records before it is used or filed.")
 TABLE_LIMITS = {"xlsx": 1_000_000, "docx": 50, "pdf": 50, "pptx": 10, "md": 200, "txt": 100, "csv": 1_000_000}
+FULL_TABLE_ROWS = 600
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -27,7 +28,7 @@ def clean(value: Any) -> str:
     if isinstance(value, Decimal):
         text = format(value, "f")
     elif isinstance(value, float):
-        text = repr(value)
+        text = repr(value) if type(value) is float else str(value)  # a formatted money value prints itself
     else:
         text = str(value)
     return _CONTROL.sub("", text).strip()
@@ -73,9 +74,11 @@ def new_report(title: str, task: str, engagement: str, requested_by: str, eviden
     }
 
 
-def limited(rows: list[list[Any]], fmt: str) -> tuple[list[list[Any]], str]:
+def limited(rows: list[list[Any]], fmt: str, full: bool = False) -> tuple[list[list[Any]], str]:
     """Rows allowed in a format and the sentence that says what was left out."""
     limit = TABLE_LIMITS[fmt]
+    if full and fmt in {"docx", "pdf"}:
+        limit = FULL_TABLE_ROWS  # a clause register is the deliverable itself, so it is not cut short
     if len(rows) <= limit:
         return rows, ""
     return rows[:limit], f"Showing {limit:,} of {len(rows):,} rows. The full table is in the Excel file or the dataset."

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from audit_agent.agent import answering, context_budget, data_tools, events, orchestrator, retrieval, task_router
-from audit_agent.agent import capabilities, chat_inputs
+from audit_agent.agent import capabilities, chat_inputs, learning
 from audit_agent.finance import chat as finance_chat
 from audit_agent.data import planner as data_planner
 from audit_agent.agent.loop import AuditAgent
@@ -128,6 +128,7 @@ class EngagementAssistantService:
         output_root = Path(output_dir).expanduser().resolve()
         self.root = output_root / "engagement_assistant"
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.lessons = learning.Lessons(output_root / "learning.sqlite3")
         if self.root.is_symlink():
             raise ValueError("Engagement assistant storage cannot be a symlink.")
         os.chmod(self.root, 0o700)
@@ -905,6 +906,9 @@ class EngagementAssistantService:
         prepared.add_event("user", {"prompt": prompt.strip(), "evidence": references})
         stream.publish("clarity", clarity)
 
+        if self._learn(prepared, prompt, references, stream) or self._answer_directly(prepared, prompt, references, stream):
+            return
+
         if self._continue_or_orchestrate(prepared, plan, prompt, references, stream):
             return
         if plan.action == "export_unsupported":
@@ -1251,6 +1255,13 @@ class EngagementAssistantService:
 
         try:
             answer = prepared.agent.run_turn(user_message, on_event=on_agent_event)
+            invented = self._invented_files(answer, " ".join([prompt] + [f"{row['filename']} {row['file']}" for row in prepared.inventory]))
+            if invented:
+                names = ", ".join(row["filename"] for row in prepared.inventory) or "none"
+                answer = (f"I could not give a reliable answer: my draft referred to a file that is not attached ({', '.join(invented)}), "
+                          f"so I have withheld it. Files in this engagement: {names}. Please ask again, naming the file you mean.")
+                if prepared.agent.messages and prepared.agent.messages[-1].get("role") == "assistant":
+                    prepared.agent.messages[-1]["content"] = answer
             prepared.agent.messages = _scrub(prepared.agent.messages, prepared.workspace.parent)
             prepared.session["messages"] = self._trim_messages(prepared.agent.messages)
             reports = getattr(prepared.agent, "budget_reports", [])
@@ -1408,6 +1419,9 @@ class EngagementAssistantService:
                     stream, coverage=coverage_block)
             return
 
+        for document in documents:  # unverified side guesses add only noise once something has been verified
+            if any(i["key"] == "finding" and i["status"] == "found" for i in document["items"]):
+                document["items"] = [i for i in document["items"] if not (i["key"] == "finding" and i["status"] == "needs_review")]
         items = [item for document in documents for item in document["items"]]
         statuses = {item["status"] for item in items}
         if omitted or statuses & {"needs_review", "not_found_in_reviewed"}:
@@ -1427,7 +1441,10 @@ class EngagementAssistantService:
             warnings.append({"code": "needs_review", "message": f"{review} item(s) need review.", "evidence_id": None})
         if plan.capability()["overridden"]:
             warnings.append({"code": "capability_overridden", "message": plan.capability()["reason"], "evidence_id": None})
-        content = answering.render(documents, omitted)
+        content = answering.render(documents, omitted).replace(
+            "Not stated in the document: Answer.", "The local model could not pick out a direct answer.")
+        if not plan.deliverables and statuses & {"needs_review", "not_found", "not_found_in_reviewed"}:
+            content += self._closest_clauses(selected, plan.prompt)
         extra = {
             "answer": {"mode": "verified_items", "items": items, "unverified_claims": []},
             "coverage": coverage_block,
@@ -1447,6 +1464,9 @@ class EngagementAssistantService:
             ready = [f for f in files if f["status"] == "READY"]
             if ready:
                 content += "\n\n**Files:** " + "; ".join(f["filename"] for f in ready) + " (attached below)."
+                applied = getattr(prepared, "lessons_applied", None)
+                if applied:
+                    content += f"\n\nApplied your saved lesson(s): {', '.join(f'#{i}' for i in applied)}."
             for f in files:
                 if f["status"] != "READY":
                     content += f"\n\n**File not created:** {f['filename']}: {f['error']}"
@@ -1466,7 +1486,10 @@ class EngagementAssistantService:
             if spec.get("inferred") and spec["format"] == "xlsx":
                 spec.update(format="docx", style="prose")
         from audit_agent.output import build, deliver
-        report = build.document_report(self, prepared, plan.prompt, items, coverage, omitted)
+        ids = {item["evidence_id"] for item in items}
+        payloads = {row["id"]: row["document_payload"] for row in prepared.inventory
+                    if row["id"] in ids and isinstance(row.get("document_payload"), dict)}
+        report = build.document_report(self, prepared, plan.prompt, items, coverage, omitted, payloads=payloads)
         return deliver.deliver(self, prepared, stream, report, specs, base="agreement" if report["title"].startswith("Agreement") else "document", step=data_tools.FILE_STEP)
 
     @classmethod
@@ -2032,6 +2055,83 @@ class EngagementAssistantService:
         for record in records:
             record["evidence_ids"] = record.get("evidence_ids") or lineage
         return data_tools.publish_artifacts(self, prepared, emit, records, step=step)
+
+    def _learn(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
+               stream: events.EventStream) -> bool:
+        """Teaching, approving, listing and forgetting lessons. True when the message was one of these."""
+        chosen = set(prepared.turn_evidence_ids)
+        documents = [(row["filename"], row["document_payload"]) for row in prepared.inventory
+                     if row["id"] in chosen and isinstance(row.get("document_payload"), dict)]
+        reply = learning.handle(self.lessons, task_router.split_prompt(prompt)[0], org_id=str(prepared.user.get("org_id") or ""),
+                                engagement_id=prepared.engagement_id, user_id=str(prepared.user.get("id") or ""),
+                                session=prepared.session, documents=documents)
+        if reply is None:
+            return False
+        prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        self._finish_assistant_turn(prepared, reply, "COMPLETED", references, stream)
+        return True
+
+    _HELP = re.compile(r"^(?:(?:hi|hello|hey|namaste|good (?:morning|afternoon|evening))[,!. ]*)?"
+                       r"(?:(?:so )?(?:what (?:all )?(?:can|could) (?:you|u) (?:help(?: me)?(?: with)?|do(?: for me)?)|how (?:can|could) (?:you|u) help(?: me)?|"
+                       r"what are (?:your|the) (?:capabilities|features)|what do you do|who are you|help(?: me)?|"
+                       r"(?:can you |could you |please )?tell me (?:(?:a little|a bit|more) )?about (?:yourself|this (?:platform|app|tool|assistant))"
+                       r"(?: and (?:yourself|this (?:platform|app|tool|assistant)|what (?:you|it) can do))?))?[?!. ]*$", re.I)
+    _LOAN_REVIEW = re.compile(r"\breview\b[^.?!]{0,40}\b(?:loan|facility)\b|\bloan review\b|\brecalculat\w*\b|\bred flags?\b|"
+                              r"\b(?:check|verify)\b[^.?!]{0,40}\b(?:repayment|instal?ments?|interest|figures|calculations?|arithmetic)\b", re.I)
+
+    _CONSEQUENCE = re.compile(r"^(?:what happens|what if)\b|^(?:what|is there|are there|can|does|will)\b[^?]*"
+                              r"(?:penalt|\bmiss|\blate\b|\bif the\b|on default)[^?]*\?$", re.I)
+
+    def _answer_directly(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
+                         stream: events.EventStream) -> bool:
+        """Questions with one correct answer are answered from code, so the small local model cannot invent it."""
+        words = " ".join(task_router.split_prompt(prompt)[0].split())
+        reply = None
+        if words and self._HELP.match(words):
+            attached = ", ".join(row["filename"] for row in prepared.inventory) or "none yet"
+            reply = ("I can help with these:\n\n"
+                     "- Read an agreement (editable or scanned) and break it into a clause table: Excel, Word, PDF or PowerPoint\n"
+                     "- Review a loan agreement: key terms, repayment checks, recalculated interest and points to follow up\n"
+                     "- Learn your columns and clause categories, after you approve them\n"
+                     f"{capabilities.menu()}\n\nFiles in this engagement: {attached}.")
+        elif self._LOAN_REVIEW.search(words) and not task_router.deliverables(words):
+            from audit_agent.tools import loan_review
+            chosen = set(prepared.turn_evidence_ids)
+            loans = [row for row in prepared.inventory if row["id"] in chosen and isinstance(row.get("document_payload"), dict)
+                     and loan_review.is_loan(row["document_payload"])]
+            if loans:
+                reply = "\n\n".join(loan_review.chat_summary(row["filename"], loan_review.review(row["document_payload"])) for row in loans)
+        elif self._CONSEQUENCE.search(words) and not task_router.deliverables(words):
+            # "What happens if ...": the small model tends to make up consequences, so quote the clauses instead.
+            chosen = set(prepared.turn_evidence_ids)
+            quoted = self._closest_clauses([row for row in prepared.inventory if row["id"] in chosen], words)
+            if quoted:
+                reply = quoted.strip()
+        if reply is None:
+            return False
+        prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        self._finish_assistant_turn(prepared, reply, "COMPLETED", references, stream)
+        return True
+
+    @staticmethod
+    def _closest_clauses(selected: list[dict[str, Any]], question: str) -> str:
+        """The document's own wording on the subject asked about, so a weak model answer is never the whole answer."""
+        from audit_agent.tools import clause_register
+
+        lines = []
+        for row in selected:
+            if isinstance(row.get("document_payload"), dict):
+                for clause in clause_register.closest(row["document_payload"], question):
+                    where = f"Clause {clause['number']}" if clause["number"] else clause["heading"].title()
+                    page = f", page {clause['page']}" if clause.get("page") else ""
+                    lines.append(f"- **{where}{page}** ({row['filename']}): “{clause['text']}”")
+        return "\n\n**What the document says on this subject** (quoted, please read it yourself):\n" + "\n".join(lines) if lines else ""
+
+    @staticmethod
+    def _invented_files(answer: str, known: str) -> list[str]:
+        """File names in an answer that appear neither among the attached files nor in the user's words."""
+        named = re.findall(r"[\w\-()]+\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|txt)\b", answer or "", re.I)
+        return list(dict.fromkeys(name for name in named if name.casefold() not in known.casefold()))
 
     def _finish_assistant_turn(self, prepared: PreparedTurn, content: str, status: str,
                                references: list[dict[str, Any]], emit: Callable[[str, dict[str, Any]], None],

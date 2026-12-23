@@ -281,8 +281,66 @@ def _where(citation: dict[str, Any]) -> str:
     return ", ".join(parts) or "location not recorded"
 
 
+def clause_sections(payloads: dict[str, dict[str, Any]], names: dict[str, str], prompt: str,
+                    lessons: dict[str, Any] | None = None, applied: set[int] | None = None) -> list[dict[str, Any]]:
+    """The full clause-by-clause register of each agreement, then the tables the document itself contains."""
+    from audit_agent.agent import task_router
+    from audit_agent.tools import clause_register
+
+    sections: list[dict[str, Any]] = []
+    for number, (evidence_id, payload) in enumerate(payloads.items(), 1):
+        result = clause_register.register(payload, task_router.split_prompt(prompt)[0], lessons)
+        if not result["rows"]:
+            continue
+        filename = names.get(evidence_id, evidence_id)
+        suffix = f" {number}" if len(payloads) > 1 else ""
+        notes = ["Wording is copied from the document; categories, amounts and dates are picked out by pattern."]
+        if result["blank_columns"]:
+            notes.append(f"Left blank for the reviewer: {', '.join(result['blank_columns'])}.")
+        if result["removed"]:
+            notes.append(f"{len(result['removed'])} page header/footer line(s) were left out.")
+        if result["applied"]:
+            notes.append(f"Saved lessons applied: {', '.join(f'#{i}' for i in result['applied'])}.")
+            if applied is not None:
+                applied.update(result["applied"])
+        block = m.table(result["columns"], result["rows"], f"Clause register{suffix}", note=" ".join(notes))
+        block["widths"], block["full"] = result["widths"], True
+        schedules = [{**m.table(t["columns"], t["rows"], f"Schedule {i}{suffix}"), "full": True}
+                     for i, t in enumerate(result["schedules"], 1)]
+        blocks = [block] + schedules
+        sections.append(m.section(f"Clause by clause: {filename}", *blocks))
+    return sections
+
+
+def loan_sections(payloads: dict[str, dict[str, Any]], names: dict[str, str]) -> list[dict[str, Any]]:
+    """For loan agreements: points to review, key terms, arithmetic checks and interest recalculated from the document."""
+    from audit_agent.tools import loan_review
+
+    sections: list[dict[str, Any]] = []
+    for number, (evidence_id, payload) in enumerate(payloads.items(), 1):
+        if not loan_review.is_loan(payload):
+            continue
+        result = loan_review.review(payload)
+        suffix = f" {number}" if len(payloads) > 1 else ""
+
+        def full(columns: list[str], rows: list[list[Any]], caption: str, widths: list[int], note: str = "") -> dict[str, Any]:
+            return {**m.table(columns, rows, caption + suffix, note=note), "widths": widths, "full": True}
+
+        blocks = [full(loan_review.POINT_COLUMNS, result["points"] or [["", "", "No points raised by the rules.", "", ""]],
+                       "Review points", [6, 15, 48, 16, 15], "Rule-based checks for a reviewer to confirm; not legal advice."),
+                  full(loan_review.CHECK_COLUMNS, result["checks"], "Arithmetic checks", [40, 22, 24, 14]),
+                  full(loan_review.TERM_COLUMNS, result["terms"], "Key terms", [42, 30, 28])]
+        if result["interest"]:
+            total = ["Total", "", "", "", "", result["interest_total"], "", ""]
+            blocks.append(full(loan_review.INTEREST_COLUMNS, result["interest"] + [total], "Interest recalculated",
+                               [6, 15, 15, 7, 15, 13, 13, 13], loan_review.INTEREST_NOTE))
+        sections.append(m.section(f"Loan review: {names.get(evidence_id, evidence_id)}", *blocks))
+    return sections
+
+
 def document_report(service: Any, prepared: Any, prompt: str, items: list[dict[str, Any]], coverage: dict[str, Any],
-                    omitted: list[dict[str, Any]], style_hint: str | None = None) -> dict[str, Any]:
+                    omitted: list[dict[str, Any]], style_hint: str | None = None,
+                    payloads: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """A summary of what the document engine found: quotations with their locations, status and coverage, nothing added."""
     from audit_agent.tools.clause_candidates import clause_value
 
@@ -329,7 +387,12 @@ def document_report(service: Any, prepared: Any, prompt: str, items: list[dict[s
     limits = [f"{c['filename']}: only {c.get('passages_included', '?')} of {c.get('passages_total', '?')} passages were reviewed (relevant passages only)."
               for c in partial if c["status"] == "included_partial"]
     limits += [f"{e['filename']} was not reviewed: {e.get('detail') or e.get('reason_code')}." for e in omitted]
-    sections: list[dict[str, Any] | None] = [m.section("Basis of this summary", m.paragraph(intro))] + narrative + [
+    lessons = service.lessons.applied_to_tables(str(prepared.user.get("org_id") or ""), prepared.engagement_id)
+    applied: set[int] = set()
+    register = clause_sections(payloads or {}, names, prompt, lessons, applied) if contract else []
+    prepared.lessons_applied = sorted(applied)
+    register = (loan_sections(payloads or {}, names) if contract else []) + register
+    sections: list[dict[str, Any] | None] = [m.section("Basis of this summary", m.paragraph(intro))] + register + narrative + [
         m.section("Clause matrix", m.tagged(m.table(["Document", "Item", "Status", "Extracted value (candidate)", "Source text", "Location", "Evidence ID"], matrix,
                                                     "Clause matrix"), "matrix")),
         m.section("Findings needing attention", m.tagged(m.table(

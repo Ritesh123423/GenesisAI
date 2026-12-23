@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,48 @@ def render_pptx(report: dict[str, Any], path: Path) -> dict[str, Any]:
         if remark:
             box(slide, 0.6, min(y + 0.27 * (len(rows) + 1) + 0.05, 6.35), 12.1, 0.3, remark, 10, color=grey, italic=True)
 
+    def add_full_table(heading: str, block: dict[str, Any]) -> None:
+        """Every row with its whole text, continued over as many slides as it needs (used for clause registers)."""
+        columns = block["columns"] or [""]
+        weights = block.get("widths") or [1] * len(columns)
+        widths = [12.3 * w / sum(weights) for w in weights]
+
+        def height(cells: list[str]) -> float:  # inches, from a deliberately generous wrapping estimate at 10 pt
+            lines = max(len(textwrap.wrap(text, max(4, int((widths[c] - 0.12) * 13)))) or 1 for c, text in enumerate(cells))
+            return 0.17 * lines + 0.16
+
+        header = [clean(c) for c in columns]
+        rows = [[clean(row[c]) if c < len(row) else "" for c in range(len(columns))] for row in block["rows"]]
+        pages: list[list[list[str]]] = [[]]
+        used = height(header)
+        for row in rows:
+            if pages[-1] and used + height(row) > 5.3:
+                pages.append([])
+                used = height(header)
+            pages[-1].append(row)
+            used += height(row)
+        for number, page in enumerate(pages, 1):
+            part = f" ({number} of {len(pages)})" if len(pages) > 1 else ""
+            slide = new_slide(_short(f"{block.get('caption') or heading}{part}", 90))
+            box(slide, 0.5, 1.05, 12.3, 0.3, _short(heading, 140), 11, color=grey)
+            table = [header] + page
+            shape = slide.shapes.add_table(len(table), len(columns), Inches(0.5), Inches(1.4), Inches(12.3),
+                                           Inches(sum(height(r) for r in table)))
+            grid = shape.table
+            for c, width in enumerate(widths):
+                grid.columns[c].width = Inches(width)
+            for r, cells in enumerate(table):
+                grid.rows[r].height = Inches(height(cells))
+                for c, text in enumerate(cells):
+                    cell = grid.cell(r, c)
+                    cell.margin_left = cell.margin_right = Inches(0.06)
+                    cell.margin_top = cell.margin_bottom = Inches(0.03)
+                    cell.text = text
+                    for para in cell.text_frame.paragraphs:
+                        para.font.size, para.font.bold = Pt(10), r == 0
+            if number == 1 and block.get("note"):
+                box(slide, 0.5, 6.75, 12.3, 0.25, _short(block["note"], 220), 9, color=grey, italic=True)
+
     cover = prs.slides.add_slide(blank)
     state["n"] += 1
     box(cover, 0.8, 2.2, 11.7, 1.4, _short(report["title"], 110), 36, True)
@@ -98,8 +141,8 @@ def render_pptx(report: dict[str, Any], path: Path) -> dict[str, Any]:
     meta += [f"Generated: {report['generated_at']}", f"Requested by: {report['requested_by']}"]
     box(cover, 0.8, 4.4, 11.7, 1.6, "\n".join(_short(m, 160) for m in meta), 14, color=grey)
     for sec in report["sections"]:
-        if state["n"] >= MAX_SLIDES - 1:
-            break
+        if state["n"] >= MAX_SLIDES - 1 and not any(b.get("full") for b in sec["blocks"]):
+            continue  # the cap trims summaries, never a clause register or a loan calculation
         texts: list[str] = []
         caveats: list[str] = []
         tables = []
@@ -114,6 +157,12 @@ def render_pptx(report: dict[str, Any], path: Path) -> dict[str, Any]:
                 caveats.append(block["text"])
             elif block["type"] == "table":
                 tables.append(block)
+        full = [t for t in tables if t.get("full")]
+        for block in full:
+            add_full_table(sec["heading"], block)
+        tables = [t for t in tables if not t.get("full")]
+        if full and not (texts or tables or caveats):
+            continue
         slide = new_slide(sec["heading"])
         y = bullets(slide, texts, 1.4) if texts else 1.4
         if tables:

@@ -175,7 +175,7 @@ def unsupported_task(clause: str) -> str | None:
 
 def menu() -> str:
     names = ("rou", "gst_1_3b", "gst_2b", "reconcile", "duplicates", "anomalies", "sample", "profile", "analysis", "document")
-    return "\n".join(f"- {_REGISTRY[n].label}: needs {_REGISTRY[n].summary}" for n in names if n in _REGISTRY)
+    return "\n".join(f"- {_REGISTRY[n].label[:1].upper()}{_REGISTRY[n].label[1:]}: needs {_REGISTRY[n].summary}" for n in names if n in _REGISTRY)
 
 
 @dataclass
