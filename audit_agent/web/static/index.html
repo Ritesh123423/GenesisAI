@@ -5271,8 +5271,11 @@ function tableToCsv(headers, rows) {
   };
   const lines = [];
   if (Array.isArray(headers) && headers.length) lines.push(headers.map(escCsv).join(','));
+  const cellValue = c => (c && typeof c === 'object' && !Array.isArray(c))
+    ? (c.cached_value != null ? c.cached_value : (c.source_value != null ? c.source_value : c.formula)) : c;
   (rows || []).forEach(r => {
-    if (Array.isArray(r)) lines.push(r.map(escCsv).join(','));
+    if (r && !Array.isArray(r) && Array.isArray(r.values_by_header_order)) r = r.values_by_header_order;
+    if (Array.isArray(r)) lines.push(r.map(c => escCsv(cellValue(c))).join(','));
     else if (r && typeof r === 'object') {
       const cols = Array.isArray(headers) && headers.length ? headers : Object.keys(r);
       lines.push(cols.map(k => escCsv(r[k])).join(','));
@@ -9809,7 +9812,6 @@ async function uploadChatFiles(fileList, { consoleMode = false } = {}) {
       fail(f.name, err.message);
     }
   }
-  if (consoleMode && !Store.isClient) maybeProposeReconciliation();
 }
 
 async function attachToChat(fileList) {
@@ -10174,7 +10176,7 @@ function renderDocIntelToolCard(rawData) {
           </div>
           <div style="overflow:auto;max-height:220px"><table class="tbl dense">
             ${hdrs.length ? `<thead><tr>${hdrs.map(h => `<th>${esc(String(h || '—'))}</th>`).join('')}</tr></thead>` : ''}
-            <tbody>${rows.map(r => `<tr>${(Array.isArray(r) ? r : hdrs.map(k => r[k])).map(c => `<td class="mono">${esc(c == null || c === '' ? '—' : String(c))}</td>`).join('')}</tr>`).join('')}</tbody>
+            <tbody>${rows.map(r => `<tr>${(Array.isArray(r) ? r : (Array.isArray(r && r.values_by_header_order) ? r.values_by_header_order : hdrs.map(k => r[k]))).map(c => { const v = (c && typeof c === 'object') ? (c.cached_value != null ? c.cached_value : (c.source_value != null ? c.source_value : c.formula)) : c; return `<td class="mono">${esc(v == null || v === '' ? '—' : String(v))}</td>`; }).join('')}</tr>`).join('')}</tbody>
           </table></div>
         </div>`));
     });
@@ -10966,7 +10968,9 @@ function chooseClientUploadEngagement() {
   });
 }
 
-/** Two tabular files in hand is almost always a reconciliation. Offer it. */
+/** Offer the reconciliation set-up only when the message asks for a reconciliation, never just because two
+ *  spreadsheets are attached: a financial statement and a listing are not a bank book and a bank statement. */
+const RECONCILE_ASKED = /reconcil|\bbrs\b|bank\s*(?:and|&|vs\.?|with)\s*book|book\s*(?:and|&|vs\.?|with)\s*bank/i;
 function maybeProposeReconciliation() {
   const tabular = Console.files.filter(n => ['xlsx', 'xls', 'csv', 'tsv'].includes(Fmt.ext(n)));
   if (tabular.length < 2) return;
@@ -10985,6 +10989,7 @@ async function consoleSend(overrideText) {
   if (!text) return;
   if (welcomeTa) { welcomeTa.value = ''; }
   if (dockTa) { dockTa.value = ''; }
+  if (!Store.isClient && RECONCILE_ASKED.test(text)) setTimeout(maybeProposeReconciliation, 0);
 
   const open = Console.thread.querySelector('.console-open');
   if (open) open.remove();

@@ -1,0 +1,890 @@
+"""Read any client workbook as statements and tables, so a program can ask for figures by name.
+
+Nothing here knows about a particular client, account or working paper. A sheet is read as a
+*statement* when one row holds two or more period headings ("As at March 31, 2026", "FY 2024-25"),
+and as a *table* when a row of column headings is followed by rows of data. Total rows, blank rows
+and rows with amounts but no description are kept out of a table's records and listed in its notes.
+Every figure keeps the cell it came from, so it can be checked later.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+
+_STOP = {"the", "of", "and", "a", "an", "in", "for", "on", "to", "as", "at", "per", "than"}
+_UNITS = [("crore", 1e7), ("lakh", 1e5), ("lac", 1e5), ("million", 1e6), ("thousand", 1e3), ("'000", 1e3)]
+
+
+class Fig(float):
+    """A number that remembers where it came from."""
+
+    def __new__(cls, value: float, src: str = "", label: str = "") -> "Fig":
+        fig = float.__new__(cls, value)
+        fig.src, fig.label = src, label
+        return fig
+
+    def __repr__(self) -> str:
+        return f"{float(self):,.2f}"
+
+
+def num(value: Any) -> float | None:
+    """A number from 10612177, "10,612,177.50", "(1,200)" or "-"; None for text, blanks and errors."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(",", "")
+    if re.fullmatch(r"[-–—]+|nil|NIL|Nil", text):
+        return 0.0  # a dash or "Nil" in an amount column means nothing, as accountants write it
+    negative = text.startswith("(") and text.endswith(")")
+    side = re.fullmatch(r"(.*?)\s*(dr|cr)\.?", text, re.I)  # a ledger balance: "17970460.05 Dr", "1,200 Cr"
+    if side:
+        text, negative = side.group(1), side.group(2).lower() == "cr"
+    text = text.strip("()₹ ")
+    try:
+        return -float(text) if negative else float(text)
+    except ValueError:
+        return None
+
+
+def words(text: Any) -> list[str]:
+    text = re.sub(r"\(([ivxlc]+|[a-z]|\d+)\)|^\s*([ivxlc]+|[a-z]|\d+)[).]\s", " ", str(text).casefold())
+    found = re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)?", text)
+    return [w[:-3] + "y" if len(w) > 4 and w.endswith("ies") else w[:-1] if len(w) > 3 and w.endswith("s") else w
+            for w in found if w not in _STOP]
+
+
+def similarity(a: Any, b: Any) -> float:
+    """How well two labels match: 1.0 when they hold the same words, ignoring numbering such as "(ii)"."""
+    x, y = words(a), words(b)
+    if not x or not y:
+        return 0.0
+    if x == y:
+        return 1.0
+    common = len(set(x) & set(y))
+    return common / max(len(set(x)), len(set(y)))
+
+
+def match(query: Any, label: Any) -> float:
+    """How well a short query names a longer label: every query word present scores at least 0.8."""
+    q, l = set(words(query)), set(words(label))
+    if not q or not l:
+        return 0.0
+    common = len(q & l)
+    return 0.8 * common / len(q) + 0.2 * common / len(l)
+
+
+def period_of(text: Any) -> str | None:
+    """The year a heading refers to: "As at March 31, 2026" -> "2026", "FY 2024-25" -> "2025"."""
+    text = str(text)
+    span = re.search(r"(20\d\d)\s*[-–/]\s*(\d\d)\b", text)
+    if span:
+        return span.group(1)[:2] + span.group(2)
+    years = re.findall(r"\b(19\d\d|20\d\d)\b", text)
+    return years[-1] if years else None
+
+
+def _clean(text: Any) -> str:
+    """A heading without spreadsheet errors and unit notes ("INR in lakhs #REF!" -> "")."""
+    text = re.sub(r"#\w+[!?/0]*|\bINR in \w+|\(?all amounts[^)]*\)?", " ", str(text or ""), flags=re.I)
+    return re.sub(r"\s+", " ", text).strip(" -:")
+
+
+def _close(a: Any, b: Any) -> bool:
+    """Equal to the shown decimals, in the same unit or one a thousand, lakh, million or crore apart."""
+    a, b = float(a), float(b)
+    for scale in (1, 1e3, 1e5, 1e6, 1e7, 1e-3, 1e-5, 1e-6, 1e-7):
+        if abs(a * scale - b) <= max(0.011, abs(b) * 0.00005):
+            return True
+    return False
+
+
+def _numbering(label: str) -> str | None:
+    """The numbering style of a heading: "II. Expenses" -> roman, "B. Items …" -> letter."""
+    if re.match(r"\s*[IVX]+\.\s", label):
+        return "roman"
+    if re.match(r"\s*[A-H]\.\s", label):
+        return "letter"
+    return None
+
+
+def _alike(a: str, b: str) -> float:
+    """Similarity of two headings with "non-current" read as "current", so "Current assets" takes the place of
+    "Non-current assets" and "Total non current liability" closes "Non-current liabilities"."""
+    plain = lambda x: re.sub(r"\bnon[\s-]*(?=current)", "", str(x), flags=re.I)
+    return similarity(plain(a), plain(b))
+
+
+def _is_period_heading(value: Any) -> bool:
+    if not isinstance(value, str) or not period_of(value):
+        return False
+    return bool(re.search(r"as at|as on|year|ended|march|april|june|sept|dec|fy|period|31|30", value, re.I)) or bool(
+        re.fullmatch(r"\s*(fy\s*)?(19|20)\d\d(\s*[-–/]\s*\d\d)?\s*", value, re.I))
+
+
+def _cell(column: int, row: int) -> str:
+    return f"{get_column_letter(column + 1)}{row + 1}"
+
+
+class Line:
+    def __init__(self, label: str, section: str, note: Any, row: int):
+        self.label, self.section, self.note, self.row = label, section, note, row
+        self.values: dict[str, Fig] = {}
+
+    def __repr__(self) -> str:
+        figures = ", ".join(f"{p}: {v!r}" for p, v in self.values.items())
+        return f"{self.label} [{figures}]"
+
+
+class Statement:
+    """A sheet of line items against periods, such as a balance sheet or a statement of profit and loss."""
+
+    kind = "statement"
+
+    def __init__(self, name: str, grid: list[list[Any]], header: int, source: str):
+        self.name, self.source = name, source
+        headings = [(c, period_of(v)) for c, v in enumerate(grid[header]) if _is_period_heading(v)]
+        seen, self.columns = set(), []
+        for column, period in headings:
+            if period not in seen:
+                seen.add(period)
+                self.columns.append((column, period))
+        self.periods = [p for _, p in self.columns]
+        widths = [b[0] - a[0] for a, b in zip(self.columns, self.columns[1:])] or [1]
+        width = sorted(widths)[len(widths) // 2]
+        spans = []
+        for i, (column, period) in enumerate(self.columns):
+            end = self.columns[i + 1][0] if i + 1 < len(self.columns) else column + width
+            spans.append((period, column, min(end, column + width)))
+        first = self.columns[0][0]
+        note_column = next((c for c, v in enumerate(grid[header][:first]) if re.search(r"\bnote", str(v or ""), re.I)), None)
+        self.unit, self.scale = "", 1.0
+        for row in grid[: header + 1]:
+            for value in row[:first]:
+                found = next(((u, s) for u, s in _UNITS if u in str(value or "").casefold()), None)
+                if found and not self.unit:
+                    self.unit, self.scale = str(value).strip(), found[1]
+        self.title = next((str(v).strip() for row in grid[:header] for v in row[:first] if isinstance(v, str) and v.strip()
+                           and not re.search(r"amount|balance sheet|statement|profit|loss|particulars|in lakhs|in millions", v, re.I)), "")
+        # The statement's own words above its columns ("Balance Sheet as at …"), so it can be found by what it is
+        # as well as by its sheet name ("BS").
+        self.caption = " ".join(str(v).strip() for row in grid[: header + 1] for v in row[:first] if isinstance(v, str))
+        heading = re.sub(r"\s+", " ", str(grid[header][self.columns[0][0]])).strip()
+        self.period_text = ("Year ended " if re.search(r"year|profit|loss", heading + name, re.I) else "As at ") + \
+            re.sub(r"^(as at|as on|for the year ended|for the year|year ended)\s*", "", heading, flags=re.I)
+        self.lines: list[Line] = []
+        # Headings form a path such as "ASSETS › Non-current assets › Financial assets". A heading that resembles one
+        # already open ("Current assets" after "Non-current assets") takes its place; a "Total …" line closes its group.
+        stack: list[str] = []
+        heading_above = False
+        for r in range(header + 1, len(grid)):
+            row = grid[r]
+            texts = [str(v).strip() for c, v in enumerate(row[:first]) if c != note_column and isinstance(v, str) and v.strip()]
+            label = " ".join(texts)
+            if not label or not words(label):
+                continue
+            line = Line(label, " › ".join(stack), row[note_column] if note_column is not None and note_column < len(row) else None, r + 1)
+            for period, start, end in spans:
+                for c in range(start, min(end, len(row))):
+                    value = num(row[c])
+                    if value is not None:
+                        line.values[period] = Fig(value, f"{source} › {name}!{_cell(c, r)}", label)
+                        break
+            style = _numbering(label)
+            same_style = next((i for i, h in enumerate(stack) if style and _numbering(h) == style), None)
+            if line.values:
+                self.lines.append(line)
+                heading_above = False
+                if same_style is not None:  # "III. Profit before tax" ends the group "II. Expenses"
+                    del stack[same_style:]
+                closed = re.sub(r"^\W*total\s*", "", label, flags=re.I)
+                if closed != label and stack:
+                    level = max(range(len(stack)), key=lambda i: _alike(closed, stack[i]))
+                    if _alike(closed, stack[level]) >= 0.6:
+                        del stack[level:]
+            else:
+                if same_style is not None:
+                    del stack[same_style:]
+                elif not heading_above and stack:
+                    level = max(range(len(stack)), key=lambda i: _alike(label, stack[i]))
+                    if _alike(label, stack[level]) > 0.5:
+                        del stack[level:]
+                stack.append(label)
+                heading_above = True
+
+    @property
+    def current(self) -> str:
+        return self.periods[0]
+
+    @property
+    def previous(self) -> str:
+        return self.periods[1] if len(self.periods) > 1 else self.periods[0]
+
+    def find(self, label: str, section: str | None = None) -> list[Line]:
+        under = re.search(r"\s*[\(\[]under\s+(.+?)[\)\]]\s*$", label, re.I)  # "Trade receivables (under …)", as INPUTS shows
+        if under:
+            label, section = label[:under.start()], section or under.group(1)
+        scored = [(match(label, line.label), line) for line in self.lines]
+        exact = [(s, l) for s, l in scored if l.label.strip().casefold() == label.strip().casefold()]
+        if exact:  # the label exactly as written ("ii) Other Financial Liabilities", not "(iii) Other …")
+            scored = exact
+        if section and any(l.section.casefold() == section.strip().casefold() for _, l in scored):
+            scored = [(s, l) for s, l in scored if l.section.casefold() == section.strip().casefold()]
+        elif section:
+            fit = {id(l): similarity(section, l.section.split(" › ")[-1]) * 2 + similarity(section, l.section) for _, l in scored}
+            top = max(fit.values(), default=0)
+            scored = [(s, l) for s, l in scored if fit[id(l)] == top and top > 0] or scored
+        best = max((s for s, _ in scored), default=0)
+        return [l for s, l in scored if s == best and s >= 0.6]
+
+    def line(self, label: str, section: str | None = None) -> Line:
+        found = self.find(label, section)
+        if not found:
+            close = sorted(self.lines, key=lambda l: -match(label, l.label))[:6]
+            raise KeyError(f'No line like "{label}" in {self.name}. Closest: ' + "; ".join(l.label for l in close))
+        if len({id(l) for l in found}) > 1:
+            options = "; ".join(f'"{l.label}"' + (f' under "{l.section}"' if l.section else "") for l in found)
+            raise KeyError(f'"{label}" could mean more than one line in {self.name}: {options}. '
+                           "Give the full label, or section=... for lines with the same label.")
+        return found[0]
+
+    def get(self, label: str, period: str | int | None = None, section: str | None = None) -> Fig:
+        """The figure for a line in a period ("2025", 2025, "current" or "previous"; default current)."""
+        line = self.line(label, section)
+        wanted = {None: self.current, "current": self.current, "previous": self.previous}.get(period, str(period))
+        if wanted not in line.values:
+            raise KeyError(f'"{line.label}" has no figure for {wanted}. It has: {list(line.values)}')
+        return line.values[wanted]
+
+    def describe(self, periods: int = 2) -> str:
+        shown = self.periods[:periods]
+        out = [f'STATEMENT "{self.name}" ({self.source}) units: {self.unit or "as shown"}; periods: {", ".join(self.periods)}',
+               "  line | " + " | ".join(shown)]
+        for line in self.lines:
+            figures = " | ".join(f"{line.values[p]:,.2f}" if p in line.values else "-" for p in shown)
+            where = f" (under {line.section})" if line.section else ""
+            out.append(f"  {line.label}{where} | {figures}")
+        return "\n".join(out)
+
+
+class Table:
+    """Rows of records under a row of column headings, such as a debtor listing or a fixed asset register."""
+
+    kind = "table"
+
+    def __init__(self, name: str, grid: list[list[Any]], header: int, source: str):
+        self.name, self.source, self.header_row = name, source, header + 1
+        self.title = next((str(v).strip() for row in grid[:header] for v in row if isinstance(v, str) and v.strip()), "")
+        self.titles = [str(v).strip() for row in grid[:header] for v in row if isinstance(v, str) and v.strip()]
+        self.grid = grid
+        raw = list(grid[header])
+        above = _group_headings(grid, header)
+        if above is not None:  # headings written over two rows ("Gross Block" over "Opening", "Additions" ...)
+            raw = [(f"{a} {b}" if isinstance(a, str) and isinstance(b, str) and a.strip().casefold() != b.strip().casefold()
+                    else b if isinstance(b, str) and b.strip() else a)
+                   for a, b in zip(list(above) + [None] * (len(raw) - len(above)), raw + [None] * max(0, len(above) - len(raw)))]
+            self.titles = [str(v).strip() for row in grid[:header - 1] for v in row if isinstance(v, str) and v.strip()]
+            self.title = self.titles[0] if self.titles else ""
+        body = [row for row in grid[header + 1:]]
+        width = max((len(r) for r in [raw] + body), default=0)
+        names, used = [], {}
+        for c in range(width):
+            value = raw[c] if c < len(raw) else None
+            text = re.sub(r"\s+", " ", str(value)).strip() if isinstance(value, str) and value.strip() else ""
+            has_data = any(c < len(r) and r[c] not in (None, "", 0) for r in body)
+            if not text and not has_data:
+                names.append(None)
+                continue
+            text = text or f"Column {get_column_letter(c + 1)}"
+            used[text] = used.get(text, 0) + 1
+            names.append(text if used[text] == 1 else f"{text} ({used[text]})")
+        self.positions = {n: c for c, n in enumerate(names) if n}
+        self.columns = [n for n in names if n]
+        kinds = {}
+        for name, c in self.positions.items():
+            values = [r[c] for r in body if c < len(r) and r[c] not in (None, "")]
+            numbers = sum(num(v) is not None for v in values)
+            kinds[name] = "number" if values and numbers >= 0.6 * len(values) else "text"
+        self.kinds = kinds
+        text_columns = [n for n in self.columns if kinds[n] == "text"]
+        number_columns = [n for n in self.columns if kinds[n] == "number"]
+        self.records: list[dict[str, Any]] = []
+        self.notes: list[str] = []
+        self.total_rows: list[dict[str, Any]] = []  # the table's own total and closing rows, as found
+        self.unlabelled: list[dict[str, Any]] = []  # rows with amounts but no description (net lines, workings)
+        running = {n: 0.0 for n in number_columns}
+        for offset, row in enumerate(body):
+            r = header + 1 + offset
+            get = lambda n: row[self.positions[n]] if self.positions[n] < len(row) else None
+            texts = [str(get(n)).strip() for n in text_columns if isinstance(get(n), str) and str(get(n)).strip()]
+            numbers = {n: num(get(n)) for n in number_columns if num(get(n)) is not None}
+            if not texts and not any(numbers.values()):
+                continue
+            sums_above = [n for n, v in numbers.items() if v and abs(v - running[n]) <= max(1.0, abs(v) * 1e-6)]
+            # A total row is labelled as one ("Total", "Grand total", "Sub-total …"); a narration that merely
+            # mentions a total is an ordinary entry.
+            labelled = any(re.match(r"\s*((grand\s+|sub[\s-]*)?totals?|closing(\s+balance)?)\b", t, re.I) and len(t) <= 50
+                           for t in texts)
+            if labelled or (not texts and len(sums_above) >= 1):
+                self.total_rows.append({**{n: get(n) for n in self.columns}, "_row": r + 1})
+                self.notes.append(f"Row {r + 1} is a total row, left out of the records" +
+                                  (f" (its {sums_above[0]} {numbers[sums_above[0]]:,.2f} equals the sum of the rows above)" if sums_above else ""))
+                continue
+            if not texts:
+                self.unlabelled.append({**{n: get(n) for n in self.columns}, "_row": r + 1})
+                shown = ", ".join(f"{n} {v:,.2f}" for n, v in list(numbers.items())[:3] if v)
+                self.notes.append(f"Row {r + 1} has amounts but no description, left out of the records: {shown}")
+                continue
+            record = {n: get(n) for n in self.columns}
+            record["_row"] = r + 1
+            self.records.append(record)
+            for n, v in numbers.items():
+                running[n] += v
+        if self.total_rows:  # a few rows under the last total are notes to the table (a tie to the ledger, a difference)
+            last = self.total_rows[-1]["_row"]
+            below = [rec for rec in self.records if rec["_row"] > last]
+            if below and len(below) <= max(5, len(self.records) // 7):
+                self.records = [rec for rec in self.records if rec["_row"] <= last]
+                self.notes.append(f"Rows {below[0]['_row']}–{below[-1]['_row']} are below the table's total "
+                                  f"(row {last}) and were left out of the records")
+        distinct = sorted(text_columns, key=lambda n: -len({str(rec[n]) for rec in self.records if rec[n]}))
+        self.key = distinct[0] if distinct else None
+
+    def col(self, name: str) -> str:
+        """The real column name for a rough one: col("0-30 days") -> " 0-30 Days " as stored."""
+        if name in self.positions:
+            return name
+        best = max(self.columns, key=lambda c: (match(name, c), -len(c)), default=None)
+        if best is None or match(name, best) < 0.6:
+            raise KeyError(f'No column like "{name}" in {self.name}. Columns: {self.columns}')
+        return best
+
+    def values(self, column: str) -> list[Fig]:
+        name = self.col(column)
+        letter = get_column_letter(self.positions[name] + 1)
+        return [Fig(num(r[name]), f"{self.source} › {self.name}!{letter}{r['_row']}", name)
+                for r in self.records if num(r[name]) is not None]
+
+    def total(self, column: str) -> Fig:
+        """The sum of a column over the records (total rows and undescribed rows are not included)."""
+        name = self.col(column)
+        letter = get_column_letter(self.positions[name] + 1)
+        rows = [r["_row"] for r in self.records]
+        span = f"{letter}{min(rows)}:{letter}{max(rows)}" if rows else letter
+        return Fig(sum(self.values(name)), f"{self.source} › {self.name}!SUM({span}) over {len(rows)} records", name)
+
+    def largest(self, column: str, n: int = 10) -> list[dict[str, Any]]:
+        name = self.col(column)
+        return sorted((r for r in self.records if num(r[name]) is not None), key=lambda r: -num(r[name]))[:n]
+
+    def group(self, by: str, column: str) -> dict[str, float]:
+        """Sum of ``column`` for each distinct value of ``by``."""
+        key, name = self.col(by), self.col(column)
+        out: dict[str, float] = {}
+        for r in self.records:
+            if num(r[name]) is not None:
+                label = str(r[key]).strip() if r[key] not in (None, "") else "(blank)"
+                out[label] = out.get(label, 0.0) + num(r[name])
+        return out
+
+    def describe(self, sample: int = 5) -> str:
+        out = [f'TABLE "{self.name}" ({self.source}) headings in row {self.header_row}; {len(self.records)} records; '
+               f'key column: {self.key!r}', "  columns (type, total over records):"]
+        for name in self.columns:
+            total = f", total {self.total(name):,.2f}" if self.kinds[name] == "number" else ""
+            out.append(f"    {name!r} ({self.kinds[name]}{total})")
+        out += [f"  note: {n}" for n in self.notes[:8]]
+        for r in self.records[:sample]:
+            out.append("  record: " + "; ".join(f"{k}={v!r}" for k, v in r.items() if v not in (None, "") and k != "_row"))
+        return "\n".join(out)
+
+
+_TITLE_WORDS = re.compile(r"\b(?:limited|ltd|llp|pvt|private|company|as\s+(?:at|on)|for\s+the|year\s+ended|period|"
+                          r"schedule|statement|register|ledger|report|rs\.?|inr|rupees|lakhs?|crores?|amount\s+in|from|to)\b", re.I)
+
+
+def _group_headings(grid: list[list[Any]], header: int) -> list[Any] | None:
+    """The row just above the headings when it is the first of two heading rows, not a title.
+
+    It holds two or more short labels and nothing else (no amounts, no dates), sits over the heading columns, and
+    does not read like a title ("ACME Ltd", "Schedule of ... as at ...").
+    """
+    if header < 1:
+        return None
+    above, below = grid[header - 1], grid[header]
+    filled = [(c, v) for c, v in enumerate(above) if v not in (None, "")]
+    texts = [(c, v) for c, v in filled if isinstance(v, str) and v.strip() and num(v) is None]
+    if len(texts) < 2 or len(texts) != len(filled):
+        return None
+    if any(len(v.strip()) > 30 or _TITLE_WORDS.search(v) for _, v in texts):
+        return None
+    heading_columns = {c for c, v in enumerate(below) if isinstance(v, str) and v.strip()}
+    if not heading_columns or sum(c in heading_columns or c + 1 in heading_columns for c, _ in texts) < len(texts) / 2:
+        return None
+    return list(above)
+
+
+def _fill_merged(sheet, grid: list[list[Any]]) -> None:
+    """Merged cells hold their value in the first cell only. A heading merged across columns ("Gross Block" over four
+    columns) or down rows ("Particulars" over two heading rows) is copied into every cell it covers, so each column
+    has its full heading. A title merged across an otherwise empty row is left alone."""
+    for merged in getattr(sheet, "merged_cells", None) and sheet.merged_cells.ranges or []:
+        r0, c0, r1, c1 = merged.min_row - 1, merged.min_col - 1, merged.max_row - 1, merged.max_col - 1
+        if r0 >= len(grid) or c0 >= len(grid[r0]):
+            continue
+        value = grid[r0][c0]
+        if not isinstance(value, str) or not value.strip():
+            continue
+        others = [v for c, v in enumerate(grid[r0]) if not c0 <= c <= c1 and v not in (None, "")]
+        if c1 > c0 and not others:
+            continue  # a title across the page
+        for r in range(r0, min(r1, len(grid) - 1) + 1):
+            for c in range(c0, min(c1, len(grid[r]) - 1) + 1):
+                if grid[r][c] in (None, ""):
+                    grid[r][c] = value
+
+
+def _csv_grid(path: Path) -> list[list[Any]]:
+    import csv
+    raw = path.read_bytes()
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    sample = text[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    return [[(v.strip() if v.strip() else None) for v in row] for row in csv.reader(text.splitlines(), dialect)]
+
+
+def _grid(sheet) -> list[list[Any]]:
+    cells = getattr(sheet, "_cells", None)
+    if cells is not None:  # only the cells that hold something, so sheets formatted to a million rows stay quick
+        filled = [(r, c, cell.value) for (r, c), cell in cells.items() if cell.value not in (None, "")]
+        if not filled:
+            return []
+        rows, cols = max(r for r, _, _ in filled), max(c for _, c, _ in filled)
+        grid = [[None] * cols for _ in range(rows)]
+        for r, c, value in filled:
+            grid[r - 1][c - 1] = value
+        return grid
+    return [list(row) for row in sheet.iter_rows(values_only=True)]
+
+
+def read_sheet(name: str, grid: list[list[Any]], source: str) -> Statement | Table | None:
+    top = grid[:30]
+    for r, row in enumerate(top):
+        # A statement's column headings name two periods; a row of data whose descriptions mention years is not one.
+        headings = [v for v in row if _is_period_heading(v) and len(str(v)) <= 60]
+        # A stray figure to the right of the last period heading (a working note) does not make it a data row.
+        last = max((c for c, v in enumerate(row) if v in headings), default=-1) if len(headings) >= 2 else len(row)
+        if any(num(v) is not None or hasattr(v, "year") for v in row[:last + 1] if v not in (None, "")):
+            continue
+        # A register whose columns carry dates ("Cost as on 01.04.2025 | Additions | Deletions | Cost as on
+        # 31.03.2026 | Rate") is a roll-forward listing, not a statement: it has amount columns that are not periods.
+        movements = [v for v in row if isinstance(v, str) and v.strip() and not _is_period_heading(v)
+                     and num(v) is None and not re.search(r"particulars|description|notes?\b|note\s+no|sch|^\W*s\.?\s*no", v, re.I)
+                     and re.search(r"additions?|deletions?|disposals?|sold|purchases?|sales?|transfers?|capitali[sz]|"
+                                   r"provided|utili[sz]|reversed|written|depreciation|amorti|impair|rate|units|qty|"
+                                   r"quantity|nav|interest|repaid|received|paid|charge|movement|increase|decrease", v, re.I)]
+        if len({period_of(v) for v in headings}) >= 2 and len(movements) < 2:
+            statement = Statement(name, grid, r, source)
+            if len(statement.lines) >= 3:
+                return statement
+    best, best_count = None, 0
+    for r, row in enumerate(top):
+        texts = [v for v in row if isinstance(v, str) and v.strip() and num(v) is None]
+        if len(texts) < 3 or len(texts) <= best_count:
+            continue
+        following = [x for x in grid[r + 1: r + 12] if any(num(v) is not None for v in x)]
+        if len(following) >= 2:
+            best, best_count = r, len(texts)
+    if best is None:
+        return None
+    table = Table(name, grid, best, source)
+    return table if table.records else None
+
+
+class Breakdown:
+    """What data.breakdown() finds: .rows (the lines), .current and .previous (column letters), .total, .heading."""
+
+    def __init__(self, heading: "Row", rows: list["Row"], current: str, previous: str, total: dict):
+        self.heading, self.rows, self.current, self.previous, self.total = heading, rows, current, previous, total
+
+    def __repr__(self) -> str:
+        return (f"Breakdown under [{self.heading.sheet}!{self.heading.number}] {self.heading.label}: {len(self.rows)} lines, "
+                f"current year in column {self.current}, previous in {self.previous}, its own total {self.total}")
+
+
+class Row:
+    """One row of any sheet: its words, its numbers (each with its cell) and the heading it sits under."""
+
+    def __init__(self, source: str, sheet: str, number: int, cells: list[Any], heading: str):
+        # The sheet's name without stray spaces ("Note 9 ONCA N 10 Invest  " -> "Note 9 ONCA N 10 Invest"), as shown.
+        self.source, self.sheet, self.number, self.heading = source, sheet.strip(), number, heading
+        self.label = " ".join(str(v).strip() for v in cells if isinstance(v, str) and v.strip() and num(v) is None)
+        self.numbers = [Fig(num(v), f"{source} › {sheet}!{_cell(c, number - 1)}", self.label)
+                        for c, v in enumerate(cells) if num(v) is not None and not isinstance(v, bool)]
+        self.cells = {get_column_letter(c + 1): v for c, v in enumerate(cells) if v not in (None, "")}
+
+    def value(self, column: str) -> Fig | None:
+        """The number in a column of this row, by letter as in Excel ("D")."""
+        found = num(self.cells.get(column.upper()))
+        return None if found is None else Fig(found, f"{self.source} › {self.sheet}!{column.upper()}{self.number}", self.label)
+
+    @property
+    def where(self) -> str:
+        return f"{self.source} › {self.sheet}!row {self.number}"
+
+    def __repr__(self) -> str:
+        shown = []
+        for column, v in list(self.cells.items())[:12]:
+            n = num(v)
+            text = f"{n:,.2f}" if n is not None and not isinstance(v, bool) else re.sub(r"\s+", " ", str(v)).strip()[:70]
+            shown.append(f"{column}: {text}")
+        return f"[{self.sheet}!{self.number}] " + " | ".join(shown)
+
+
+class Inputs:
+    """Every statement and table found in the input files, and every row of every sheet for searching."""
+
+    def __init__(self, folder: str | Path = "inputs"):
+        self.statements: list[Statement] = []
+        self.tables: list[Table] = []
+        self.unread: list[str] = []
+        self.sheets: dict[tuple[str, str], list[list[Any]]] = {}
+        for path in sorted(Path(folder).iterdir()):
+            if path.suffix.lower() in (".csv", ".tsv"):
+                try:
+                    grid = _csv_grid(path)
+                except Exception:
+                    self.unread.append(path.name)
+                    continue
+                name = path.stem
+                self.sheets[(path.name, name)] = grid
+                found = read_sheet(name, grid, path.name)
+                if found is None:
+                    self.unread.append(path.name)
+                else:
+                    (self.statements if found.kind == "statement" else self.tables).append(found)
+                continue
+            if path.suffix.lower() not in (".xlsx", ".xlsm"):
+                continue
+            book = load_workbook(path, data_only=True)
+            for sheet in book:
+                if sheet.sheet_state != "visible":
+                    continue
+                grid = _grid(sheet)
+                _fill_merged(sheet, grid)
+                self.sheets[(path.name, sheet.title)] = grid
+                found = read_sheet(sheet.title, grid, path.name)
+                if found is None:
+                    self.unread.append(f"{path.name} › {sheet.title}")
+                else:
+                    (self.statements if found.kind == "statement" else self.tables).append(found)
+
+    @property
+    def client(self) -> str:
+        """The entity's name, from the top of the first statement (or the first table's title)."""
+        for item in self.statements + self.tables:
+            if item.title:
+                return item.title
+        return ""
+
+    @property
+    def period(self) -> str:
+        """The period of the statements, e.g. "Year ended March 31, 2026"; else the latest period a title names
+        ("Dated: 01/04/2025 to 31/03/2026" -> "Period ended 31/03/2026")."""
+        for statement in self.statements:
+            if statement.period_text:
+                return statement.period_text
+        end = self.period_end
+        return f"Period ended {end:%d/%m/%Y}" if end else ""
+
+    @property
+    def period_end(self):
+        """The date the period ends, from the statements' headings or the titles of the sheets; None if none says."""
+        import datetime as _dt
+        found = []
+        pattern = re.compile(r"(?:to|till|upto|up to|as at|as on|ended|ending)\s*[:\-]?\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})|"
+                             r"(?:as at|as on|ended|ending)\s+(?:(\w+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(\w+),?\s+(\d{4}))",
+                             re.I)
+        months = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+        for (source, sheet), grid in self.sheets.items():
+            for row in grid[:6]:
+                for v in row:
+                    for m in pattern.finditer(str(v or "")):
+                        try:
+                            if m.group(1):
+                                y = int(m.group(3)); y += 2000 if y < 100 else 0
+                                found.append(_dt.date(y, int(m.group(2)), int(m.group(1))))
+                            elif m.group(4):
+                                found.append(_dt.date(int(m.group(6)), months[m.group(4)[:3].lower()], int(m.group(5))))
+                            else:
+                                found.append(_dt.date(int(m.group(9)), months[m.group(8)[:3].lower()], int(m.group(7))))
+                        except (ValueError, KeyError):
+                            pass
+        if not found:  # "1-Apr-2025 to 31-Mar-2026", "upto 31 March 2026", "ended 31-Mar-26"
+            named = re.compile(r"(?:\bto|till|upto|up to|as at|as on|ended|ending)\s*[:\-]?\s*(\d{1,2})(?:st|nd|rd|th)?[\s./-]+"
+                               r"([a-z]{3,9})[\s.,/'-]+(\d{2,4})\b", re.I)
+            for (source, sheet), grid in self.sheets.items():
+                for row in grid[:6]:
+                    for v in row:
+                        for m in named.finditer(str(v or "")):
+                            try:
+                                y = int(m.group(3)); y += 2000 if y < 100 else 0
+                                found.append(_dt.date(y, months[m.group(2)[:3].lower()], int(m.group(1))))
+                            except (ValueError, KeyError):
+                                pass
+        if not found:  # "for March 2026", "for the month of March 2026": the last day of that month
+            import calendar
+            for (source, sheet), grid in self.sheets.items():
+                for row in grid[:6]:
+                    for v in row:
+                        m = re.search(r"\bfor\s+(?:the\s+month\s+of\s+)?([a-z]{3,9})[\s,'-]+(20\d\d)\b", str(v or ""), re.I)
+                        if m and m.group(1)[:3].lower() in months:
+                            y, mo = int(m.group(2)), months[m.group(1)[:3].lower()]
+                            found.append(_dt.date(y, mo, calendar.monthrange(y, mo)[1]))
+        if not found:  # "FY 2025-26", "Financial year 2025-2026": the Indian financial year ends on 31 March
+            for (source, sheet), grid in self.sheets.items():
+                for row in grid[:6]:
+                    for v in row:
+                        m = re.search(r"(?:f\.?y\.?|financial\s+year|year)\s*[:\-]?\s*(20\d\d)\s*[-–/]\s*(\d{2,4})\b", str(v or ""), re.I)
+                        if m:
+                            found.append(_dt.date(int(m.group(1)) + 1, 3, 31))
+        return max(found) if found else None
+
+    def _pick(self, items, name, kind):
+        if not items:
+            others = ([f"listings {[t.name for t in self.tables][:12]}"] if self.tables else []) + \
+                     ([f"statements {[t.name for t in self.statements][:12]}"] if self.statements else [])
+            raise KeyError(f"No {kind} was found in the inputs" + (f"; they hold {' and '.join(others)}" if others else "")
+                           + (". Use data.table(name) for a listing." if kind == "statement" and self.tables else "."))
+        aliases = {"p&l": "profit and loss", "pl": "profit and loss", "pnl": "profit and loss", "p & l": "profit and loss",
+                   "bs": "balance sheet", "cfs": "cash flow", "socie": "changes in equity"}
+        expand = lambda text: aliases.get(re.sub(r"\s*\(\d+\)$", "", str(text)).strip().casefold(), str(text))
+        wanted = expand(name)
+
+        def score(item) -> float:
+            if str(item.name).strip().casefold() == name.strip().casefold():
+                return 2.0  # the exact sheet name
+            names = [item.name, expand(item.name), f"{Path(item.source).stem} {item.name}", getattr(item, "caption", "")]
+            return max(match(q, n) for q in {name, wanted} for n in names if n)
+
+        best = max(items, key=score)
+        if score(best) < 0.4 and len(items) > 1:
+            raise KeyError(f'No {kind} like "{name}". Found: {[i.name for i in items]}')
+        return best
+
+    def statement(self, name: str) -> Statement:
+        return self._pick(self.statements, name, "statement")
+
+    def table(self, name: str) -> Table:
+        return self._pick(self.tables, name, "table")
+
+    def rows(self, sheet: str, start: int = 1, end: int | None = None) -> list[Row]:
+        """The rows of a sheet (found by name, as statements are), numbered as in Excel; blank rows left out."""
+        key = max(self.sheets, key=lambda k: 2.0 if k[1].strip().casefold() == sheet.strip().casefold()
+                  else max(match(sheet, k[1]), match(sheet, f"{Path(k[0]).stem} {k[1]}")))
+        grid, out, heading = self.sheets[key], [], ""
+        for n, cells in enumerate(grid[: end or len(grid)], 1):
+            row = Row(key[0], key[1], n, cells, heading)
+            if row.label and not row.numbers:
+                heading = row.label
+            if n >= start and (row.label or row.numbers):
+                out.append(row)
+        return out
+
+    def search(self, text: str, limit: int = 30, follow: int = 0) -> list[Row]:
+        """Rows anywhere in the inputs whose words match ``text`` (e.g. "ageing", "trade receivables"), best first.
+        ``follow`` also returns that many rows under each match, so a heading brings its table with it."""
+        wanted = set(words(text))
+        if not wanted:
+            return []
+        found = []
+        for (source, sheet) in self.sheets:
+            all_rows = self._all_rows(source, sheet)
+            for i, row in enumerate(all_rows):
+                own, above = set(words(row.label)), set(words(row.heading))
+                score = len(wanted & own) + 0.5 * len(wanted & above - own)
+                if wanted <= own | above and score >= max(1, len(wanted) * 0.75):
+                    # rows that are headings or hold figures first; long sentences (accounting policies) last
+                    score += 0.5 * bool(row.numbers or len(row.label) < 60) - 0.5 * (len(row.label) > 120)
+                    found.append((score, len(row.label), row, all_rows[i + 1: i + 1 + follow]))
+        found.sort(key=lambda x: (-x[0], x[1]))
+        out, seen = [], set()
+        for _, _, row, after in found:
+            for r in [row] + after:
+                if (r.source, r.sheet, r.number) not in seen:
+                    seen.add((r.source, r.sheet, r.number))
+                    out.append(r)
+            if len(out) >= limit:
+                break
+        return out[:limit]
+
+    def _all_rows(self, source: str, sheet: str) -> list[Row]:
+        cache = self.__dict__.setdefault("_row_cache", {})
+        if (source, sheet) not in cache:
+            heading, out = "", []
+            for n, cells in enumerate(self.sheets[(source, sheet)], 1):
+                row = Row(source, sheet, n, cells, heading)
+                if row.label and not row.numbers:
+                    heading = row.label
+                if row.label or row.numbers:
+                    out.append(row)
+            cache[(source, sheet)] = out
+        return cache[(source, sheet)]
+
+    @staticmethod
+    def _periods_above(rows: list[Row], index: int) -> dict[str, str]:
+        """Column letter -> period, from the nearest header row above (one naming two or more periods)."""
+        for row in reversed(rows[max(0, index - 40): index]):
+            found = {c: period_of(v) for c, v in row.cells.items() if _is_period_heading(v)}
+            if len(set(found.values())) >= 2:
+                return found
+        return {}
+
+    def breakdown(self, text: str, statement: str | None = None, of: str | None = None) -> "Breakdown":
+        """The lines of a table kept in a note or schedule (an ageing, a breakup), found by the words of its heading.
+        Its columns are the ones headed with the statement's current and previous year; the table's own total and
+        sub-totals (rows that add up the rows above them) are left out, so a Total row added to them counts once.
+        ``of`` names the statement line it breaks down; a table that adds up to that line is preferred."""
+        fs = self.statement(statement) if statement else self.statements[0]
+        balance = fs.get(of) if of else None
+        found_any: list[Breakdown] = []
+        for heading in self.search(text, limit=15):
+            key = next(k for k in self.sheets if k[0] == heading.source and k[1].strip() == heading.sheet)
+            rows = self._all_rows(*key)
+            start = next(i for i, r in enumerate(rows) if r.number == heading.number)
+            columns: dict[str, str] = {}
+            items: list[Row] = []
+            total: dict[str, Fig] = {}
+            since: list[float] = []
+            for j in range(start + 1, min(start + 40, len(rows))):
+                row = rows[j]
+                periods = self._periods_above(rows, j)
+                found = {p: c for c, p in periods.items() if p in (fs.current, fs.previous)}
+                if len(found) < 2:
+                    if items:
+                        break
+                    continue
+                columns = found
+                current = row.value(columns[fs.current])
+                if current is None and row.value(columns[fs.previous]) is None:
+                    if items and row.label and row.label[:4] != heading.label[:4] and len(row.cells) == 1 \
+                            and re.match(r"\s*\(?[ivx]+\)|\s*[a-z]\)|\s*\d+[.)]", row.label, re.I) and total:
+                        break  # the next numbered table under the same note
+                    continue
+                if len(since) >= 2 and current is not None and _close(current, sum(since)) or \
+                        (row.label and re.match(r"\s*(sub[\s-]*|grand\s+)?total\b", row.label, re.I)):
+                    total = {p: row.value(c) for p, c in columns.items() if row.value(c) is not None}
+                    since = []
+                    if not row.label or re.match(r"\s*(grand\s+)?total\b", row.label or "", re.I):
+                        break  # the table's own total ends it
+                    continue
+                if not row.label:
+                    continue
+                items.append(row)
+                since.append(float(current or 0))
+            if len(items) >= 2:
+                bd = Breakdown(heading, items, columns[fs.current], columns[fs.previous], total)
+                if balance is None:
+                    return bd
+                if _close(sum(float(r.value(bd.current) or 0) for r in items), balance):
+                    return bd
+                found_any.append(bd)
+        if found_any:
+            return found_any[0]
+        raise KeyError(f'No table of figures under a heading like "{text}" with columns for {fs.current} and {fs.previous}.')
+
+    def procedures(self) -> list:
+        """The audit procedures that fit the listings in these files, worked out (see procedures.py)."""
+        if not hasattr(self, "_procedures"):
+            try:
+                from .procedures import run_all
+            except ImportError:
+                from procedures import run_all
+            self._procedures = run_all(self)
+        return self._procedures
+
+    def crosscheck(self, label: "str | Line", statement: str | None = None, section: str | None = None) -> list[dict]:
+        """Where else a statement line's figures appear (notes, schedules, trial balance, listings), and whether they agree.
+        Each result: where, label, period, statement figure, figure found there, agrees, discrepancy, note."""
+        fs = self.statement(statement) if statement else next(
+            s for s in self.statements if (label in s.lines if isinstance(label, Line) else s.find(label)))
+        line = label if isinstance(label, Line) else fs.line(label, section) if section else fs.line(label)
+        out = []
+        for (source, sheet) in self.sheets:
+            if sheet == fs.name and source == fs.source:
+                continue
+            rows = self._all_rows(source, sheet)
+            for i, row in enumerate(rows):
+                named = row.label and max(similarity(line.label, row.label),
+                                          similarity(f"total {line.label}", row.label)) >= 0.8
+                periods = self._periods_above(rows, i)
+                values = {periods[c]: row.value(c) for c in periods if row.value(c) is not None}
+                shared = [p for p in (fs.current, fs.previous) if p in values and p in line.values]
+                holds_both = len(shared) == 2 and all(_close(values[p], line.values[p]) for p in shared)
+                if not (named or holds_both) or not shared:
+                    continue
+                for p in shared:
+                    same = _close(values[p], line.values[p])
+                    flipped = not same and float(line.values[p]) != 0 and _close(-float(values[p]), line.values[p])
+                    out.append({"where": f"{source} › {sheet.strip()}!{values[p].src.rsplit('!', 1)[-1]}",
+                                "label": row.label or ("Total of the table" + (f' under "{_clean(row.heading)[:60]}"'
+                                                                                if _clean(row.heading) else "")), "period": p,
+                                "statement": line.values[p], "found": values[p], "agrees": same or flipped,
+                                "note": "shown with the opposite sign" if flipped else ""})
+        # A discrepancy is a figure of the line that no matching place supports, or a row that agrees for one period
+        # and not the other (the same row should hold both). Other rows of the same name with other figures are
+        # usually parts of the balance (related parties, a branch) and are not raised.
+        supported = {p for x in out if x["agrees"] for p in [x["period"]]}
+        rows_ok = {x["where"].rsplit("!", 1)[0] + str(x["found"].src.rsplit("!", 1)[-1][1:]) for x in out if x["agrees"]}
+        for x in out:
+            same_row = x["where"].rsplit("!", 1)[0] + str(x["found"].src.rsplit("!", 1)[-1][1:])
+            x["discrepancy"] = not x["agrees"] and (x["period"] not in supported or same_row in rows_ok)
+        return out
+
+    def casting(self, statement: str) -> list[dict]:
+        """Every "Total …" line of a statement added up again from the lines of its group."""
+        fs = self.statement(statement)
+        out = []
+        for i, line in enumerate(fs.lines):
+            closed = re.sub(r"^\W*total\s*", "", line.label, flags=re.I)
+            if closed == line.label or not line.section:
+                continue
+            parts = line.section.split(" › ")
+            level = max(range(len(parts)), key=lambda k: _alike(closed, parts[k]))
+            if _alike(closed, parts[level]) < 0.6:
+                continue
+            group = " › ".join(parts[: level + 1])
+            members = [l for l in fs.lines[:i] if (l.section == group or l.section.startswith(group + " › "))
+                       and not re.match(r"^\W*total\b", l.label, re.I)]
+            for p in (fs.current, fs.previous):
+                if p in line.values and members:
+                    added = sum(float(l.values.get(p, 0) or 0) for l in members)
+                    out.append({"line": line.label, "period": p, "stated": line.values[p], "added": round(added, 2),
+                                "agrees": abs(added - float(line.values[p])) <= max(0.06, abs(added) * 0.0005),
+                                "lines": len(members)})
+        return out
+
+    def describe(self, limit: int = 16000) -> str:
+        parts = [f"data.client = {self.client!r}; data.period = {self.period!r}"]
+        parts += [s.describe() for s in self.statements] + [t.describe() for t in self.tables]
+        if self.unread:
+            parts.append("Sheets not read as a statement or table: " + "; ".join(self.unread[:20]))
+        text = "\n\n".join(parts)
+        return text if len(text) <= limit else text[:limit] + "\n… (cut short)"
+
+
+def inputs(folder: str | Path = "inputs") -> Inputs:
+    return Inputs(folder)

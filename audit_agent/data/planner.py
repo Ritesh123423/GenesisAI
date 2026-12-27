@@ -141,7 +141,7 @@ def detect_intent(prompt: str) -> str | None:
         ("combine", r"\b(?:combine|merge|stack|append|consolidate)\b.*\b(?:files?|sheets?|datasets?|statements?)\b"),
         ("unmatched", r"\bunmatched\b|\bnot\s+(?:found|matched)\b|\bmissing\s+(?:from|in)\b|"
                       r"\bcompare\b.*\b(?:files?|sheets?|datasets?|statements?|workbooks?|ledgers?|tables?)\b"),
-        ("budget_variance", r"\bactual\b.*\bbudget\b|\bbudget\b.*\bactual\b|\bvariance\b"),
+        ("budget_variance", r"\bactual\b.*\bbudget\b|\bbudget\b.*\bactual\b|\bbudget\w*\b.*\bvariance\b|\bvariance\b.*\bbudget"),
         ("clean", r"\bclean(?:ing)?\b|\btidy\b|\bfix\s+(?:the\s+)?data\b|\bstandardi[sz]e\b"),
         ("duplicates", r"\bduplicat\w*|\brepeated\s+(?:entries|payments|rows)\b"),
         ("unusual_months", r"\b(?:unusual|abnormal|odd|spike|outlier)\w*\s+months?\b|\bmonths?\b.*\b(?:unusual|abnormal|spike)\b"),

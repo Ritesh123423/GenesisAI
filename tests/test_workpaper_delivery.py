@@ -138,7 +138,7 @@ class WriterSpeedAndProgressTests(unittest.TestCase):
         book, bank = big(600)
         for name, header, rows in (("b.xlsx", ["Date", "Cheque No", "Narration", "Amount"], book), ("s.xlsx", ["Date", "Reference", "Description", "Amount"], bank)):
             (folder / name).write_bytes(pb.workbook_bytes(header, rows))
-        registry = AuditToolRegistry(workspace_dir=folder)
+        registry = AuditToolRegistry(workspace_dir=folder, output_dir=folder / "out")
         for dataset, name in (("b", "b.xlsx"), ("s", "s.xlsx")):
             registry.execute("parse_tabular_file", {"path": name, "dataset_name": dataset})
         result = registry.execute("multi_pass_reconcile", {"left_dataset": "b", "right_dataset": "s", "export_excel": False})["data"]

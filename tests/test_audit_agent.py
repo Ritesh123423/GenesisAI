@@ -136,7 +136,7 @@ class TestAuditAgent(unittest.TestCase):
         mp = multi_pass_reconcile(gl, bank)
         self.assertGreaterEqual(mp["summary"]["matched_by_reference"], 5)
 
-        reg = AuditToolRegistry(workspace_dir=self.sample_dir, output_dir=self.project_root / "audit_output")
+        reg = AuditToolRegistry(workspace_dir=self.sample_dir, output_dir=Path(tempfile.mkdtemp(prefix="genesis-test-")))
         reg_res = reg.execute(
             "multi_pass_reconcile",
             {

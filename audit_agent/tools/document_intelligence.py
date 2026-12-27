@@ -395,6 +395,10 @@ def _detect_header(rows: list[list[Any]], scan_rows: int = 40) -> tuple[int | No
     best: tuple[int, list[str], list[int], int] | None = None
     aliases = tuple(alias for group in FIELD_ALIASES.values() for alias in group)
     for index, row in enumerate(rows[:scan_rows]):
+        filled = [x for x in row if x is not None and str(x).strip()]
+        numbers = sum(isinstance(x, (int, float)) and not isinstance(x, bool) for x in filled)
+        if filled and numbers * 2 > len(filled):
+            continue  # a row that is mostly amounts is data or a total line, not the headings
         labels = _normalised_header_row(row)
         text = " ".join(_normalise_header(x) for x in labels)
         count = sum(1 for alias in aliases if alias in text)
@@ -420,6 +424,11 @@ def _detect_header(rows: list[list[Any]], scan_rows: int = 40) -> tuple[int | No
     idx, labels, header_rows, score = best
     confidence = min(0.98, 0.45 + 0.08 * sum(_field_for_header(x) is not None for x in labels))
     return idx, labels, header_rows, confidence
+
+
+def _column_letter(column: int) -> str:
+    from openpyxl.utils import get_column_letter
+    return get_column_letter(column)
 
 
 def _excel(path: Path, evidence_id: str | None, sha256: str | None, version: int | None):
@@ -457,7 +466,11 @@ def _excel(path: Path, evidence_id: str | None, sha256: str | None, version: int
         usable += 1
         if sheet_max_rows > max_rows or sheet_max_columns > max_columns:
             warnings.append(ExtractionWarning("worksheet_truncated", f"Worksheet {ws.title} exceeded the configured row or column window; only the leading bounded range was read.", sheet_loc))
-        header_idx, headers, header_rows, confidence = _detect_header(rows)
+        # A formula is never a heading: headings are read from what the cells show (their cached results).
+        shown_rows = [[(cached.value if isinstance(raw, str) and raw.startswith("=") else raw)
+                       for raw, cached in zip(row_values, [c for c in cached_row])]
+                      for row_values, cached_row in zip(rows, cached_rows)]
+        header_idx, headers, header_rows, confidence = _detect_header(shown_rows)
         sheet_loc = SourceLocation(kind="sheet", sheet=ws.title)
         if header_idx is not None:
             preamble_rows = rows[:header_idx]
@@ -481,7 +494,7 @@ def _excel(path: Path, evidence_id: str | None, sha256: str | None, version: int
         for col, header in enumerate(headers, 1):
             norm = _normalise_header(header)
             if norm in seen_headers:
-                warnings.append(ExtractionWarning("duplicate_header", f"Duplicate column header: {header}", SourceLocation(kind="cell", sheet=ws.title, row=header_idx + 1, column=col, cell=f"{ws.cell(max(header_idx + 1, 1), col).coordinate}")))
+                warnings.append(ExtractionWarning("duplicate_header", f"Duplicate column header: {header}", SourceLocation(kind="cell", sheet=ws.title, row=header_idx + 1, column=col, cell=f"{_column_letter(col)}{max(header_idx + 1, 1)}")))
             seen_headers.add(norm)
         out_rows: list[ExtractedRow] = []
         repeated: list[int] = []

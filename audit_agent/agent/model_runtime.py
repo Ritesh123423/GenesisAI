@@ -26,7 +26,7 @@ from audit_agent.agent.ollama_client import OllamaClient, OllamaError, set_runti
 
 DEFAULT_MODEL = "qwen2.5:3b"
 DEFAULT_BASE_URL = "http://localhost:11434"
-DEFAULTS: dict[str, Any] = {"num_ctx": 4096, "timeout": 45, "keep_alive": "15m", "max_steps": 12}
+DEFAULTS: dict[str, Any] = {"num_ctx": 4096, "timeout": 45, "keep_alive": "5m", "max_steps": 12}
 INTEGER_LIMITS = {"num_ctx": (512, 32768), "timeout": (5, 600), "max_steps": (1, 30)}
 SETTING_KEYS = ("model", "base_url", "num_ctx", "timeout", "keep_alive", "max_steps")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}

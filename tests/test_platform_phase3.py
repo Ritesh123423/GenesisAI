@@ -24,7 +24,7 @@ class TestPlatformPhase3(unittest.TestCase):
         self.auth = AuthService(self.db)
         self.auth.seed_default_users_and_orgs()
         self.ev_svc = EvidenceService(self.db, root / "evidence")
-        self.rec_svc = ReconciliationService(self.db, self.ev_svc)
+        self.rec_svc = ReconciliationService(self.db, self.ev_svc, root / "output")
         self.exc_svc = ExceptionService(self.db)
         self.wp_svc = WorkpaperService(self.db, root / "output")
 
@@ -47,7 +47,10 @@ class TestPlatformPhase3(unittest.TestCase):
         self.assertEqual(e1["version"], 1)
         self.assertEqual(e2["version"], 2)
         self.assertEqual(e2["duplicate_of"], e1["id"])
-        self.assertNotEqual(e1["stored_path"], e2["stored_path"])
+        self.assertEqual(e1["stored_path"], e2["stored_path"])  # the same bytes are kept once
+        self.assertEqual(len(list(Path(e1["stored_path"]).parent.iterdir())), 1)
+        other = self.ev_svc.ingest_file(user=self.client, engagement_id=self.eng_id, filename="book.csv", raw_bytes=csv_bytes + b"BNK2,2026-10-02,5.00\n")
+        self.assertNotEqual(other["stored_path"], e1["stored_path"])
 
     def test_reconciliation_invalid_mapping_hard_stop_and_manual_match(self) -> None:
         book = self.ev_svc.ingest_file(

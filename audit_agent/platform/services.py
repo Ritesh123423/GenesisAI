@@ -83,7 +83,16 @@ class EvidenceService:
         dest_dir.mkdir(parents=True, exist_ok=True)
         eid = uuid.uuid4().hex[:12]
         stored_path = dest_dir / f"{eid}_{safe_name}"
-        stored_path.write_bytes(raw_bytes)
+        with self.db.connect() as db:  # the same bytes already kept for this engagement: keep one copy
+            same = db.execute("SELECT stored_path FROM evidence_items WHERE engagement_id=? AND sha256=?",
+                              (engagement_id, sha256)).fetchall()
+        kept = next((Path(r["stored_path"]) for r in same if Path(r["stored_path"]).is_file()
+                     and Path(r["stored_path"]).resolve().is_relative_to(dest_dir.resolve())
+                     and hashlib.sha256(Path(r["stored_path"]).read_bytes()).hexdigest() == sha256), None)
+        if kept:
+            stored_path = kept
+        else:
+            stored_path.write_bytes(raw_bytes)
 
         with self.db.connect() as db:
             dup = db.execute(
@@ -329,6 +338,13 @@ class ReconciliationService:
         self.output_dir = Path(output_dir).expanduser().resolve()
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+    def _folder(self, engagement_id: str) -> Path:
+        """Reports of one engagement, kept apart from other clients' and engagements'."""
+        engagement = self.db.get_engagement(engagement_id) or {}
+        folder = self.output_dir / "reports" / str(engagement.get("org_id") or "unassigned") / engagement_id
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
     def run_reconciliation(
         self,
         *,
@@ -448,11 +464,11 @@ class ReconciliationService:
                 result["client_name"] = client_name
             report_title = f"{client_name} — Bank and Book Reconciliation" if client_name else "Bank and Book Reconciliation"
             excel_info = generate_excel_workpaper(
-                title=report_title, reconciliation_result=result, output_dir=str(self.output_dir),
+                title=report_title, reconciliation_result=result, output_dir=str(self._folder(engagement_id)),
             )
             result["excel_workpaper"] = excel_info
             result["powerpoint_report"] = generate_reconciliation_pptx(
-                title=report_title, client_name=client_name, result=result, output_dir=str(self.output_dir),
+                title=report_title, client_name=client_name, result=result, output_dir=str(self._folder(engagement_id)),
             )
 
         run_id = uuid.uuid4().hex[:12]
@@ -757,11 +773,12 @@ class WorkpaperService:
                 f"Procedure: {wp['procedure_performed']}",
                 f"Conclusion: {wp['conclusion']}",
             ]
-            return generate_pdf_report(title=f"{wp['wp_ref']} - {wp['audit_area']}", lines=lines, output_dir=str(self.output_dir))
+            return generate_pdf_report(title=f"{wp['wp_ref']} - {wp['audit_area']}", lines=lines,
+                                       output_dir=str(ReconciliationService._folder(self, wp["engagement_id"])))
         rec_res = wp["results"] if "pass1_reference_matches" in wp["results"] else None
         return generate_excel_workpaper(
             title=f"{wp['wp_ref']} - {wp['audit_area']}",
             reconciliation_result=rec_res,
             findings=[{"severity": "Info", "title": wp["wp_ref"], "description": wp["conclusion"], "recommendation": wp["procedure_performed"]}],
-            output_dir=str(self.output_dir),
+            output_dir=str(ReconciliationService._folder(self, wp["engagement_id"])),
         )

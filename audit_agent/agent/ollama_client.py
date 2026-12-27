@@ -33,7 +33,7 @@ _TIMEOUTS = (TimeoutError, socket.timeout)
 # Request options applied to every client that does not pass its own. The web
 # server sets these from the saved administrator settings, so components that
 # build their own client pick them up too.
-_BUILT_IN_OPTIONS: dict[str, Any] = {"timeout": 45, "num_ctx": 4096, "keep_alive": "15m"}
+_BUILT_IN_OPTIONS: dict[str, Any] = {"timeout": 45, "num_ctx": 4096, "keep_alive": "5m"}
 _runtime_options: dict[str, Any] = dict(_BUILT_IN_OPTIONS)
 
 

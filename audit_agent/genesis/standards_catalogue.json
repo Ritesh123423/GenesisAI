@@ -1,0 +1,34 @@
+{
+  "_about": "Numbers and titles of standards only, used to point the auditor to the standard that governs an area. It holds no text of any standard and no effective dates; check the current text and any amendments with the issuing body before relying on it.",
+  "frameworks": {
+    "Ind AS": {"issuer": "Ministry of Corporate Affairs, India — Companies (Indian Accounting Standards) Rules, 2015", "jurisdiction": "India"},
+    "IFRS": {"issuer": "International Accounting Standards Board (IASB)", "jurisdiction": "International"},
+    "NFRS": {"issuer": "Accounting Standards Board Nepal (pronounced with ICAN)", "jurisdiction": "Nepal", "naming": "NFRS n mirrors IFRS n; NAS n mirrors IAS n"},
+    "Indian GAAP (AS)": {"issuer": "Companies (Accounting Standards) Rules, India", "jurisdiction": "India"}
+  },
+  "topics": [
+    {"topic": "Presentation of financial statements", "words": "presentation|classification|current|non-current|comprehensive income", "Ind AS": "Ind AS 1", "IFRS": "IAS 1", "NFRS": "NAS 1", "Indian GAAP (AS)": "AS 1 (disclosure of accounting policies)"},
+    {"topic": "Inventories", "words": "inventor|stock", "Ind AS": "Ind AS 2", "IFRS": "IAS 2", "NFRS": "NAS 2", "Indian GAAP (AS)": "AS 2"},
+    {"topic": "Statement of cash flows", "words": "cash flow", "Ind AS": "Ind AS 7", "IFRS": "IAS 7", "NFRS": "NAS 7", "Indian GAAP (AS)": "AS 3"},
+    {"topic": "Income taxes", "words": "tax|deferred", "Ind AS": "Ind AS 12", "IFRS": "IAS 12", "NFRS": "NAS 12", "Indian GAAP (AS)": "AS 22"},
+    {"topic": "Property, plant and equipment", "words": "property|plant|equipment|capital work|fixed asset|depreciation", "Ind AS": "Ind AS 16", "IFRS": "IAS 16", "NFRS": "NAS 16", "Indian GAAP (AS)": "AS 10"},
+    {"topic": "Employee benefits", "words": "employee|gratuity|leave|defined benefit|salar", "Ind AS": "Ind AS 19", "IFRS": "IAS 19", "NFRS": "NAS 19", "Indian GAAP (AS)": "AS 15"},
+    {"topic": "Effects of changes in foreign exchange rates", "words": "foreign|exchange|currenc", "Ind AS": "Ind AS 21", "IFRS": "IAS 21", "NFRS": "NAS 21", "Indian GAAP (AS)": "AS 11"},
+    {"topic": "Borrowing costs", "words": "finance cost|interest|borrowing", "Ind AS": "Ind AS 23", "IFRS": "IAS 23", "NFRS": "NAS 23", "Indian GAAP (AS)": "AS 16"},
+    {"topic": "Related party disclosures", "words": "related part|holding|subsidiar|associate", "Ind AS": "Ind AS 24", "IFRS": "IAS 24", "NFRS": "NAS 24", "Indian GAAP (AS)": "AS 18"},
+    {"topic": "Earnings per share", "words": "earnings per share|eps", "Ind AS": "Ind AS 33", "IFRS": "IAS 33", "NFRS": "NAS 33", "Indian GAAP (AS)": "AS 20"},
+    {"topic": "Impairment of assets", "words": "impairment|goodwill", "Ind AS": "Ind AS 36", "IFRS": "IAS 36", "NFRS": "NAS 36", "Indian GAAP (AS)": "AS 28"},
+    {"topic": "Provisions, contingent liabilities and contingent assets", "words": "provision|contingen", "Ind AS": "Ind AS 37", "IFRS": "IAS 37", "NFRS": "NAS 37", "Indian GAAP (AS)": "AS 29"},
+    {"topic": "Intangible assets", "words": "intangible|software|goodwill", "Ind AS": "Ind AS 38", "IFRS": "IAS 38", "NFRS": "NAS 38", "Indian GAAP (AS)": "AS 26"},
+    {"topic": "Investment property", "words": "investment property", "Ind AS": "Ind AS 40", "IFRS": "IAS 40", "NFRS": "NAS 40", "Indian GAAP (AS)": "AS 13"},
+    {"topic": "Financial instruments: presentation", "words": "equity share|debenture|compound|preference", "Ind AS": "Ind AS 32", "IFRS": "IAS 32", "NFRS": "NAS 32", "Indian GAAP (AS)": "AS 13 (investments)"},
+    {"topic": "Financial instruments", "words": "financial asset|financial liabilit|investment|receivable|loan|borrowing|deposit|expected credit|doubtful", "Ind AS": "Ind AS 109", "IFRS": "IFRS 9", "NFRS": "NFRS 9", "Indian GAAP (AS)": "AS 13 (investments)"},
+    {"topic": "Financial instruments: disclosures", "words": "risk|fair value|credit risk|liquidity", "Ind AS": "Ind AS 107", "IFRS": "IFRS 7", "NFRS": "NFRS 7", "Indian GAAP (AS)": ""},
+    {"topic": "Business combinations", "words": "acquisition|business combination|goodwill", "Ind AS": "Ind AS 103", "IFRS": "IFRS 3", "NFRS": "NFRS 3", "Indian GAAP (AS)": "AS 14"},
+    {"topic": "Fair value measurement", "words": "fair value", "Ind AS": "Ind AS 113", "IFRS": "IFRS 13", "NFRS": "NFRS 13", "Indian GAAP (AS)": ""},
+    {"topic": "Revenue from contracts with customers", "words": "revenue|sales|turnover|commission|income from operations", "Ind AS": "Ind AS 115", "IFRS": "IFRS 15", "NFRS": "NFRS 15", "Indian GAAP (AS)": "AS 9"},
+    {"topic": "Leases", "words": "lease|right-of|right of use|rou", "Ind AS": "Ind AS 116", "IFRS": "IFRS 16", "NFRS": "NFRS 16", "Indian GAAP (AS)": "AS 19"},
+    {"topic": "Events after the reporting period", "words": "subsequent|after the reporting", "Ind AS": "Ind AS 10", "IFRS": "IAS 10", "NFRS": "NAS 10", "Indian GAAP (AS)": "AS 4"},
+    {"topic": "Accounting policies, changes in estimates and errors", "words": "policy|policies|estimate|prior period", "Ind AS": "Ind AS 8", "IFRS": "IAS 8", "NFRS": "NAS 8", "Indian GAAP (AS)": "AS 5"}
+  ]
+}

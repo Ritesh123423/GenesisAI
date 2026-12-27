@@ -1534,8 +1534,8 @@ class PlatformAPI:
 
         result = self.workpapers.export_workpaper(wp_id, user, fmt)
         filename = result.get("filename") or result.get("path", "")
-        path = Path(result.get("path") or (self.output_dir / filename))
-        if not path.exists():
+        path = Path(result.get("path") or result.get("excel_report") or result.get("pdf_report") or (self.output_dir / filename))
+        if not path.resolve().is_relative_to(self.output_dir) or not path.exists():
             raise HttpError(HTTPStatus.INTERNAL_SERVER_ERROR, "The export could not be produced.")
         self.db.log_event(
             actor_id=user["id"], actor_role=user["role"], org_id=eng["org_id"], engagement_id=eng["id"],

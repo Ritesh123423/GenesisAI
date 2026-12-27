@@ -909,6 +909,20 @@ class EngagementAssistantService:
         if self._learn(prepared, prompt, references, stream) or self._answer_directly(prepared, prompt, references, stream):
             return
 
+        if self._wants_team_analysis(prepared, prompt) and self._run_team_analysis(prepared, prompt, references, stream):
+            return
+        if self._wants_model_workpaper(prepared, prompt):
+            self._run_model_workpaper(prepared, prompt, references, stream)
+            return
+        reading = self._reading(prepared, prompt)
+        if (prepared.task_mode != "reconciliation" and reading.kind == "work" and reading.bank
+                and re.search(r"\bbank\s+reconciliation\b", reading.text) and not plan.action.startswith("export")
+                and not task_router._NEGATED_RECONCILIATION.search(reading.text)):
+            # "BRS please", "bank reco karo": a bank reconciliation asked in short form or Hinglish
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            self._run_deterministic_bank_reconciliation(prepared, prompt, references, stream)
+            return
+
         if self._continue_or_orchestrate(prepared, plan, prompt, references, stream):
             return
         if plan.action == "export_unsupported":
@@ -944,6 +958,290 @@ class EngagementAssistantService:
                 self._run_document_inspection(prepared, prompt, references, stream)
             return
         self._run_general_turn(prepared, prompt, references, stream)
+
+    # ------------------------------------------------------- working papers written by the local model
+
+    _OLD_DATA_WORKPAPER = re.compile(r"data\s+(?:quality|profile|workpaper)|column\s+profile|clean(?:ed|se)?\s+data", re.I)
+
+    def _model_workpaper_files(self, prepared: PreparedTurn) -> list[tuple[Path, str]]:
+        chosen = set(prepared.turn_evidence_ids)
+        rows = [r for r in prepared.inventory if r["id"] in chosen and r.get("file")]
+        return [(Path(prepared.workspace) / r["file"], r["filename"]) for r in rows
+                if Path(str(r["file"])).suffix.lower() in (".xlsx", ".xlsm", ".csv")]
+
+    _PLAIN_NAME_WORDS = frozenset({"xlsx", "xlsm", "xls", "csv", "sheet", "copy", "final", "file", "data", "excel", "working",
+                                   "main", "book", "as", "on", "of", "the", "and", "to", "for", "in", "at", "by", "fy", "st", "nd",
+                                   "rd", "th", "mar", "march", "apr", "april", "new", "old", "v1", "v2", "me", "my", "it", "is",
+                                   "do", "give", "make", "again", "too", "also", "please", "pls", "with", "from", "this", "that"})
+
+    def _reading(self, prepared: PreparedTurn, prompt: str):
+        """What the message asks for (see request_reader), read once per turn."""
+        from audit_agent.agent import request_reader
+        cache = getattr(prepared, "_readings", None)
+        if cache is None:
+            cache = {}
+            try:
+                prepared._readings = cache
+            except AttributeError:
+                pass
+        if prompt not in cache:
+            words = " ".join(task_router.split_prompt(prompt)[0].split())
+            cache[prompt] = request_reader.read(words, self._data_words(prepared), self._previous_workpaper(prepared))
+        return cache[prompt]
+
+    def _previous_workpaper(self, prepared: PreparedTurn) -> bool:
+        """Whether this conversation has already produced a model-written workpaper."""
+        return any(event.get("event") == "tool_start" and (event.get("data") or {}).get("tool") == "make_workpaper"
+                   for event in prepared.session.get("events", [])[-120:])
+
+    def _data_words(self, prepared: PreparedTurn) -> set[str]:
+        """Telling words in the names of the attached spreadsheets and their sheets, so a request can name the data."""
+        words: set[str] = set()
+        for path, name in self._model_workpaper_files(prepared):
+            names = [name]
+            try:
+                import openpyxl
+                book = openpyxl.load_workbook(str(path), read_only=True)
+                names += list(book.sheetnames)
+                book.close()
+            except Exception:
+                pass
+            for text in names:
+                words.update(w for w in re.findall(r"[a-z]{2,}", text.casefold().replace("_", " "))
+                             if w not in self._PLAIN_NAME_WORDS)
+        return words
+
+    # Finance engines built for one exact task; the general ones (analysis, documents, a ledger reconciliation that
+    # is not a bank's) leave audit work to the audit team.
+    _PRECISE_ENGINES = frozenset({"rou", "gst_1_3b", "gst_2b", "sample"})
+
+    def _wants_model_workpaper(self, prepared: PreparedTurn, prompt: str) -> bool:
+        """A workpaper or analysis asked of attached spreadsheets goes to the model-written workpaper.
+
+        Bank reconciliations and the data-quality workpaper keep their own engines, and a request for only
+        Word, PDF or PowerPoint is left to the report writers.
+        """
+        from audit_agent.workpapers import maker
+
+        if os.environ.get("GENESIS_MODEL_WORKPAPERS", "1") == "0" or not self._model_workpaper_files(prepared):
+            return False
+        if self._OLD_DATA_WORKPAPER.search(prompt):
+            return False
+        reading = self._reading(prepared, prompt)
+        if reading.kind not in ("work", "follow_up") or reading.formats_only:
+            return False  # a question, a thank-you, or a request for only Word, PDF or PowerPoint
+        if reading.bank and (re.search(r"\breconcil", reading.text) or self._is_explicit_bank_reconciliation(prompt)):
+            return False  # the bank reconciliation engine's own work; "reconcile debtors with the TB" is a tie-out
+        if re.search(r"\breconcil", reading.text) and not reading.names_area:
+            plan = prepared.plan or task_router.plan(prompt, "auto", has_evidence=True)
+            if plan.action == "reconcile" or any(w.startswith("bank") or w == "passbook" for w in self._data_words(prepared)):
+                return False  # two books matched entry by entry: the reconciliation engine and its orchestrated steps
+        # A single data operation asked on its own ("top 10 debtors", "total of sales by party") stays with its engine;
+        # audit work asked in so many words goes to the audit team even when it uses such a word.
+        plan = prepared.plan or task_router.plan(prompt, "auto", has_evidence=True)
+        if plan.action in self._PRECISE_ENGINES and capabilities.get(plan.action) is not None:
+            return False  # a return reconciliation, a lease schedule or a sample has an engine built for exactly that
+        engine = capabilities.get(plan.action) is not None or data_planner.detect_intent(prompt) not in (None, "unmatched")
+        if data_planner.detect_intent(prompt) not in (None, "unmatched") and not reading.names_area and not reading.faults:
+            return False  # a total, a top list or a comparison of a table, wanted as a file: the data engine's work
+        if engine and reading.kind == "work" and not (reading.has_verb or re.search(
+                r"\bworkpapers?\b|\bworkings?\b|\bschedule\b|\bageing\b|\banalysis\b", reading.text)):
+            return False
+        if re.search(r"\b(?:that|this|the\s+same|previous|above|last)\s+(?:result|table|output|analysis|reconciliation)\b", prompt, re.I):
+            return False
+        generic = r"\b(?:now|please|pls|plz|kindly|prepare|create|make|give|me|the|a|an|my|in|as|of|for|and|excel|xlsx|word|pdf|file|" \
+                  r"proper|full|complete|work\s*-?\s*papers?|working\s+papers?|wp)\b"
+        if not re.sub(generic, " ", prompt, flags=re.I).strip(" .,!?\n"):
+            return False  # a bare "prepare the workpaper" keeps its own question or follow-up
+        return not maker.available()
+
+    _TEAM_SUBJECT = re.compile(r"financial\s+statements?|\bfs\b|balance\s*sheet|\bbs\b|profit\s*(?:and|&)\s*loss|p\s*&\s*l|"
+                               r"\bpnl\b|income\s+statement|statement\s+of\s+(?:financial\s+position|profit|income)", re.I)
+    _TEAM_WORK = re.compile(r"varian|movement|fluctuat|analytic|horizontal|vertical|common[\s-]size|ratio|abnormal|unusual|"
+                            r"anomal|red\s*flag|analy[sz]|investigat|compar|trend|face\s+and\s+notes|notes?\s+to", re.I)
+
+    def _wants_team_analysis(self, prepared: PreparedTurn, prompt: str) -> bool:
+        """Analysis of financial statements (variance, ratios, abnormalities, face and notes) goes to the agent team,
+        whose figures are all computed and independently re-performed, rather than to a model-written program."""
+        if os.environ.get("GENESIS_TEAM_ANALYSIS", "1") == "0" or not self._model_workpaper_files(prepared):
+            return False
+        from audit_agent.genesis import template as templates
+        reading = self._reading(prepared, prompt)
+        if templates.wants_format(prompt) and reading.kind in ("work", "follow_up", "other", "question"):
+            return True  # "prepare this year's working in last year's format"
+        if reading.kind not in ("work", "follow_up") or reading.formats_only:
+            return False
+        return bool(self._TEAM_SUBJECT.search(prompt) and self._TEAM_WORK.search(prompt))
+
+    def _run_team_analysis(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
+                           stream: events.EventStream) -> bool:
+        """Run the GenesisAI agent team. False (nothing said yet) when the files hold no statements it can analyse,
+        so the request can go to the model-written working paper instead."""
+        from audit_agent.genesis import orchestrator as team
+        from audit_agent.genesis.report import team_reply, template_reply
+        from audit_agent.output import model as output_model
+
+        # the team reads files under the names the user gave them ("PY TR ageing FY 2024-25.xlsx"), not the stored names;
+        # the copies sit in a private temporary folder that is removed after the run
+        named = Path(tempfile.mkdtemp(prefix="genesis-in-"))
+        files = []
+        for path, original in self._model_workpaper_files(prepared):
+            name = Path(str(original or path.name)).name or path.name
+            target = named / name
+            n = 1
+            while target.exists():
+                n += 1
+                target = named / f"{Path(name).stem} ({n}){Path(name).suffix}"
+            shutil.copy2(path, target)
+            files.append(target)
+        home = Path(prepared.workspace).parent / "genesis"
+        out = home / f"analysis_{datetime.now(timezone.utc):%Y%m%d%H%M%S}.xlsx"
+        result: dict[str, Any] = {}
+        labels = {"financial_statements": "Financial statement agent", "variance": "Variance agent",
+                  "financial_data": "Data agent", "standards": "Standards agent", "investigation": "Investigation agent",
+                  "workpaper": "Workpaper agent", "quality_review": "Quality reviewer"}
+
+        def on_event(name: str, payload: dict[str, Any]) -> None:
+            if name == "plan":
+                stream.publish("status", {"phase": "plan", "message": "Plan: " + "; ".join(
+                    labels.get(s.split(":")[0], s.split(":")[0]) for s in payload.get("steps", []))})
+            elif name in ("task_started", "task_finished", "task_blocked"):
+                who = labels.get(payload.get("agent"), payload.get("agent"))
+                verb = {"task_started": "working", "task_finished": payload.get("status", "done").replace("_", " "),
+                        "task_blocked": "blocked"}[name]
+                stream.publish("status", {"phase": "agents", "message": f"{who}: {verb}"})
+
+        def work() -> None:
+            try:
+                result["outcome"] = team.run(prompt.strip(), files, engagement_id=str(prepared.engagement_id), home=home,
+                                             out_path=out, on_event=on_event)
+            except Exception as exc:  # reported below
+                result["error"] = exc
+
+        stream.publish("tool_start", {"step": 1, "tool": "agent_team", "arguments": {"files": [p.name for p in files]}})
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join()
+        shutil.rmtree(named, ignore_errors=True)
+        outcome = result.get("outcome")
+        if outcome is not None and not outcome.workpaper and outcome.status == "blocked" and outcome.notes:
+            stream.publish("tool_result", {"step": 1, "ok": False, "tool": "agent_team", "error": outcome.notes[0]})
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            self._finish_assistant_turn(prepared, outcome.notes[0], "NEEDS_INPUT", references, stream)
+            return True
+        template_run = outcome is not None and any(r["agent"] == "template_workpaper" for r in outcome.results.values())
+        if outcome is None or not outcome.workpaper or not template_run and not any(
+                r["agent"] == "financial_statements" and r["status"] in ("completed", "verified") for r in outcome.results.values()):
+            stream.publish("tool_result", {"step": 1, "ok": False, "tool": "agent_team",
+                                           "error": str(result.get("error") or "no financial statements found")})
+            return False
+        stream.publish("tool_result", {"step": 1, "ok": True, "tool": "agent_team", "preview": {"status": outcome.status}})
+        prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        prepared.session.pop("pending_plan", None)
+        title = Path(next((r["output"]["template"]["template"] for r in outcome.results.values()
+                           if r["agent"] == "template_workpaper"), "")).stem if template_run else ""
+        name = output_model.slug(f"{title} current year" if title else "financial statement analysis", "analysis")
+        record = data_tools.make_artifact(
+            self, prepared, stream, filename=f"{name}.xlsx",
+            file_type="xlsx", kind="workpaper", description=prompt.strip()[:300],
+            writer=lambda target: shutil.copyfile(outcome.workpaper, target), generator="genesis agent team")
+        files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
+        ready = bool(files_out and files_out[0]["status"] == "READY")
+        self._finish_assistant_turn(prepared, template_reply(outcome, ready) if template_run else team_reply(outcome, ready),
+                                    "COMPLETED" if outcome.status in ("verified", "completed") else "PARTIAL",
+                                    references, stream, extra={"artifacts": files_out})
+        return True
+
+    def _run_model_workpaper(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
+                             stream: events.EventStream) -> None:
+        from audit_agent.output import model as output_model
+        from audit_agent.workpapers import maker
+
+        prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        prepared.session.pop("pending_plan", None)
+        files = self._model_workpaper_files(prepared)
+        state = {"message": "Reading your files…"}
+        result: dict[str, Any] = {}
+
+        def log(message: str) -> None:
+            state["message"] = message
+            stream.publish("status", {"phase": "workpaper", "message": message})
+
+        def work() -> None:
+            try:
+                result["outcome"] = maker.make(prompt.strip(), files, log=log)
+            except Exception as exc:  # reported to the user below
+                result["error"] = exc
+
+        stream.publish("tool_start", {"step": 1, "tool": "make_workpaper",
+                                      "arguments": {"files": [name for _, name in files], "model": "chosen by free memory"}})
+        started = datetime.now(timezone.utc)
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        while True:
+            worker.join(15)
+            if not worker.is_alive():
+                break
+            minutes = int((datetime.now(timezone.utc) - started).total_seconds() // 60)
+            stream.publish("status", {"phase": "workpaper", "message": f"{state['message']} ({minutes} min so far; the local model is slow but private)"})
+        outcome = result.get("outcome")
+        if outcome is None or outcome.path is None:
+            reason = str(result.get("error") or (outcome.error if outcome else "") or "the model could not write a working program")
+            stream.publish("tool_result", {"step": 1, "ok": False, "tool": "make_workpaper", "error": reason})
+            self._finish_assistant_turn(prepared, f"I could not make the working paper: {reason}\n\nNo file was created.",
+                                        "UNSUPPORTED", references, stream)
+            return
+        stream.publish("tool_result", {"step": 1, "ok": True, "tool": "make_workpaper",
+                                       "preview": {"attempts": outcome.attempts, "figures_checked": len(outcome.confirmed),
+                                                   "problems_left": len(outcome.faults)}})
+        title = outcome.sheets[0] if outcome.sheets else "Working paper"
+        filename = f"{output_model.slug(title, 'workpaper')}.xlsx"
+        record = data_tools.make_artifact(
+            self, prepared, stream, filename=filename, file_type="xlsx", kind="workpaper", description=prompt.strip()[:300],
+            writer=lambda target: shutil.copyfile(outcome.path, target), generator=f"workpapers.maker ({outcome.model or maker.MODEL})")
+        files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
+        shutil.rmtree(outcome.path.parent, ignore_errors=True)
+        lines = [f"**{title}**" + (" is attached below." if files_out and files_out[0]["status"] == "READY" else "")]
+        if outcome.sections:
+            lines.append("It contains: " + "; ".join(outcome.sections) + ".")
+        shown = [f for f in outcome.figures if isinstance(f.get("value"), (int, float))][:10]
+        if outcome.analysis:
+            lines.append("\n**Analysis**\n" + "\n".join(f"- {point}" for point in outcome.analysis))
+        elif shown:
+            lines.append("\n**Key figures**\n" + "\n".join(f"- {f['label']}: {f['value']:,.2f}" for f in shown))
+        if outcome.procedures:
+            matters = sum(len(p.findings) for p in outcome.procedures)
+            lines.append(f"\n**Audit procedures performed ({len(outcome.procedures)}), {matters} matter(s) to follow up**")
+            for p in outcome.procedures:
+                by = f" ({p.agent})" if getattr(p, "agent", "") else ""
+                lines.append(f"- {p.title}{by}: " + ("nothing to follow up." if not p.findings else f"{len(p.findings)} matter(s)"))
+                lines += [f"    - {f}" for f in p.findings[:6]]
+        if outcome.crosschecks or outcome.casting:
+            found = [x for x in outcome.crosschecks if x.get("discrepancy")]
+            agreed = sorted({x["where"].rsplit("!", 1)[0] for x in outcome.crosschecks if x["agrees"]})
+            lines.append("\n**Cross-checks across your file**")
+            for x in found:
+                lines.append(f"- {x['line']} ({x['period']}): the statement shows {float(x['statement']):,.2f}, "
+                             f"but {x['where']} (\"{x['label'][:60]}\") shows {float(x['found']):,.2f}.")
+            for x in [c for c in outcome.casting if not c["agrees"]]:
+                lines.append(f"- {x['line']} ({x['period']}) in {x['statement'].strip()} is {float(x['stated']):,.2f}, "
+                             f"but its {x['lines']} lines add up to {x['added']:,.2f}.")
+            if agreed:
+                lines.append(f"- Agrees with: {'; '.join(a.split(' › ', 1)[-1] for a in agreed[:6])}.")
+            cast_ok = sum(1 for c in outcome.casting if c["agrees"])
+            if cast_ok:
+                lines.append(f"- {cast_ok} statement totals were added up again and agree.")
+        if outcome.faults:
+            lines.append(f"\n**Not yet right ({len(outcome.faults)})**: the checks below still fail after {outcome.attempts} attempts, "
+                         "so correct these before relying on the file:\n" + "\n".join(f"- {f}" for f in outcome.faults[:10]))
+        elif outcome.confirmed:
+            lines.append(f"\nEvery figure that names a statement line, listing column or party ({len(outcome.confirmed)}) "
+                         "was checked against your files and agrees.")
+        for item in files_out:
+            if item["status"] != "READY":
+                lines.append(f"\n**File not created:** {item['filename']}: {item['error']}")
+        self._finish_assistant_turn(prepared, "\n".join(lines), "COMPLETED",
+                                    references, stream, extra={"artifacts": files_out})
 
     def _continue_or_orchestrate(self, prepared: PreparedTurn, plan: Any, prompt: str, references: list[dict[str, Any]],
                                  stream: events.EventStream) -> bool:
@@ -2087,7 +2385,10 @@ class EngagementAssistantService:
         """Questions with one correct answer are answered from code, so the small local model cannot invent it."""
         words = " ".join(task_router.split_prompt(prompt)[0].split())
         reply = None
-        if words and self._HELP.match(words):
+        if words and self._reading(prepared, prompt).kind == "acknowledge":
+            reply = ("Glad that helps. Ask for the next area whenever you are ready, or tell me what to change in the "
+                     "workpaper." if self._previous_workpaper(prepared) else "You're welcome. What would you like to look at next?")
+        elif words and self._HELP.match(words):
             attached = ", ".join(row["filename"] for row in prepared.inventory) or "none yet"
             reply = ("I can help with these:\n\n"
                      "- Read an agreement (editable or scanned) and break it into a clause table: Excel, Word, PDF or PowerPoint\n"
