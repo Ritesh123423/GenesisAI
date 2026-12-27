@@ -2635,6 +2635,13 @@ const API = {
   patchScopedAssistantSession(eid, sid, b)   { return this.patch('/api/engagements/' + encodeURIComponent(eid) + '/assistant/sessions/' + encodeURIComponent(sid), b); },
   deleteScopedAssistantSession(eid, sid)     { return this.del('/api/engagements/' + encodeURIComponent(eid) + '/assistant/sessions/' + encodeURIComponent(sid)); },
   scopedAssistantTurnUrl(eid)                { return '/api/engagements/' + encodeURIComponent(eid) + '/assistant/turn'; },
+  // Stop pressed: closing the page's own connection leaves the work running on this Mac, so the server is told as well.
+  stopAssistantTurn(eid, sid) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
+    return fetch('/api/engagements/' + encodeURIComponent(eid) + '/assistant/stop',
+      { method: 'POST', headers, body: JSON.stringify(sid ? { session_id: sid } : {}) }).catch(() => {});
+  },
 };
 
 /* --- D. STORE ------------------------------------------------------------ */
@@ -9734,7 +9741,10 @@ function renderChatMain(main) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
   });
   dock.querySelector('[data-send]').onclick = () => sendChat();
-  dock.querySelector('[data-stop]').onclick = () => { if (Chat.abort) Chat.abort.abort(); };
+  dock.querySelector('[data-stop]').onclick = () => {
+    if (Store.usesScopedAssistant && Store.engagementId) API.stopAssistantTurn(Store.engagementId, Chat.currentId);
+    if (Chat.abort) Chat.abort.abort();
+  };
   dock.querySelector('[data-attach]').onclick = () => dock.querySelector('[data-file]').click();
   dock.querySelector('[data-file]').onchange = e => { attachToChat(e.target.files); e.target.value = ''; };
 
@@ -10687,7 +10697,10 @@ function renderConsoleMain(main) {
     consoleSend();
   });
   dock.querySelector('[data-send]').onclick = () => consoleSend();
-  dock.querySelector('[data-stop]').onclick = () => { if (Chat.abort) Chat.abort.abort(); };
+  dock.querySelector('[data-stop]').onclick = () => {
+    if (Store.usesScopedAssistant && Store.engagementId) API.stopAssistantTurn(Store.engagementId, Chat.currentId);
+    if (Chat.abort) Chat.abort.abort();
+  };
   dock.querySelector('[data-attach]').onclick = () => dock.querySelector('[data-file]').click();
   const selEvBtn = dock.querySelector('[data-select-ev]');
   if (selEvBtn) selEvBtn.onclick = ev => openSelectEvidencePicker(ev.currentTarget);

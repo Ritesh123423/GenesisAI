@@ -36,3 +36,30 @@ audit_output/
 
 # Client workbooks
 sample_audit_data/
+
+# Secrets and keys of any kind
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+.netrc
+
+# Node and build output
+node_modules/
+.vercel/
+
+# Client documents never belong in the repository, wherever they are saved.
+# Tests generate the files they need.
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.pdf
+*.docx
+*.doc
+*.pptx
+*.sqlite3-*
+*.log
+/output/

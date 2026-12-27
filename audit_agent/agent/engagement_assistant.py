@@ -13,7 +13,7 @@ import uuid
 import unicodedata
 import zlib
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -72,6 +72,7 @@ class PreparedTurn:
     plan: Any = None
     preferences: str = ""
     closed: bool = False
+    stop: threading.Event = field(default_factory=threading.Event)   # set when the user presses Stop
 
     def save(self) -> None:
         self.service._save(self.session_path, self.session)
@@ -140,6 +141,7 @@ class EngagementAssistantService:
         self.base_url = base_url
         self._guard = threading.Lock()
         self._session_locks: dict[str, Any] = {}
+        self._running: dict[str, list[PreparedTurn]] = {}   # whose turns are at work, by user and engagement
         self._document_cache_guard = threading.Lock()
         self._document_cache: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
         self._document_cache_bytes = 0
@@ -864,12 +866,23 @@ class EngagementAssistantService:
     def run_turn(self, prepared: PreparedTurn, prompt: str,
                  emit: Callable[[str, dict[str, Any]], None]) -> None:
         stream = events.EventStream(emit, prepared.session_id, persist=prepared.add_event)
+        running = self._running.setdefault(self._scope_key(str(prepared.user.get("id") or ""), prepared.engagement_id), [])
+        running.append(prepared)
         try:
             self._dispatch_turn(prepared, prompt, stream)
         finally:
+            running.remove(prepared)
             if stream.terminal is None:
                 stream.publish("error", {"code": "assistant_execution_failed",
                                          "message": "The assistant could not complete this turn."})
+
+    def stop_turns(self, user_id: str, engagement_id: str, session_id: Any = None) -> int:
+        """The user pressed Stop: long work of theirs in this engagement ends after the step it is on. Returns how many turns were told."""
+        user = self._authorize(user_id, engagement_id)
+        told = [p for p in list(self._running.get(self._scope_key(user["id"], engagement_id), [])) if session_id in (None, p.session_id)]
+        for prepared in told:
+            prepared.stop.set()
+        return len(told)
 
     def _dispatch_turn(self, prepared: PreparedTurn, prompt: str, stream: events.EventStream) -> None:
         plan = prepared.plan or task_router.plan(prompt, "auto", has_evidence=bool(prepared.inventory))
@@ -910,6 +923,8 @@ class EngagementAssistantService:
             return
 
         if self._wants_team_analysis(prepared, prompt) and self._run_team_analysis(prepared, prompt, references, stream):
+            return
+        if self._wants_assignment(prepared, prompt) and self._run_assignment(prepared, prompt, references, stream):
             return
         if self._wants_model_workpaper(prepared, prompt):
             self._run_model_workpaper(prepared, prompt, references, stream)
@@ -1152,6 +1167,158 @@ class EngagementAssistantService:
                                     references, stream, extra={"artifacts": files_out})
         return True
 
+    _TO_BE_DONE = re.compile(
+        r"\b(?:work(?:ed)?\s*(?:it\s+)?out|calculat\w*|comput\w*|determin\w*|restat\w*|re-?perform\w*|check\w*|verif\w*|vouch\w*|test\w*|"
+        r"audit|review\w*|go\s+through|compar\w*|reconcil\w*|match\w*|exceptions?|eligib\w*|ineligib\w*|owed?|payable|receivable|due|"
+        r"how\s+much|compl(?:y|ies|iance|iant)|as\s+per|according\s+to|against|wrong|anything\s+off|issues?|breach\w*|violat\w*|"
+        r"not\s+(?:ok|allowed|permitted)|overcharg\w*|over-?bill\w*|over-?paid|under-?bill\w*|short\w*|penalt\w*|provision|accru\w*)\b", re.I)
+    _RESULT_WANTED = re.compile(r"\b(?:work(?:ed)?\s*(?:it\s+)?out|calculat\w*|comput\w*|determin\w*|restat\w*|revalu\w*|re-?perform\w*|"
+                                r"tell\s+me\s+(?:the|what|how\s+much|which|who|if)|find\s+out)\b", re.I)
+    _PAPER_WANTED = re.compile(r"\bwork(?:ing)?\s*-?\s*pap+e?r?s?\b|\bwp\b|\b(?:prepare|make|create)\b.{0,30}\b(?:working|schedule|lead)\b", re.I)
+    _AGAINST_A_DOCUMENT = re.compile(r"\b(?:polic(?:y|ies)|agreements?|contracts?|terms|as\s+per|according\s+to|against|under\s+the|letter|rules?|manual|"
+                                     r"sops?|deed|sanction|offer|scheme|circular|compl(?:y|ies|iance|iant))\b", re.I)
+    _ONLY_READING = re.compile(r"^\W*(?:please\s+|pls\s+|kindly\s+|can\s+you\s+)?(?:summari[sz]e|explain|describe|translate|what\s+(?:is|are|does|do)\b|"
+                               r"who\b|when\b|where\b|define|read)\b", re.I)
+
+    def _assignment_files(self, prepared: PreparedTurn) -> tuple[list[tuple[Path, str]], list[tuple[Path, str]]]:
+        """(spreadsheets, documents) of this turn, under the names the user gave them."""
+        chosen = set(prepared.turn_evidence_ids)
+        rows = [(Path(prepared.workspace) / r["file"], str(r["filename"])) for r in prepared.inventory if r["id"] in chosen and r.get("file")]
+        sheets = [x for x in rows if x[0].suffix.lower() in (".xlsx", ".xlsm", ".xls", ".csv", ".tsv")]
+        return sheets, [x for x in rows if x not in sheets]
+
+    def _wants_assignment(self, prepared: PreparedTurn, prompt: str) -> bool:
+        """An assignment no engine was built for: it is planned from its own files and carried out step by step (genesis/mind.py).
+
+        Chosen by what the files are, not by the subject: documents that say how the data must be treated together with the
+        data, or tables that belong together and are none of the areas the workpaper maker lays out in the firm's format.
+        """
+        from audit_agent.workpapers import maker
+        if os.environ.get("GENESIS_MIND", "1") == "0":
+            return False
+        sheets, documents = self._assignment_files(prepared)
+        reading = self._reading(prepared, prompt)
+        if not sheets or reading.kind == "acknowledge" or reading.formats_only or maker.available():
+            return False
+        if re.match(r"^\W*(?:why|how\s+(?:is|are|was|were|did|do|does|to|should|can))\b", prompt, re.I):
+            return False  # a question about a method or about work already done
+        if self._ONLY_READING.search(prompt) and not re.search(r"\b(?:wrong|exceptions?|off|issues?)\b", prompt, re.I):
+            return False
+        if reading.bank and re.search(r"\breconcil", reading.text):
+            return False
+        plan = prepared.plan or task_router.plan(prompt, "auto", has_evidence=True)
+        if plan.action in self._PRECISE_ENGINES and capabilities.get(plan.action) is not None:
+            return False
+        if plan.action == "reconcile" or prepared.task_mode == "reconciliation" or (plan.action == "compare" and not documents):
+            return False  # matching two sets of records has its own engine, exact and with its own evidence
+        if not (self._TO_BE_DONE.search(prompt) or reading.kind == "work"):
+            return False
+        if documents:
+            if not (reading.names_area and self._PAPER_WANTED.search(prompt)):
+                return True
+            # a working paper on an audit area keeps the firm's layout, unless the documents are what the data is to be held against
+            spoken = set(re.findall(r"[a-z]{4,}", prompt.casefold()))
+            return bool(self._AGAINST_A_DOCUMENT.search(prompt) or any(spoken & set(re.findall(r"[a-z]{4,}", Path(n).stem.casefold())) - set(
+                re.findall(r"[a-z]{4,}", " ".join(Path(m).stem for _, m in sheets).casefold())) for _, n in documents))
+        if self._OLD_DATA_WORKPAPER.search(prompt) or (data_planner.detect_intent(prompt) not in (None, "unmatched") and not reading.faults):
+            return False  # the data-quality paper, or one total, top list or comparison: the data engine answers in seconds
+        # "restate", "work out": a result is wanted, not the firm's working paper on an area
+        return self._beyond_the_maker(sheets, bool(self._RESULT_WANTED.search(prompt)) and not re.search(r"\bwork(?:ing)?\s*-?\s*papers?\b|\bwp\b", prompt, re.I))
+
+    @staticmethod
+    def _beyond_the_maker(sheets: list[tuple[Path, str]], result_wanted: bool) -> bool:
+        """Whether the spreadsheets hold tables the workpaper maker cannot read (words only, or a short card of rates) that belong
+        with the others: a user list with its conflicts, open items with their rates."""
+        from audit_agent.workpapers.readers import Inputs
+        folder = Path(tempfile.mkdtemp(prefix="genesis-look-"))
+        try:
+            for path, name in sheets:
+                shutil.copy2(path, folder / Path(name).name)
+            seen = Inputs(folder)
+            if seen.statements or not seen.unread or (seen.tables and not result_wanted):
+                return False
+            from audit_agent.genesis.evidence import Evidence
+            evidence = Evidence(folder)
+            missed = {n for n, f in evidence.frames.items() if f.source in seen.unread}
+            return any({x.left, x.right} & missed for x in evidence.links)
+        except Exception:
+            return False
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _run_assignment(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]], stream: events.EventStream) -> bool:
+        """Work an unfamiliar assignment through. False (nothing said yet) when no step of it could be done."""
+        from audit_agent.agent.knowledge import KnowledgeStore
+        from audit_agent.genesis import mind
+        from audit_agent.output import model as output_model
+
+        sheets, documents = self._assignment_files(prepared)
+        files = [*sheets, *documents]
+        home = Path(prepared.workspace).parent / "genesis"
+        folder = Path(tempfile.mkdtemp(prefix="genesis-out-"))
+        store_path = self.lessons.path.parent / "knowledge.sqlite3" if getattr(self.lessons, "path", None) else None
+        store = KnowledgeStore(store_path) if store_path and store_path.exists() else None
+        standing = [str(row.get("text") or row.get("summary") or "") for row in
+                    self.lessons.visible(str(prepared.user.get("org_id") or ""), str(prepared.engagement_id))]
+        state: dict[str, Any] = {"message": "Reading your files"}
+
+        def log(message: str) -> None:
+            state["message"] = message
+            stream.publish("status", {"phase": "assignment", "message": message})
+
+        def run() -> None:
+            try:
+                state["done"] = mind.work(prompt.strip(), files, engagement_id=str(prepared.engagement_id), home=home,
+                                          out_path=folder / "workpaper.xlsx", store=store, standing=[s for s in standing if s], log=log,
+                                          cancelled=prepared.stop.is_set)
+            except Exception as exc:  # reported below
+                state["error"] = exc
+
+        stream.publish("tool_start", {"step": 1, "tool": "assignment", "arguments": {"files": [name for _, name in files]}})
+        started = datetime.now(timezone.utc)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        while True:
+            worker.join(15)
+            if not worker.is_alive():
+                break
+            minutes = int((datetime.now(timezone.utc) - started).total_seconds() // 60)
+            if minutes:
+                stream.publish("status", {"phase": "assignment", "message": f"{state['message']} ({minutes} min so far)"})
+        done = state.get("done")
+        try:
+            if prepared.stop.is_set():
+                over = sum(s.status.value not in {"cancelled", "pending", "blocked", "running"} for s in done.steps) if done else 0
+                stream.publish("tool_result", {"step": 1, "ok": False, "tool": "assignment", "error": "stopped by the user"})
+                prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+                self._finish_assistant_turn(prepared, "Stopped, as you asked. " + (f"{over} of {len(done.steps)} steps were done. " if over else "")
+                                            + "No file was created. Send the request again to start afresh.", "UNSUPPORTED", references, stream)
+                return True
+            if done is None or not done.workpaper or done.status == "unresolved":
+                reason = str(state.get("error") or (done.error if done else "") or "no step of the plan could be carried out")
+                stream.publish("tool_result", {"step": 1, "ok": False, "tool": "assignment", "error": reason})
+                if documents or done is not None and done.status == "blocked":
+                    # nothing else here can work a table against a document, so the reason is said instead of trying another way
+                    prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+                    self._finish_assistant_turn(prepared, f"I could not complete this assignment: {reason}\n\nNo file was created.",
+                                                "UNSUPPORTED", references, stream)
+                    return True
+                return False
+            stream.publish("tool_result", {"step": 1, "ok": True, "tool": "assignment", "preview": {"status": done.status, "steps": len(done.steps)}})
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            prepared.session.pop("pending_plan", None)
+            record = data_tools.make_artifact(
+                self, prepared, stream, filename=f"{output_model.slug(done.objective[:60], 'workpaper')}.xlsx", file_type="xlsx",
+                kind="workpaper", description=prompt.strip()[:300],
+                writer=lambda target: shutil.copyfile(done.workpaper, target), generator=f"genesis assignment ({done.model})")
+            files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
+            ready = bool(files_out and files_out[0]["status"] == "READY")
+            self._finish_assistant_turn(prepared, done.reply + ("\n\nThe workbook with the full working is attached." if ready else ""),
+                                        "COMPLETED" if done.status == "verified" else "PARTIAL", references, stream, extra={"artifacts": files_out})
+            return True
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
     def _run_model_workpaper(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
                              stream: events.EventStream) -> None:
         from audit_agent.output import model as output_model
@@ -1169,7 +1336,7 @@ class EngagementAssistantService:
 
         def work() -> None:
             try:
-                result["outcome"] = maker.make(prompt.strip(), files, log=log)
+                result["outcome"] = maker.make(prompt.strip(), files, log=log, cancelled=prepared.stop.is_set)
             except Exception as exc:  # reported to the user below
                 result["error"] = exc
 

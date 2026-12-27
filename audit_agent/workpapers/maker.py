@@ -252,8 +252,20 @@ def choose_model() -> tuple[str, str]:
     candidates = [MODEL] if os.environ.get("GENESIS_WORKPAPER_MODEL") else [m for m in CODERS if m in sizes]
     if not candidates:
         return "", f"No coding model is installed (run: ollama pull {CODERS[-1]})."
+    total, loaded = _total_gb(), _loaded()
+    ready = next((m for m in candidates if not total or _need_gb(sizes.get(m, 9.0)) <= SHARE_OF_RAM * total), None)
+    if ready in loaded:  # already in memory from the step before: unloading and loading it again gains nothing
+        _only(ready)
+        if _free_gb() >= RESERVE_GB:
+            return ready, ""
     _only(None)
-    free, total = _free_gb(), _total_gb()
+    free = _free_gb()
+    for _ in range(12 if loaded else 0):  # macOS takes a few seconds to hand back what a model held
+        time.sleep(0.5)
+        again = _free_gb()
+        if again <= free + 0.1 and again - _need_gb(sizes.get(ready or candidates[-1], 9.0)) >= RESERVE_GB:
+            break
+        free = max(free, again)
     for model in candidates:
         need = _need_gb(sizes.get(model, 9.0))
         if total and need > SHARE_OF_RAM * total:
@@ -326,6 +338,14 @@ def _ask(messages: list[dict[str, str]], model: str | None = None, context: int 
         return json.load(response)["message"]["content"]
 
 
+def _step_back() -> None:
+    """Below the apps you are using. A process already at the lowest priority stays there."""
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
 def _sandboxed(code: str, folder: Path) -> tuple[bool, str]:
     # Python's isolated mode leaves the program's own folder off the import path, so wp.py is added back here.
     (folder / "task.py").write_text("import sys\nsys.path.insert(0, '.')\n" + code, encoding="utf-8")
@@ -344,7 +364,7 @@ def _sandboxed(code: str, folder: Path) -> tuple[bool, str]:
         done = subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, sys.executable, "-I", "-B", "task.py"],
                               cwd=folder, env={"PATH": "/usr/bin:/bin", "TMPDIR": str(folder)},
                               capture_output=True, text=True, timeout=RUN_SECONDS,
-                              preexec_fn=lambda: os.nice(10))  # below the apps you are using
+                              preexec_fn=_step_back)
     except subprocess.TimeoutExpired:
         return False, f"The program ran for more than {RUN_SECONDS} seconds."
     return done.returncode == 0, (done.stdout if done.returncode == 0 else done.stderr)[-3000:]
@@ -406,7 +426,7 @@ def _raw_view(path: Path, sheets: list[str]) -> str:
 
 
 def make(request: str, files: list[tuple[Path, str]], house_format: str | None = None,
-         log: Callable[[str], None] = print) -> Outcome:
+         log: Callable[[str], None] = print, cancelled: Callable[[], bool] = lambda: False) -> Outcome:
     """``files`` are (path, name to show) pairs. Returns the best working paper and what the checks found."""
     from . import wp
 
@@ -495,6 +515,9 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
         if model != CODERS[0]:
             log(f"Using the smaller model {model} so that your Mac stays responsive…")
         for attempt in range(1, ATTEMPTS + 1):
+            if cancelled():
+                outcome.error = "it was stopped, as you asked"
+                return outcome
             if attempt > 1 and time.time() - started_all > MAX_SECONDS:
                 break  # deliver the best so far, with what is still wrong, rather than keep the laptop busy
             outcome.attempts = attempt

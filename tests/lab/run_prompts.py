@@ -64,7 +64,7 @@ def make_files() -> Path:
 def stub(folder: Path, prev: bool) -> SimpleNamespace:
     inv = [{"id": f"e{i}", "file": name, "filename": name} for i, name in enumerate(FILES)]
     events = [{"event": "tool_start", "data": {"tool": "make_workpaper"}}] if prev else []
-    return SimpleNamespace(inventory=inv, turn_evidence_ids=[r["id"] for r in inv], workspace=folder,
+    return SimpleNamespace(inventory=inv, task_mode="general", turn_evidence_ids=[r["id"] for r in inv], workspace=folder,
                            session={"events": events}, plan=None)
 
 
@@ -130,6 +130,8 @@ def route(svc: S, prepared, prompt: str) -> tuple[str, str]:
         # the agent team takes statement analysis first, and hands it to the workpaper maker when the files hold
         # no statements, so for routing it is the workpaper route
         return "workpaper", "agent team (falls back to the workpaper maker) | " + gate
+    if svc._wants_assignment(prepared, prompt):
+        return "assignment", "planned as an assignment | " + gate
     if real:
         return "workpaper", gate
     r = svc._reading(prepared, prompt)

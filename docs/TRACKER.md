@@ -29,10 +29,62 @@ A capability is not marked Done just because its code exists.
 | 7 | Controlled tool creation | Not started | — |
 | 8 | End-to-end acceptance tests 1–8 | Partly done | Tests 1, 2, 5, 7 and 8 are covered by automated tests on generated data. Tests 3 and 6 rely on existing workspace tests. Test 4 is covered by generated templates, through the team and through the chat. |
 
-## Latest check results (27 Dec 2026)
+## The assignment layer: work nobody programmed (specification "complete intelligent professional AI system")
+
+Design and reasons: Part 2 of `ARCHITECTURE_ASSESSMENT.md`.
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Reads tables (hidden sheets, titles, totals, short and text-only tables) and the sentences of documents; links tables with differently written keys; finds unmatched rows, repeated numbers and double entries | Done | `genesis/evidence.py`; `tests/test_genesis_mind.py` |
+| Understands the request, plans figures and one test for every rule, without a list of audit areas | Partly done | `genesis/mind.py`. Works on six practised kinds; **fails on most unfamiliar multi-rule work** (17/91, below). |
+| Executes each step in the no-network sandbox and repairs its own programs | Done | `genesis/desk.py`; tests |
+| Critic without a model: invented constants, values that never occur, nothing raised, nearly everything raised, a program that contradicts itself | Done | tests |
+| Second working in another form; a third when they differ; only what two agree on is a finding | Done | tests. Both workings come from one model, so a shared misreading is still possible. |
+| Figures worked out one at a time, each on the confirmed ones | Done | tests |
+| Rates by slab worked out by the engine; a figure outside the rates, or resting on a later figure's rule, is questioned | Done | `by_slab`, `Mind._questions`; tests |
+| Amounts on the way to a figure are recorded and listed when both workings agree on them | Done | `traced`, `on_the_way`; tests |
+| A status that contradicts another list (in the leavers list, still active) is seen without a model | Done | `marks_that_do_not_fit`; tests in two unrelated areas |
+| One more round for a test no program could carry out | Done | tests |
+| Stop button ends an assignment or workpaper on the server (after the model call in progress) | Done | `stop_turns`; `tests/test_assignment_chat.py` |
+| Reply and workbook written from what was really executed | Done | `genesis/deliver.py`; tests |
+| Method notes as data; approved notes of the user, held to their own engagement | Partly done | `genesis/knowledge/` (24 general notes). No screen to add a note with dates in force. |
+| Chat connection | Done | `_wants_assignment` / `_run_assignment`; `tests/test_assignment_chat.py`; prompt lab 485/487. `GENESIS_MIND=0` switches it off. |
+| Separate tool registry | Not started | Not needed until the system can add tools itself |
+| Memory layers (user, engagement, platform) applied to plans | Partly done | Approved lessons are passed as standing instructions. No separate layers or screen. |
+| Reviewed creation of new tools | Not started | — |
+| Word and PDF output of an assignment | Not started | — |
+
+### Measured on assignments (28 Dec 2026)
+
+| Set | What it is | Assignment layer | Earlier workpaper maker |
+|---|---|---|---|
+| Practice, 6 kinds | Kinds the layer was developed on, with data it had not seen (seed 3) | 26/26 points, 6/6 fully right, 0 clean items wrongly raised | 1/26, 0/6 (seed 1) |
+| Practice, repeat | payroll, royalty, access with other data (seed 4) | 13/13, 3/3 | not run |
+| Practice, after the last corrections | grant, travel, access, exchange difference with other data (seed 5) | 18/18, 4/4, after one correction: travel was first 7/8, marked "verified", because both workings added up the whole hotel bill instead of the part over the limit | not run |
+| **Hold-out, 10 kinds** | **Written by an independent agent, not opened before the run, run once** | **17/91 points, 0/10 fully right, 13 clean items wrongly raised** | not run |
+
+**Reading.** The practice result does not carry over. On unfamiliar work with ten or more connected rules the layer is not yet usable without a full human check. It is not "done".
+
+Per hold-out case: gift cards 5/8, referral bonus 6/10, tender award 3/8, pharmacy expiry 1/12, unit allotment 1/7, container detention 1/11, and 0 for scrap weighbridge (of 8), meal programme (9), hotel rooms (9) and grant utilisation (9).
+
+Two cases were marked "verified" although almost everything was missed. Causes found and corrected afterwards, each in a general way with a test:
+
+| Cause | Correction |
+|---|---|
+| Tonnes held against kilograms by both workings | Units in the headings are compared; a program that mixes them is sent back |
+| "How much …" in the request, but no figure planned | Asked again for the amount alone; if still not named, it is reported as open and the work is not "verified" |
+| Only lists were compared, no rule tested, yet "verified" | Said in the reply, and the status is "requires review" |
+| Weekday and clock numbers rejected as invented | Accepted where a date or time is judged |
+
+The hold-out set is now used up for blind measuring, because its results have been read. The next measurement needs a new set.
+
+Known weak points that remain: two workings by one model can share a misreading, so "confirmed by a second working" is strong evidence and not proof; a chain of dependent rules is planned as separate yes/no tests instead of one calculation per record; a rule that only defines something is tested as if it could be broken; three tables that must be worked through together; long assignments can hit the 15-minute limit in Low Power Mode.
+
+## Latest check results (28 Dec 2026)
 
 | Check | Result |
 |---|---|
+| All test files | 521 passed, 0 failed, 32 files. `test_reconciliation_golden.py` cannot run: `tests/fixtures/golden/reconciliation.json` is neither in the project nor in its history. |
 | New agent team tests | 13/13 |
 | Template roll-forward tests | 12/12, plus 2/2 through the chat |
 | Prompt lab | 485/487 (same 2 Word/PDF misses as before) |
@@ -42,11 +94,12 @@ A capability is not marked Done just because its code exists.
 
 ## Next priorities
 
-1. Tax-law knowledge checks.
-2. Template format on a real pair of last year's working and this year's client data (none in the workspace yet).
-3. Word and PDF from the team.
-4. Workpaper preferences learned and applied.
-5. Benchmark the installed models.
+1. Unfamiliar multi-rule assignments: one worked-out record per row (every definition, limit and cap in order), then compare with what was charged or paid. Then a new blind set.
+2. Tax-law knowledge checks.
+3. Template format on a real pair of last year's working and this year's client data (none in the workspace yet).
+4. Word and PDF from the team.
+5. Workpaper preferences learned and applied.
+6. Benchmark the installed models.
 
 ## Known limits: template format
 

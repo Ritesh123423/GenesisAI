@@ -129,8 +129,10 @@ class OllamaProvider(Provider):
     def chat(self, model, messages, *, timeout, json_mode, options):
         body = {"model": model, "stream": False, "messages": messages, "keep_alive": options.get("keep_alive", "3m"),
                 "options": {"num_ctx": options.get("num_ctx", 8192), "temperature": options.get("temperature", 0.1)}}
+        if options.get("num_predict"):
+            body["options"]["num_predict"] = options["num_predict"]
         if json_mode:
-            body["format"] = "json"
+            body["format"] = options.get("schema") or "json"
         if model.startswith("qwen3"):
             body["think"] = False
         data = _post(f"{self.base_url}/api/chat", body, {}, timeout)
@@ -163,7 +165,9 @@ class OpenAICompatibleProvider(Provider):
     def chat(self, model, messages, *, timeout, json_mode, options):
         body: dict[str, Any] = {"model": model, "messages": messages, "temperature": options.get("temperature", 0.1)}
         if json_mode:
-            body["response_format"] = {"type": "json_object"}
+            schema = options.get("schema")
+            body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}} \
+                if schema else {"type": "json_object"}
         data = _post(f"{self.base_url}/chat/completions", body, {"Authorization": f"Bearer {self._key()}"}, timeout)
         try:
             text = data["choices"][0]["message"]["content"]
@@ -252,6 +256,8 @@ class Call:
     retries: int = 1
     options: dict[str, Any] = field(default_factory=dict)
     prefer_local: bool = True
+    schema: dict[str, Any] | None = None  # when set, the reply is held to this JSON schema (as far as the provider can)
+    model: str = ""                    # one model for a whole assignment, so a small Mac never swaps between two
 
 
 @dataclass
@@ -315,6 +321,8 @@ class Gateway:
             if not self.permitted(provider, call)[0] or not provider.reachable()[0]:
                 continue
             for model in provider.models():
+                if call.model and model["model"] != call.model:
+                    continue
                 fit = _role_fit(model, call.role)
                 if fit <= 0 or (provider.local and not _fits_memory(model)):
                     continue
@@ -328,6 +336,9 @@ class Gateway:
 
     # ------------------------------------------------------------------ calls
     def ask(self, call: Call) -> Reply:
+        if call.schema:
+            call.options = {**call.options, "schema": call.schema}
+            call.json_keys = call.json_keys or tuple(call.schema.get("required", ()))
         options = self.candidates(call)
         if not options:
             raise GatewayError(self.status().get("message") or "No permitted model is available for this task.")

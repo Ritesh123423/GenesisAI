@@ -722,6 +722,20 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 if not self._authorize_local_fallback(path):
                     return
 
+            stopped = re.fullmatch(r"/api/engagements/([\w-]+)/assistant/stop", path)
+            if stopped:
+                user = state.platform.current_user(self.headers) if state.platform else None
+                service = getattr(state, "engagement_assistant", None)
+                if not user or not service:
+                    self._send_json({"error": "Sign in to use the engagement assistant."}, HTTPStatus.UNAUTHORIZED)
+                    return
+                try:
+                    count = service.stop_turns(user["id"], stopped.group(1), self._read_json().get("session_id"))
+                    self._send_json({"ok": True, "stopped": count})
+                except ScopedAssistantError as exc:
+                    self._send_json({"error": exc.message}, exc.status)
+                return
+
             scoped_turn = re.fullmatch(r"/api/engagements/([\w-]+)/assistant/turn", path)
             if scoped_turn:
                 platform = state.platform
