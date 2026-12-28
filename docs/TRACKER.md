@@ -86,6 +86,7 @@ Known weak points that remain: two workings by one model can share a misreading,
 |---|---|
 | All test files | 521 passed, 0 failed, 32 files. `test_reconciliation_golden.py` cannot run: `tests/fixtures/golden/reconciliation.json` is neither in the project nor in its history. |
 | Daily checks (`ci/`, see [DAILY_CHECKS.md](DAILY_CHECKS.md)) | 546 tests: 539 passed, 0 failed, 7 blocked (missing recorded values 4, LibreOffice 2, not applicable 1). Lint: 467 findings, 4 of them real errors not yet fixed (`sheet_loc` undefined in `tools/document_intelligence.py`, two lines in `workpapers/procedures.py` that need Python 3.12 while `pyproject.toml` promises 3.9, `Any` in a test). Types: 610 known errors. Dependencies: Pillow CVE-2026-137940, no fix published yet. |
+| Capability benchmark, 10 made-up client files ([report](../benchmark/REPORT.md)) | 0 of 10 questions fully answered, 4 partly, 6 not; 8 of 55 points. Worst: bank reconciliation fails on an ordinary bank CSV, and replies are marked "Completed" when the check asked for was not done |
 | New agent team tests | 13/13 |
 | Template roll-forward tests | 12/12, plus 2/2 through the chat |
 | Prompt lab | 485/487 (same 2 Word/PDF misses as before) |

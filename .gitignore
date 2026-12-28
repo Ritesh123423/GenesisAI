@@ -68,3 +68,7 @@ node_modules/
 /check-results/
 /check-report/
 /check-history/
+
+# Benchmark: made-up files and raw results; only the scripts and the report are kept
+/benchmark/generated/
+/benchmark/results/
