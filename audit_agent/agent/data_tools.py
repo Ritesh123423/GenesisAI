@@ -7,6 +7,7 @@ is a separate workflow, and every file is delivered as an artifact.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -102,11 +103,42 @@ def _dressed(prepared: Any, writer: Callable[[Path], Any]) -> Callable[[Path], A
     return run
 
 
+def _with_results(writer: Callable[[Path], Any]) -> Callable[[Path], Any]:
+    """The finished workbook with the results of its formulas, so that a phone or a preview shows the totals."""
+    def run(target: Path) -> None:
+        from audit_agent.genesis import xlformula
+        writer(target)
+        try:
+            xlformula.with_results(target)
+        except Exception:                                # the workbook is complete without them; Excel works them out
+            logging.getLogger(__name__).warning("The results of the formulas could not be stored", exc_info=True)
+    return run
+
+
+def _held_against_files(prepared: Any, writer: Callable[[Path], Any]) -> Callable[[Path], Any]:
+    """The finished workbook of any engine, with its totals looked up in the attached files (``genesis/checker.py``)."""
+    def run(target: Path) -> None:
+        from audit_agent.genesis import checker
+        writer(target)
+        try:
+            sources = prepared.sources()
+            if sources:
+                prepared.proofs.append(checker.against_files(target, sources))
+        except Exception:                                # the workbook is finished; a check that breaks down is reported, not passed over
+            logging.getLogger(__name__).exception("The workbook could not be held against the files")
+            prepared.proofs.append(checker.Proof(target.name, wrong=["the totals of the workbook could not be held against your files, so please compare them yourself"]))
+    return run
+
+
 def make_artifact(service: Any, prepared: Any, stream: Any, *, filename: str, file_type: str, writer: Callable[[Path], Any],
                   kind: str, description: str, dataset_ids: list[str] | None = None, operation_id: str | None = None,
                   generator: str = "") -> dict[str, Any]:
     if file_type == "xlsx" and getattr(prepared, "looks", None):
         writer = _dressed(prepared, writer)
+    if file_type == "xlsx":
+        writer = _with_results(writer)
+    if file_type == "xlsx" and prepared.turn_evidence_ids:
+        writer = _held_against_files(prepared, writer)
     return service.platform.artifacts.create(
         engagement_id=prepared.engagement_id, org_id=prepared.user.get("org_id"), user_id=prepared.user["id"], filename=filename,
         file_type=file_type, generator=_with_progress(stream, filename, writer), kind=kind, description=description, session_id=prepared.session_id,

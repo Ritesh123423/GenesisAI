@@ -334,7 +334,7 @@ def _figure_trace(name: str, goal: np.ndarray, c: Any, f: Frame, rows: Rows, ter
             split = _split(name, goal, f, rows, made) or _chosen(goal, c, f, rows, made)
             if split:
                 return split
-    dates = _days(goal, f, rows, made)
+    dates = _over_time(goal, c, f, rows, made) or _days(goal, f, rows, made)
     if dates:
         return dates
     way = way_to(goal, _named(c.rule, terms), constants)
@@ -390,6 +390,22 @@ def _chosen(goal: np.ndarray, c: Any, f: Frame, rows: Rows, made: Any) -> Trace 
                 return Trace("part", f"{source} of {int(inside.sum())} of the {len(rows.taken)} rows, each row wholly or not at all")
         if np.all((went == 0) | (went == 1)) and went.any():
             return Trace("part", f"number of rows it holds for ({int(went.sum())} of {len(rows.taken)})")
+    return None
+
+
+def _over_time(goal: np.ndarray, c: Any, f: Frame, rows: Rows, made: Any) -> Trace | None:
+    """An amount that runs with time, such as interest: amount x rate x days overdue / 365 for every row of the file, then added up."""
+    ends = getattr(made, "period_end", None)
+    if ends is None or not rows.of or "day" not in c.rule.casefold():
+        return None
+    rates = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", c.rule.replace(",", "")) if float(x) not in (100, 360, 365, 366)]
+    order = sorted((k for k in f.kinds if f.kinds[k] == "number"), key=lambda k: k not in c.rule)
+    for column in (k for k, kind in f.kinds.items() if kind == "date"):
+        days = np.maximum(np.nan_to_num((pd.Timestamp(ends) - pd.to_datetime(f.df[column])).dt.days.to_numpy(dtype=float)), 0)
+        for source, rate, year in itertools.product(order, rates, (365, 360, 366)):
+            each = np.nan_to_num(numbers(f.df[source])) * rate / 100 * days / year
+            if agree(goal, np.array([each[of].sum() for of in rows.of]), 0.01):
+                return Trace("worked out", f"{source} × {rate:g}% × days from {column} to the period end / {year}, for each row of the file; nothing for days before it")
     return None
 
 

@@ -20,7 +20,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import knowledge
+from audit_agent.genesis import checker, knowledge, rules
 from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 from audit_agent.workpapers import corrections
@@ -97,6 +97,14 @@ class Ask:
 
 
 @dataclass
+class Chart:
+    words: str                   # as the user asked for it
+    kind: str = "bar"            # pie, bar, line
+    sheet: str = ""
+    of: str = ""                 # the column that is drawn; empty: the first figure that can be added up
+
+
+@dataclass
 class Plan:
     request: str
     wants: str = ""
@@ -104,18 +112,20 @@ class Plan:
     procedures: list[str] = field(default_factory=list)
     sheets: list[Sheet] = field(default_factory=list)
     looks: list[Look] = field(default_factory=list)
+    charts: list[Chart] = field(default_factory=list)
     question: str = ""
     dropped: list[str] = field(default_factory=list)     # what the plan asked for that cannot be done, in words
     cautions: dict[str, str] = field(default_factory=dict)   # column -> why it cannot be certain from these files
     remarks: list[str] = field(default_factory=list)     # what the reply has to say about how the plan was read
     blanks: list[str] = field(default_factory=list)      # columns the files cannot fill, with what is missing
     uncovered: list[str] = field(default_factory=list)   # words of the request no part of the plan speaks for
+    answers: dict[str, str] = field(default_factory=dict)    # wish -> the part of the plan that answers it, where a second look was needed
     model: str = ""
     seconds: float = 0.0
 
     def told(self) -> dict[str, Any]:
         """The plan for the record of the turn."""
-        return {k: v for k, v in asdict(self).items() if v not in ("", [], 0.0)}
+        return {k: v for k, v in asdict(self).items() if v not in ("", [], {}, 0.0)}
 
 
 # ------------------------------------------------------------------------------------------- what the files look like
@@ -404,6 +414,27 @@ def looks_said(request: str) -> list[Look]:
 
 _LOOKS_LIKE = re.compile(r"colou?r|rang|रंग|bold|mota|border|line|font|format|size|width|wide|highlight|shad|background|italic|underline|align|cent(?:er|re)|freeze|filter|decimal|comma|style|theme|design|look|print|page|logo|merge|hide|"
                          r"\b(?:red|green|blue|yellow|orange|pink|purple|grey|gray|black|white|brown|laal|lal|hara|neela|peela|kala|safed)\b", re.I)
+_CHART = re.compile(r"\b(pie|bar|line|column|trend|doughnut|donut)?[\s-]*(?:charts?|graphs?)\b(?!\s+of\s+accounts?)|(?:ग्राफ|चार्ट)", re.I)
+
+
+def _drawn(plan: Plan) -> None:
+    """Charts that were asked for are drawn by the program from the finished table; a sheet planned for one is not needed."""
+    asked = [a for a in plan.asks if (_CHART.search(a.words) or _CHART.search(a.means)) and not re.search(r"\b(?:control|organi[sz]ation|flow)\s+chart", f"{a.words} {a.means}", re.I)]
+    if not asked:
+        return
+    tables = [s for s in plan.sheets if not _CHART.search(s.name)] or plan.sheets
+    if not tables:
+        return
+    plan.sheets = tables
+    for a in asked:
+        kinds = [m.group(1).casefold() for t in (a.words, a.means) for m in _CHART.finditer(t) if m.group(1)]
+        kind = {"pie": "pie", "doughnut": "pie", "donut": "pie", "line": "line", "trend": "line"}.get(kinds[0] if kinds else "", "bar")
+        said = set(_bare(f"{a.words} {a.means}"))
+        sheet = max(tables, key=lambda s: len(said & set(_bare(" ".join([s.name, *(c.name for c in s.columns)])))))
+        column = max((c for c in sheet.columns if c.how != "leave blank"), key=lambda c: len(said & set(_bare(c.name)) - _LITTLE), default=None)
+        plan.charts.append(Chart(a.words, kind, sheet.name, column.name if column is not None and said & set(_bare(column.name)) - _LITTLE else ""))
+
+
 _ASKING = frozenset("have has had did does received want would like any if whether same".split())
 
 
@@ -428,6 +459,8 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
             wrong.append(f'Sheet "{sheet.name}" names no table to work from. Tables: {", ".join(by_name)}.')
         for c in one.get("columns") or []:
             said = str(c["rule"]).strip()
+            if c["how"] == "leave blank" and re.search(r"\bif\b|\bsame\b|\bwhen\b|[<>=*/+]|\s[-–]\s", said) and any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", said, re.I) for f in frames for k in f.kinds):
+                c = {**c, "how": "work out"}             # it says itself how the column follows from the tables
             column = Column(str(c["name"]).strip(), c["how"], *((said, "") if c["how"] == "copy" else ("", said if c["how"] == "work out" else "")))
             if not column.name or any(idkey(column.name) == idkey(x.name) for x in sheet.columns):
                 continue
@@ -457,6 +490,8 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
         condition = set(_bare(sheet.only)) - _LITTLE
         if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) for c in sheet.columns):
             sheet.only = ""     # a column says which class a row belongs to: then the rows of the other classes stay in
+        if rules.REPEATS.search(sheet.only) and len(sheet.columns) > 2:       # the list holds nothing but repeated entries: a column that says so again is empty talk
+            sheet.columns = [c for c in sheet.columns if not re.fullmatch(r"(?:is |possible )?(?:duplicated?s?|repeated|twice)(?: entry| invoice| flag|\?)*", c.name.strip(), re.I)]
         if sheet.columns:
             plan.sheets.append(sheet)
         else:
@@ -470,7 +505,7 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
         look = _look(r, request)
         if look is not None and not any((x.part, x.do, x.at) == (look.part, look.do, look.at) for x in plan.looks):
             plan.looks.append(look)
-        elif look is None and _LOOKS_LIKE.search(f"{r['words']} {r['value'] if str(r['value']).casefold() in request.casefold() else ''}"):
+        elif look is None and str(r["value"]).strip() and str(r["value"]).casefold() in request.casefold():     # asked for in these words, and not known here
             plan.dropped.append(f"the look “{r['part']} {r['do']} {r['value']}”".replace("  ", " "))
     if not plan.asks and any(w not in _LITTLE for w in _bare(request)):    # the model quoted nothing: the whole message is one wish
         plan.asks.append(Ask(request.strip(), plan.wants))
@@ -530,11 +565,41 @@ _AGE_BANDS = re.compile(r"\bage?ing\b|\bage\b.*\b(?:band|bucket|bracket|analysis
 _USUAL_BANDS = (30, 60, 90, 180)
 
 
+_INTEREST = re.compile(r"\binterest\b|\bbyaa?j\b|\bbyaaj\b|ब्याज", re.I)
+
+
+def _runs_with_time(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
+    """Interest on what is overdue: amount x rate x days / 365 for every entry. A rate on the bare amount is a whole year's interest."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is None or "date" not in f.kinds.values():
+        return
+    several = rules.adds_up(sheet, f)
+    for c in sheet.columns:
+        if c.how != "work out" or not _INTEREST.search(c.name) or not several and re.search(r"\bdays?\b|\bmonths?\b", c.rule, re.I):
+            continue
+        said = next((t for t in (c.rule, *(a.words for a in plan.asks if _INTEREST.search(f"{a.words} {a.means}"))) if re.search(r"\d+(?:\.\d+)?\s*(?:%|per ?cent|/\s*100\b)|0\.\d+", t)), "")
+        rate = re.search(r"(\d+(?:\.\d+)?)\s*(?:%|per ?cent|/\s*100\b)", said, re.I)
+        part = re.search(r"(?<!\d)0\.\d+", said)
+        figures = [k for k, kind in f.kinds.items() if kind == "number"]
+        amount = next((k for k in sorted(figures, key=len, reverse=True) if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", c.rule)), "") or next((x.source for x in sheet.columns if x.source in figures), "")
+        if not amount or not (rate or part):
+            continue
+        percent = float(rate.group(1)) if rate else float(part.group()) * 100 if part else 0.0
+        c.rule = ("sum of " if several else "") + f"{amount} * {percent:g} / 100 * {rules.OVERDUE} / 365"
+        plan.remarks.append(f"“{c.name}” is simple interest of {percent:g}% a year on {amount} for the days each entry is overdue (365 days to the year).")
+
+
 def _spread_bands(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
     """One column called "ageing bands" stands for several, one for each band of days."""
     money = [c for f in frames if f.name in sheet.tables or not sheet.tables for c, kind in f.kinds.items() if kind == "number"]
     if not money or not any(kind == "date" for f in frames for kind in f.kinds.values()):
         return
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is not None and any(re.search(r"\bage?ing\b", f"{a.means} {a.words}", re.I) for a in plan.asks) and rules.adds_up(sheet, f) \
+            and not any(re.search(r"\bdays\b[^\d]*[<>]", c.rule) or c.how != "leave blank" and re.search(r"\d", c.name) and re.search(r"\bdays?\b|\d\s*(?:-|to)\s*\d", c.name, re.I) or _AGE_BANDS.search(c.name) for c in sheet.columns):
+        at = next((n for n, c in enumerate(sheet.columns) if c.source in money), len(sheet.columns) - 1) + 1          # an ageing of customers is known by its bands
+        sheet.columns = [c for c in sheet.columns if not (c.how == "work out" and re.fullmatch(r"(?:no\.? of |number of |overdue |outstanding )*(?:days?|age)(?: overdue| outstanding| past due)?", c.name.strip(), re.I))]
+        sheet.columns.insert(min(at, len(sheet.columns)), Column("Ageing bands", "work out", "", "bands of days"))
     for c in list(sheet.columns):
         if c.how != "work out" or not _AGE_BANDS.search(c.name) or re.search(r"\d", c.name) or "'" in c.rule or not re.search(r"band|bucket|slab|bracket|analysis|ageing", f"{c.name} {c.rule}", re.I) or re.search(r"\bdays?\b", c.name, re.I):
             continue
@@ -616,6 +681,27 @@ def _limits_lost(plan: Plan, request: str) -> list[tuple[Ask, str]]:
 _DAYLIKE = re.compile(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\bfy\b|\b\d{4}-\d{2}\b", re.I)
 
 
+_MOVED = re.compile(r"\bmov(?:ed|ements?|ing|es)\b|\bchang(?:e|ed|es|ing)\b|\bdiffer\w*|\bvar(?:iances?|iations?|ied|ies|y)\b|\bfluctuat\w*|\bdeviat\w*", re.I)
+_ONE_WAY = re.compile(r"\bincreas\w*|\bdecreas\w*|\brose\b|\brisen?\b|\bfell\b|\bfallen\b|\bup\b(?! to)|\bdown\b|\bgrew\b|\bgrown?\b|\bgrowth\b|\bdrop\w*|\breduc\w*|\bjump\w*|\bbadh\w*|\bgh?at[aei]\w*|बढ़|घट", re.I)
+
+
+def _both_ways(sheet: Sheet, plan: Plan) -> None:
+    """"Moved by more than 20%" is a rise or a fall. A condition on the rise only would leave half of the answer out."""
+    if not any(_MOVED.search(f"{a.means} {a.words}") and not _ONE_WAY.search(f"{a.means} {a.words}") for a in plan.asks):
+        return
+
+    def wide(rule: str) -> str:
+        m = re.fullmatch(r"\s*([^<>=]*?)\s*(>=?|\bis more than\b|\bmore than\b|\babove\b)\s*(\d+(?:\.\d+)?)\s*(%?)\s*", rule, re.I)
+        if not m or not re.search(r"%|chang|differ|varia|mov|gap", m.group(1), re.I) or re.search(r"\babs(?:olute)?\b", m.group(1), re.I):
+            return rule
+        equal = "=" if m.group(2) == ">=" else ""
+        return f"{m.group(1)} >{equal} {m.group(3)}{m.group(4)} or {m.group(1)} <{equal} -{m.group(3)}{m.group(4)}"
+    sheet.only = wide(sheet.only)
+    for c in sheet.columns:
+        if c.how == "work out":
+            c.rule = wide(c.rule)
+
+
 def _base_shown(sheet: Sheet, frames: Sequence[Frame]) -> None:
     """A change or a difference stands beside the figures it is made of, or nobody can follow it."""
     figures = {c for f in frames if f.name in sheet.tables or not sheet.tables for c, kind in f.kinds.items() if kind == "number"}
@@ -646,8 +732,36 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
     def ask(turns: list[dict[str, str]]) -> Any:
         return gateway.ask(Call("planning", turns, engagement_id=engagement_id, schema=form, timeout=180, prefer_local=False, outline=masked, instruction=messages[0]["content"], request=request,
                                 options={"temperature": 0, "num_predict": 1400, "num_ctx": 8192}))
+
+    settled: list[Plan] = []
+
+    def finished(plan: Plan) -> Plan:
+        """What follows from the plan and the files by themselves; once is enough."""
+        if any(plan is x for x in settled):
+            return plan
+        settled.append(plan)
+        _drawn(plan)
+        _put_back(plan, note, shown)
+        for sheet in plan.sheets:
+            _like_with_like(sheet, shown)
+            _runs_with_time(sheet, plan, shown)
+            _base_shown(sheet, shown)
+            _listed(sheet)
+            _both_ways(sheet, plan)
+            _spread_bands(sheet, plan, shown)
+            _band_total(sheet)
+            _waits(sheet)
+        return plan
+
+    def missed(plan: Plan) -> list[Ask]:
+        """Wishes nothing in the plan delivers."""
+        if not (plan.sheets or plan.procedures) or "explain" in plan.procedures or "read_documents" in plan.procedures:
+            return []
+        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id)]
     reply = ask(messages)
     plan, wrong = check(reply.data or {}, request, shown, before)
+    lost = [] if wrong else missed(finished(plan))
+    wrong += [f'The user asks for "{a.words}" ({a.means}), but nothing in the plan delivers it. Add the sheet, column, condition, check or look that does.' for a in lost]
     plan.model, plan.seconds = reply.model, reply.seconds
     if wrong:
         log("Checking the plan…")
@@ -655,18 +769,12 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             second = ask([*messages, {"role": "assistant", "content": reply.text}, {"role": "user", "content": "Correct the plan and give it again in full.\n- " + "\n- ".join(wrong[:6])}])
             better, still = check(second.data or {}, request, shown, before)
             if len(still) <= len(wrong) and (better.sheets or better.procedures or better.question):
+                lost = missed(finished(better))
                 plan, seconds = better, plan.seconds + second.seconds
                 plan.model, plan.seconds = second.model, seconds
         except GatewayError:
             pass
-    for a, _ in _limits_lost(plan, request):             # still lost after the second answer: it is said, not passed over
-        plan.uncovered.append(a.words)
-    _put_back(plan, note, shown)
-    for sheet in plan.sheets:
-        _like_with_like(sheet, shown)
-        _base_shown(sheet, shown)
-        _listed(sheet)
-        _spread_bands(sheet, plan, shown)
-        _band_total(sheet)
-        _waits(sheet)
-    return plan, shown
+    for a in [*(a for a, _ in _limits_lost(plan, request)), *lost]:      # still lost after the second answer: it is said, not passed over
+        if a.words not in plan.uncovered:
+            plan.uncovered.append(a.words)
+    return finished(plan), shown

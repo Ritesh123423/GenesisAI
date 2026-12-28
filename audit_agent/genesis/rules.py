@@ -131,9 +131,13 @@ def _days(text: str, kinds: dict[str, str]) -> str:
 _PARTY = re.compile(r"\b(?:party|parties|customer|client|debtor|buyer|supplier|vendor|creditor|payee|employee|person|name|ledger)\b", re.I)
 
 
+_MONEY = re.compile(r"\b(?:amounts?|values?|totals?|sums?|figures?)\b", re.I)
+REPEATS = re.compile(r"\bmore than once\b|\btwice\b|\bduplicates?\b|\bduplicated\b|\brepeat(?:s|ed)?\b|\bsame\b.*\b(?:again|another|other|two|different)\b", re.I)
+
+
 def _repeated(rule: str, kinds: dict[str, str]) -> list[str]:
     """The columns that have to be the same in "same Customer and same Amount more than once", "duplicate Invoice No"; else empty."""
-    if not re.search(r"\bmore than once\b|\btwice\b|\bduplicates?\b|\bduplicated\b|\brepeat(?:s|ed)?\b|\bsame\b.*\b(?:again|another|other)\b", rule, re.I) or re.search(r"[<>=]", rule):
+    if not REPEATS.search(rule) or re.search(r"[<>=]", rule):
         return []
     bare = re.sub(r"\b(?:more than once|twice|duplicates?|duplicated|repeat(?:s|ed)?|again|appears?|occurs?|is|are|rows?|entries|with|where|for|the|in (?:another|other|a different) \w+)\b", " ", rule, flags=re.I)
     names = []
@@ -143,6 +147,9 @@ def _repeated(rule: str, kinds: dict[str, str]) -> list[str]:
         found = next((c for c in kinds if idkey(c) == idkey(word)), "") or next((c for c in kinds if idkey(c).rstrip("s") == idkey(word).rstrip("s")), "")
         if not found and _PARTY.search(word):            # "party" is whatever the file calls it
             found = next((c for c, kind in kinds.items() if kind == "text" and _PARTY.search(c)), "")
+        if not found and _MONEY.search(word):            # "amount" likewise: the column of that name first, then a total, then a value
+            money = [c for c, kind in kinds.items() if kind == "number"]
+            found = next((c for sign in (r"\bamount\b", r"\btotal\b", r"\bvalue\b|\bbalance\b") for c in reversed(money) if re.search(sign, c, re.I)), "")
         if not found:
             return []
         names.append(found)
@@ -270,6 +277,11 @@ def _keys(sheet: Sheet, f: Frame) -> tuple[list[Column], list[Column]] | None:
     return keys, [c for c in words if c not in keys]
 
 
+def adds_up(sheet: Sheet, f: Frame) -> bool:
+    """Whether a row of the table stands for several rows of the file."""
+    return _keys(sheet, f) is not None
+
+
 def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str, list[str], dict[str, str]], tuple[str, str]], meaning: Callable[[str, list[str]], str]) -> Draft:
     """The program for one table. ``ask(what, rule, classes, more)`` reads a rule in free words into tests, ``meaning(word, choices)``
     what a bare word such as "days" counts; both ask the model."""
@@ -279,6 +291,14 @@ def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str,
         if c.how == "copy" and c.name not in kinds and c.source in kinds:
             out.lines.append(f"df[{c.name!r}] = df[{c.source!r}]")
             kinds[c.name] = kinds[c.source]
+    if any(c.how == "work out" and OVERDUE in c.rule for c in sheet.columns) and OVERDUE not in kinds:
+        choices = {k: code for k, (_, code) in _subjects(f, {}, ends).items() if k.startswith("days from ") and k.endswith("the period end")}
+        chosen = meaning(OVERDUE, list(choices)) if len(choices) > 1 else next(iter(choices), "")
+        if chosen in choices:
+            out.lines.append(f"df[{OVERDUE!r}] = {choices[chosen]}.clip(lower=0).fillna(0)")
+            kinds[OVERDUE], out.decided[OVERDUE] = "number", f"{OVERDUE} = {chosen}, nil before that"
+            for column in _dates_in(choices[chosen], kinds):
+                out.tell(f"df[{column!r}].isna()", f"Rows without {column}: #. Nothing is worked out on them for the time that has passed.")
     grouping = _keys(sheet, f)
     if grouping:
         return _added_up(out, sheet, f, kinds, grouping, ends, said, ask, meaning)
@@ -286,6 +306,8 @@ def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str,
         if c.how != "work out":
             continue
         code = expression(c.rule, kinds) or _days(c.rule.strip(), kinds)
+        if not code and "+" in c.rule:                   # "sum of A + B for the invoice" where every row is one invoice
+            code = expression(re.sub(r"^\s*(?:the )?(?:sum|total) of (?:the )?", "", _EACH.sub("", c.rule.strip().rstrip(".")), flags=re.I), kinds)
         test = "" if code else tested(c.rule, kinds, f, ends, said)
         date_of, part = _calendar(c.rule, c.name, kinds) if not code and not test else ("", "")
         if code:
@@ -313,6 +335,9 @@ def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str,
     return out
 
 
+OVERDUE = "overdue days"                                  # days from the due date to the period end, never below nil
+
+
 def _period(column: str, part: str) -> str:
     shape = next(x for _, sign, x in _PARTS if sign == part)
     return f"df[{column!r}].dt.to_period({part!r}).dt.strftime({shape!r})"
@@ -327,7 +352,7 @@ def _only(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], ends: Any, 
         return
     code = tested(sheet.only, kinds, f, ends, said)
     words = " and ".join(f"same {c}" for c in _repeated(sheet.only, kinds)) + " more than once" if "duplicated(" in code else sheet.only
-    if not code:
+    if not code and not REPEATS.search(sheet.only):      # whether an entry stands twice cannot be told from one row
         code, words = ask("Which rows are wanted?", sheet.only, ["wanted", "not wanted"], {k: v for k, v in kinds.items() if k not in f.kinds and v == "number"})
         code = f"{code} == 'wanted'" if code else ""
     if code:
@@ -363,7 +388,7 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         else:
             out.left.append(c)
     days = ""
-    figures = {k: v for k, v in kinds.items() if k in f.kinds}
+    figures = {k: v for k, v in kinds.items() if k in f.kinds or k == OVERDUE}
     done: dict[str, str] = {}                            # columns of the finished table -> number
     hidden: dict[str, str] = {}
     n = 0

@@ -83,6 +83,15 @@ class PreparedTurn:
     work: completion.Work = field(default_factory=completion.Work)   # what was asked and what was really done
     looks: list[Any] = field(default_factory=list)                   # how the workbooks of this turn were asked to look (corrections.Look)
     looked: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))   # which of these looks are in the finished files, and which are not
+    proofs: list[Any] = field(default_factory=list)                  # each finished workbook held against the attached files (checker.Proof)
+    evidence: Any = None                                             # the attached files as tables, once somebody has read them
+    _sources: Any = None
+
+    def sources(self) -> Any:
+        """Where every figure of the attached files stands; the files are read once per turn."""
+        if self._sources is None:
+            self._sources = planned_work.sources(self)
+        return self._sources
 
     def save(self) -> None:
         self.service._save(self.session_path, self.session)
@@ -902,8 +911,13 @@ class EngagementAssistantService:
         prepared.work = completion.Work(request=prompt)
 
         def settle(payload: dict[str, Any]) -> dict[str, Any]:
+            given = payload
+            told = "\n\n".join(dict.fromkeys(t for proof in prepared.proofs if (t := proof.told())))
+            prepared.work.faults += [line for proof in prepared.proofs for line in proof.wrong if line not in prepared.work.faults]
+            if told and payload.get("content") and "**Held against your file" not in payload["content"]:
+                payload = {**payload, "content": f"{payload['content']}\n\n{told}"}
             settled = completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids))
-            if settled is not payload:  # the conversation keeps what the user was told
+            if settled is not given:  # the conversation keeps what the user was told
                 for messages in (prepared.agent.messages, prepared.session.get("messages") or []):
                     if messages and messages[-1].get("role") == "assistant":
                         messages[-1] = {**messages[-1], "content": settled["content"]}

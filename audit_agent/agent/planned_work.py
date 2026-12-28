@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import paper, planner, runner, sandbox
+from audit_agent.genesis import checker, paper, planner, runner, sandbox
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.workpapers import asked
 
@@ -75,6 +75,21 @@ def wanted(service: Any, prepared: Any, prompt: str) -> bool:
     return not maker.available()
 
 
+def sources(prepared: Any) -> checker.Sources | None:
+    """Where every figure of the attached files stands. None when there is nothing to hold a workbook against."""
+    rows = _attached(prepared)
+    if not rows or sum((Path(prepared.workspace) / r["file"]).stat().st_size for r in rows) > checker.MOST_BYTES:
+        return None
+    if prepared.evidence is None:
+        from audit_agent.genesis.evidence import Evidence
+        folder = _folder(prepared.service, prepared)
+        try:
+            prepared.evidence = Evidence(folder, quick=True)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    return checker.Sources(prepared.evidence)
+
+
 def _folder(service: Any, prepared: Any) -> Path:
     """The files of the turn under the names the user gave them."""
     folder = Path(tempfile.mkdtemp(prefix="planned-")).resolve()
@@ -99,7 +114,7 @@ def run(service: Any, prepared: Any, prompt: str, references: list[dict[str, Any
         stream.publish("status", {"phase": "plan", "message": message})
     try:
         log("Reading your files…")
-        evidence = Evidence(folder, quick=True)
+        evidence = prepared.evidence = Evidence(folder, quick=True)
         plan, shown = planner.make(request, evidence, gateway=Gateway(), engagement_id=str(prepared.engagement_id), before=str(prepared.session.get("last_request") or ""), log=log)
     except (GatewayError, OSError, ValueError) as problem:
         logging.getLogger(__name__).warning("No plan could be made: %s", problem)
@@ -163,10 +178,12 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         files += made
         missing += left
     missing += [f"{line}: this could not be carried out" for line in prepared.looked[1] if line not in prepared.looked[0]]
+    if plan.charts and sum(proof.charts for proof in prepared.proofs) < len(plan.charts):
+        missing += [f"“{chart.words}”: the chart is not in the workbook" for chart in plan.charts]
     if plan.looks and not files:
         missing.append("the formatting: there is no workbook to format")
     missing += [f"{line}: I do not know how to do this" for line in plan.dropped]
-    missing += [f"“{words}”: nothing in this reply answers it" for words in plan.uncovered]
+    missing += [f"“{words}”: {checker.why_not(plan, words)}" for words in plan.uncovered]
     if prepared.looked[0]:
         texts.append("**Formatting done:** " + "; ".join(prepared.looked[0]) + ".")
     if plan.question:
@@ -261,6 +278,7 @@ def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], e
         stream.publish("tool_result", {"step": 2, "ok": False, "tool": "make_workpaper", "error": "; ".join(missing)[:500] or "no table could be made"})
         return "No workbook was made.", [], missing
     missing += paper.verify(book)
+    missing += [line for one in made for line in checker.kept(one, book.ties)]
     stream.publish("tool_result", {"step": 2, "ok": True, "tool": "make_workpaper", "preview": {"sheets": [p.sheet for _, p in book.placed], "tries": sum(m.tries for m in made), "open": len(missing)}})
     title = plan.sheets[0].name if len(plan.sheets) == 1 else plan.wants or plan.sheets[0].name
     files = service._publish_workpaper(prepared, request, book, stream, title[:60], f"genesis.runner ({plan.model})")

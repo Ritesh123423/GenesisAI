@@ -15,10 +15,12 @@ from typing import Any, Sequence
 
 import pandas as pd
 from openpyxl import Workbook, load_workbook
+from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+from openpyxl.chart.label import DataLabelList
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from audit_agent.genesis import rules
+from audit_agent.genesis import checker, rules, tracing
 from audit_agent.genesis.planner import Plan
 from audit_agent.genesis.runner import Made
 from audit_agent.genesis.tracing import _ADDED, Trace, money, numbers
@@ -51,6 +53,7 @@ class Paper:
     plan: Plan | None = None
     placed: list[tuple[Made, Placed]] = field(default_factory=list)
     ties: list[dict[str, Any]] = field(default_factory=list)
+    drawn: list[str] = field(default_factory=list)        # the charts in it, in words
     faults: list[str] = field(default_factory=list)       # what is wrong with the finished workbook
 
 
@@ -75,10 +78,12 @@ def _format_of(name: str, trace: Trace | None, values: Sequence[Any]) -> str:
     return "#,##0.00"
 
 
-def _adds_up(name: str, trace: Trace | None, values: Sequence[Any]) -> bool:
+def _adds_up(name: str, trace: Trace | None, values: Sequence[Any], rule: str = "") -> bool:
+    if trace is not None and (trace.kind == "part" or trace.kind != "not found" and re.match(r"(?:the )?(?:sum|total) of (?!.*\b(?:rate|price|days?)\b(?! *[<>]))", rule, re.I)):
+        return True                                      # "0-30 days" holds amounts, whatever its name says
     if trace is None or trace.kind in ("blank", "text", "class", "stat") or _ADDED.search(name) or not looks.number(next((v for v in values if v is not None and v == v), None)):
         return False
-    return not re.search(r"percentage|per cent|divided by|share of|days from|years from|months from|lower of|higher of", trace.text)
+    return not re.search(r"percentage|per cent|divided by|share of|^(?:days|years|months) from|lower of|higher of", trace.text)
 
 
 def _row_words(numbers_: Sequence[int], most: int = 12) -> str:
@@ -182,7 +187,7 @@ def _table_sheet(book: Any, made: Made, about: Sequence[str]) -> Placed:
             cell.number_format = "#,##0.00" if waits else "General" if isinstance(value, str) and not value.startswith("=") else shape
             if doubtful:
                 cell.fill = _DOUBT
-        if len(table) > 1 and _adds_up(name, got, values):
+        if len(table) > 1 and _adds_up(name, got, values, next((x.rule for x in made.sheet.columns if x.name == name), "")):
             adding.append((c, name, shape))
     for r, text in enumerate(where, place.first):
         cell = ws.cell(r, len(shown), text)
@@ -210,6 +215,48 @@ def _table_sheet(book: Any, made: Made, about: Sequence[str]) -> Placed:
     ws.freeze_panes = ws.cell(head + 1, 1)
     ws.sheet_view.showGridLines = False
     return place
+
+
+_ADDS = re.compile(r"\brate\b|\bprice\b|%|\bdays?$|\bper\b(?! (?:books?|ledger|bank|statement))", re.I)
+
+
+def _draw(book: Any, plan: Plan, placed: Sequence[tuple[Made, Placed]]) -> list[str]:
+    """The charts that were asked for, beside the table they show: what was drawn, in words."""
+    said = []
+    for chart in plan.charts:
+        made, place = next(((m, p) for m, p in placed if m.sheet.name == chart.sheet), (None, None))
+        if made is None or place is None or made.table is None or not len(made.table):
+            continue
+        ws = book[place.sheet]
+        figures = [n for n in place.columns if tracing.is_figure(list(made.table[n]))]
+        bands = [c.name for c in made.sheet.columns if c.name in figures and re.search(r"\bdays\b.*[<>]", c.rule)]
+        of = chart.of if chart.of in figures else next((n for n in figures if not _ADDS.search(n) and n not in bands), figures[0] if figures else "")
+        if not of:
+            continue
+        kind = PieChart() if chart.kind == "pie" else LineChart() if chart.kind == "line" else BarChart()
+        if len(bands) > 2 and place.total and chart.of not in figures:                  # an ageing: the bands are what there is to see
+            row = place.total
+            first, last = place.columns[bands[0]], place.columns[bands[-1]]
+            kind.add_data(Reference(ws, min_col=first, max_col=last, min_row=row), from_rows=True, titles_from_data=False)
+            kind.set_categories(Reference(ws, min_col=first, max_col=last, min_row=place.header))
+            what = f"{made.sheet.name}: total of each band"
+        else:
+            names = next((n for n in place.columns if n not in figures), "")
+            kind.add_data(Reference(ws, min_col=place.columns[of], min_row=place.header, max_row=place.last), titles_from_data=True)
+            if names:
+                kind.set_categories(Reference(ws, min_col=place.columns[names], min_row=place.first, max_row=place.last))
+            what = f"{of} by {names}" if names else of
+        kind.title, kind.height, kind.width = what, 9, 17
+        if chart.kind == "pie":
+            kind.dataLabels = DataLabelList()
+            kind.dataLabels.showPercent, kind.dataLabels.showVal, kind.dataLabels.showSerName, kind.dataLabels.showCatName, kind.dataLabels.showLegendKey = True, False, False, False, False
+        else:
+            kind.legend = None
+            kind.x_axis.delete = kind.y_axis.delete = False
+            kind.y_axis.numFmt = "#,##0"
+        ws.add_chart(kind, f"{get_column_letter(ws.max_column + 2)}{place.header}")
+        said.append(f"The sheet “{place.sheet}” also has a {chart.kind} chart: {what}.")
+    return said
 
 
 def _shown(cell: Any, value: Any) -> str:
@@ -257,7 +304,7 @@ def _reached(column: Any, got: Any) -> str:
     return got.text or column.rule
 
 
-def _checks_sheet(book: Any, notes: Sequence[str], made: Sequence[Made], found: Sequence[dict[str, Any]], about: Sequence[str]) -> None:
+def _checks_sheet(book: Any, notes: Sequence[str], made: Sequence[Made], found: Sequence[dict[str, Any]], about: Sequence[str], wishes: Sequence[tuple[str, str]] = ()) -> None:
     ws = book.create_sheet(_sheet_name(book, CHECKS))
     row = 1
     for n, line in enumerate(x for x in (*about, "Totals held against the files, and how each column was reached") if x):
@@ -277,6 +324,15 @@ def _checks_sheet(book: Any, notes: Sequence[str], made: Sequence[Made], found: 
                 cell.border, cell.alignment = _BOX, Alignment(wrap_text=isinstance(v, str), vertical="top")
                 if c in (3, 4, 5):
                     cell.number_format = "#,##0.00"
+        row += 2
+    if wishes:
+        for c, name in enumerate(("What you asked for", "Where it is"), 1):
+            _heading(ws.cell(row, c, name))
+        for wish in wishes:
+            row += 1
+            for c, v in enumerate(wish, 1):
+                cell = ws.cell(row, c, v if not v.startswith(("=", "+", "-", "@")) else f"’{v}")
+                cell.border, cell.alignment = _BOX, Alignment(wrap_text=True, vertical="top")
         row += 2
     for c, name in enumerate(("Sheet", "Column", "How it was reached", "Seen again in the file"), 1):
         _heading(ws.cell(row, c, name))
@@ -311,7 +367,8 @@ def write(path: Path, plan: Plan, made: Sequence[Made], *, client: str = "", per
         paper.placed.append((one, _table_sheet(into, one, about)))
         paper.ties += ties(one)
     if ready:
-        _checks_sheet(into, said_about(paper), ready, paper.ties, about)
+        paper.drawn = _draw(into, plan, paper.placed)
+        _checks_sheet(into, said_about(paper), ready, paper.ties, about, checker.where_answered(plan))
         into.save(path)
     return paper
 
@@ -415,6 +472,8 @@ def reply(paper: Paper) -> str:
         lines += [f"“{name}” works itself out as soon as “{of}” is filled in." for name, of in waiting.items()]
         lines += [f"- {n}" for n in made.notes]
         parts.append("\n".join(lines))
+    if paper.drawn:
+        parts.append("\n".join(paper.drawn))
     held = [t for t in paper.ties if t["ties"]]
     if held:
         lines = ["**Held against your file:**"]

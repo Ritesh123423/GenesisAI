@@ -102,6 +102,11 @@ class WhatFollowsFromThePlanNeedsNoModel(OnFiles):
         made, model, _ = self.made(sales, columns, only="same Party and same Amount more than once")
         self.assertEqual((model.calls, made.faults, list(made.table["Bill No"])), ([], [], ["B1", "B4"]))
         self.assertEqual(rules._repeated("same colour and same Amount more than once", {"Customer": "text", "Amount": "number"}), [], "a word that is no column is not passed over")
+        added = [*columns[:2], Column("Bill Amount", "work out", "", "sum of Net + Duty for the bill")]
+        parts = Evidence(files(sales=book(Bills=[["Bill No", "Customer", "Net", "Duty"], *[[b, c, a - 40, 40] for b, c, a in rows[1:]]])), quick=True)
+        made, model, _ = self.made(parts, added, only="same Party and same Amount more than once")
+        self.assertEqual((model.calls, made.faults, list(made.table["Bill No"])), ([], [], ["B1", "B4"]))
+        self.assertEqual(rules._repeated("same Party and same Amount more than once", {"Party": "text", "Taxable Value": "number", "Bill Total": "number", "Qty": "number"}), ["Party", "Bill Total"])
         made, _, whole = self.made(sales, columns, only="duplicate Bill No")
         self.assertEqual((made.faults, len(made.table)), ([], 0))
         done, wb = self.saved(made, whole)
@@ -116,6 +121,29 @@ class WhatFollowsFromThePlanNeedsNoModel(OnFiles):
         done, wb = self.saved(made, whole)
         self.assertRegex(str(wb["Table"].cell(done.placed[0][1].first, 4).value), r'^=IF\(C\d+="","",B\d+ - C\d+\)$')
         self.assertIn("“Difference” works itself out as soon as “Per confirmation” is filled in", paper.reply(done))
+
+    def test_bands_of_days_have_a_total_of_their_own(self):
+        columns = [Column("Hirer", "copy", "Hirer"), Column("Rent", "work out", "", "sum of Rent"), Column("0-60 days", "work out", "", "sum of Rent where days <= 60"), Column("Over 60 days", "work out", "", "sum of Rent where days > 60")]
+        made, _, whole = self.made(self.hire, columns, {"means": "days from Due Date to the period end"}, each="Hirer")
+        done, wb = self.saved(made, whole)
+        place = done.placed[0][1]
+        self.assertEqual([str(wb["Table"].cell(place.total, c).value or "")[:4] for c in (2, 3, 4)], ["=SUM"] * 3)
+
+    def test_interest_runs_with_the_days_of_each_entry(self):
+        rows = [["Party", "Bill Date", "Due Date", "Balance"], ["Asha", datetime(2026, 1, 1), datetime(2026, 1, 30), 36500], ["Asha", datetime(2026, 3, 1), datetime(2026, 4, 30), 73000], ["Ravi", datetime(2025, 3, 1), datetime(2025, 3, 31), 10000], ["Ravi", datetime(2025, 3, 1), None, 5000]]
+        dues = Evidence(files(dues=book(Bills=rows)), quick=True)
+        for grouped, want in ((True, [36500 * .12 * 60 / 365, 10000 * .12]), (False, [36500 * .12 * 60 / 365, 0, 10000 * .12, 0])):
+            columns = [Column("Party", "copy", "Party"), Column("Balance", "work out" if grouped else "copy", "" if grouped else "Balance", "sum of Balance" if grouped else ""), Column("Interest", "work out", "", "12% of Balance")]
+            one = Sheet("Dues", [next(iter(dues.frames))], "Party" if grouped else "", columns)
+            whole = Plan("interest at 12%", asks=[], sheets=[one])
+            planner._runs_with_time(one, whole, list(dues.frames.values()))
+            self.assertIn("overdue days", one.columns[2].rule)
+            self.assertIn("12% a year", whole.remarks[0])
+            made, _, _ = self.made(dues, one.columns, {"means": "days from Due Date to the period end"}, each=one.each_row)
+            self.assertEqual([round(x, 2) for x in made.table["Interest"]], [round(x, 2) for x in want])
+            self.assertEqual(made.faults, [])
+            self.assertIn("× 12% × days from Due Date", made.traces["Interest"].text)
+            self.assertIn("Rows without Due Date: 1", " ".join(made.notes))
 
     def test_long_names_of_sheets_are_cut_with_sense(self):
         wb = Workbook()

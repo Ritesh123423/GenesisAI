@@ -4,6 +4,7 @@ an answer, right or wrong, and never how clever a model is. The words of the req
 import copy
 import io
 import json
+import re
 import os
 import sys
 import tempfile
@@ -47,12 +48,18 @@ def ask(words, means=""):
 
 
 class Scripted:
-    """Gives the answers of a list one after the other and keeps what it was asked. An exception in the list is raised."""
+    """Gives the answers of a list one after the other and keeps what it was asked. An exception in the list is raised.
+    The second look at a plan ("which part delivers this wish?") is a question of its own: ``missing`` names the wishes nothing delivers."""
 
-    def __init__(self, *answers):
-        self.answers, self.calls = list(answers), []
+    def __init__(self, *answers, missing=()):
+        self.answers, self.calls, self.missing, self.checked = list(answers), [], tuple(missing), []
 
     def ask(self, call):
+        if call.role == "checking":
+            self.checked.append(call)
+            wishes = dict(re.findall(r"^(wish \d+): (.*)$", call.messages[-1]["content"], re.M))
+            data = {k: {"looked_for": v[:40], "delivered_by": "nothing" if any(m in v for m in self.missing) else call.schema["properties"][k]["properties"]["delivered_by"]["enum"][0]} for k, v in wishes.items()}
+            return Reply(json.dumps(data), data, "scripted", "scripted", 0.0, {})
         self.calls.append(call)
         answer = self.answers.pop(0) if self.answers else GatewayError("nothing more in the script")
         if isinstance(answer, Exception):
@@ -167,6 +174,18 @@ class ThePlanIsHeldAgainstTheFiles(unittest.TestCase):
         said = "trucks ki list, header ko rainbow colour do"
         made, _ = planner.make(said, self.evidence, gateway=Scripted(plan(asks=[ask(said)], sheets=[sheet(columns=columns)], looks=[{"words": "header ko rainbow colour do", "part": "header", "do": "fill", "value": "rainbow", "at": ""}])))
         self.assertTrue(made.dropped, "a look that was asked for and is not known is said")
+
+    def test_moved_means_up_or_down_unless_one_way_is_said(self):
+        for means, rule, want in (("moved more than 20%", "Change % > 20", "Change % > 20 or Change % < -20"), ("differs by more than 5000", "Difference >= 5000", "Difference >= 5000 or Difference <= -5000"), ("changed by 10% or more", "Change % > 10%", "Change % > 10% or Change % < -10%"),
+                                  ("increased more than 20%", "Change % > 20", "Change % > 20"), ("20% se zyada badha", "Change % > 20", "Change % > 20"), ("changed by more than 20%", "Freight > 5000", "Freight > 5000"), ("changed more than 20%", "absolute Change % > 20", "absolute Change % > 20")):
+            one = planner.Sheet("S", ["t"], columns=[planner.Column("Moved", rule=rule)], only=rule)
+            planner._both_ways(one, planner.Plan("x", asks=[planner.Ask(means, means)]))
+            self.assertEqual((one.only, one.columns[0].rule), (want, want), means)
+
+    def test_a_column_left_blank_with_a_rule_is_worked_out(self):
+        said = "har truck ka freight per km"
+        made, _ = planner.make(said, self.evidence, gateway=Scripted(plan(asks=[ask(said, "freight per km of each truck")], sheets=[sheet(columns=[column("Truck", "copy", "Truck"), column("Rate per km", "leave blank", "Freight / Km"), column("Remarks", "leave blank", "Remarks")])])))
+        self.assertEqual([(c.name, c.how) for c in made.sheets[0].columns if c.name in ("Rate per km", "Remarks")], [("Rate per km", "work out"), ("Remarks", "leave blank")])
 
     def test_a_question_that_only_repeats_the_request_is_sent_back(self):
         said = "kya koi driver ne do baar trip ki"
