@@ -1,10 +1,10 @@
 {
- "about": "How a working paper on a subject is usually laid out, in our own words. It is a suggestion for the planner: what the user asks for and what the client's files hold always come first. What is named after 'Blank until the evidence is in' is left blank unless a column of the files is exactly that. 'columns' and 'blank' say the same for the program, which puts a column back that the plan forgot.",
+ "about": "How a working paper on a subject is usually laid out, in our own words. It is a suggestion for the planner: what the user asks for and what the client's files hold always come first. What is named after 'Blank until the evidence is in' is left blank unless a column of the files is exactly that. 'columns' and 'blank' say the same for the program, which puts a column back that the plan forgot. 'rules' gives the rule of a column in full; 'cautions' is said when the files lack what a column rests on.",
  "notes": [
   {
    "title": "Cash and bank balances",
    "topics": "cash bank balance balances equivalent equivalents account accounts current deposit fd fixed overdraft confirmation statement khata",
-   "text": "One row per bank account. Columns: bank and account number, nature of account, balance per books, balance per bank statement, balance per bank confirmation, difference (per books less per statement), Ind AS 7 class, W/P ref, remarks. Ind AS 7 class: cash, current accounts and deposits with an original maturity of three months or less are 'Cash and cash equivalents'; longer deposits and earmarked balances are 'Other bank balances'; an overdraft or cash credit is 'Borrowing'. Blank until the evidence is in: balance per bank confirmation, W/P ref, remarks.",
+   "text": "One row per bank account. Columns: bank and account number, nature of account, balance per books, balance per bank statement, balance per bank confirmation, difference (per books less per statement), Ind AS 7 class, W/P ref, remarks. Blank until the evidence is in: balance per bank confirmation, W/P ref, remarks.",
    "columns": [
     "bank and account number",
     "nature of account",
@@ -20,6 +20,16 @@
     "balance per bank confirmation",
     "W/P ref",
     "remarks"
+   ],
+   "rules": {
+    "Ind AS 7 class": "'Cash and cash equivalents' for cash in hand, current and savings accounts and for deposits of 3 months or less; 'Other bank balances' for deposits of more than 3 months and earmarked balances; 'Borrowings' for overdrafts and cash credit"
+   },
+   "cautions": [
+    {
+     "column": "Ind AS 7 class",
+     "unless": "opened|opening date|deposit date|placed|start|date of deposit|from|tenure|period",
+     "say": "For a deposit the class depends on its original period. Your file gives no date on which the deposits were made, so the maturity date was counted from the period end. Please check the class of each deposit."
+    }
    ]
   },
   {

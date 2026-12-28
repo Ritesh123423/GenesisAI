@@ -121,17 +121,73 @@ class ThePlanIsHeldAgainstTheFiles(unittest.TestCase):
             self.assertEqual([(x.part, x.do, x.value[0][-6:]) for x in made.looks], [("header", "fill", GREEN)], words)
             self.assertEqual(made.uncovered, [], words)
 
+    def test_a_limit_the_user_names_is_not_lost(self):
+        said = "trucks jinka freight 2,040 se zyada hai"
+        lost = plan(asks=[ask(said)], sheets=[sheet(columns=[column("Truck", "copy", "Truck"), column("Freight", "copy", "Freight")])])
+        kept = plan(asks=[ask(said)], sheets=[sheet(columns=[column("Truck", "copy", "Truck"), column("Freight", "copy", "Freight")], only="Freight > 2040")])
+        model = Scripted(lost, kept)
+        made, _ = planner.make(said, self.evidence, gateway=model)
+        self.assertIn("2040", model.calls[1].messages[-1]["content"])
+        self.assertEqual((made.sheets[0].only, made.uncovered), ("Freight > 2040", []))
+        made, _ = planner.make(said, self.evidence, gateway=Scripted(lost, lost))
+        self.assertEqual(made.uncovered, [said], "lost twice: the reply has to say it")
+        for words, only in (("not moved for 2 years", "days since Trip Date > 730"), ("above 3 lakh", "Freight > 300000"), ("older than 6 months", "Trip Date < 30-09-2025, days > 180")):
+            one = planner.Plan(words, asks=[planner.Ask(words, words)], sheets=[planner.Sheet("S", only=only)])
+            self.assertEqual(planner._limits_lost(one, words), [], words)
+
+    def test_an_amount_is_held_against_an_amount_and_not_a_rate(self):
+        table = SimpleNamespace(name="t", kinds={"Item": "text", "Pieces": "number", "Cost Rate": "number", "Selling Price": "number"})
+        one = planner.Sheet("Items with worth < cost", ["t"], columns=[planner.Column("Item", "copy", "Item"), planner.Column("Worth", rule="Pieces * Selling Price"), planner.Column("Worth < cost", rule="Worth < Cost Rate")])
+        planner._like_with_like(one, [table])
+        self.assertEqual(one.columns[2].rule, "Worth < (Pieces * Cost Rate)")
+        planner._listed(one)
+        self.assertEqual(one.only, "Worth < (Pieces * Cost Rate)", "a list named after a condition holds only the rows that meet it")
+
+    def test_ageing_bands_named_in_one_word_become_columns(self):
+        table = SimpleNamespace(name="t", kinds={"Party": "text", "Due On": "date", "Outstanding": "number"})
+        for words, last in (("receivables paper", "Over 180 days"), ("receivables with 0-45, 45-90", "Over 90 days")):
+            one = planner.Sheet("Receivables", ["t"], columns=[planner.Column("Party", "copy", "Party"), planner.Column("Per ledger", "copy", "Outstanding"), planner.Column("Ageing bands", rule="bands of days from Due On"),
+                                                             planner.Column("Per confirmation", "leave blank"), planner.Column("Difference", rule="Per ledger - Outstanding"), planner.Column("Remarks", "leave blank")])
+            whole = planner.Plan(words, asks=[planner.Ask(words, words)], sheets=[one])
+            planner._spread_bands(one, whole, [table])
+            planner._band_total(one)
+            planner._waits(one)
+            names = [c.name for c in one.columns]
+            self.assertIn(last, names)
+            self.assertNotIn("Ageing bands", names)
+            self.assertNotIn("Total Outstanding", names, "the total stands there already")
+            self.assertEqual(bool(whole.remarks), "45" not in words, "bands nobody named are said to be mine")
+            self.assertEqual([c.rule for c in one.columns if c.name == "Difference" and c.how == "leave blank"], ["Per ledger - Per confirmation"])
+
+    def test_words_that_are_no_look_are_not_reported_as_one(self):
+        said = "trucks alag sheet me do, figures ko glitter do"
+        columns = [column("Truck", "copy", "Truck")]
+        made, _ = planner.make(said, self.evidence, gateway=Scripted(plan(asks=[ask(said)], sheets=[sheet(columns=columns)], looks=[{"words": "alag sheet me do", "part": "sheet", "do": "fill", "value": "solid", "at": ""}])))
+        self.assertEqual(made.dropped, [])
+        said = "trucks ki list, header ko rainbow colour do"
+        made, _ = planner.make(said, self.evidence, gateway=Scripted(plan(asks=[ask(said)], sheets=[sheet(columns=columns)], looks=[{"words": "header ko rainbow colour do", "part": "header", "do": "fill", "value": "rainbow", "at": ""}])))
+        self.assertTrue(made.dropped, "a look that was asked for and is not known is said")
+
+    def test_a_question_that_only_repeats_the_request_is_sent_back(self):
+        said = "kya koi driver ne do baar trip ki"
+        back = plan(wants="Did any driver make a trip twice", asks=[ask(said)], question="Did any driver make a trip twice?")
+        model = Scripted(back, plan(asks=[ask(said)], sheets=[sheet(columns=[column("Driver", "copy", "Driver")], only="duplicate Driver")]))
+        made, _ = planner.make(said, self.evidence, gateway=model)
+        self.assertEqual((len(model.calls), len(made.sheets)), (2, 1))
+
     def test_two_years_are_never_added_together(self):
         rows = [["Ledger", "Group", "FY 2025-26", "FY 2024-25"], *[[f"Ledger {n}", "Admin", 100 * n, 90 * n] for n in range(1, 8)]]
         two_years = Evidence(files(expenses=book(Sheet1=rows)), quick=True)
 
         def answer(rule):
             return plan(asks=[ask("largest ledgers")], sheets=[sheet(columns=[column("Ledger", "copy", "Ledger"), column("Amount", "work out", rule)])])
-        for rule, rounds in (("sum of FY 2025-26 and FY 2024-25", 2), ("FY 2025-26 less FY 2024-25", 1), ("(FY 2025-26 - FY 2024-25) / FY 2024-25 * 100", 1)):
-            model = Scripted(answer(rule), answer("FY 2025-26"))
-            planner.make("largest ledgers", two_years, gateway=model)
-            self.assertEqual(len(model.calls), rounds, rule)
-        self.assertIn("two different years", model.calls[0].messages[-1]["content"] + str(planner.check(answer("sum of FY 2025-26 and FY 2024-25"), "largest ledgers", list(two_years.frames.values()))[1]))
+        for rule, source in (("sum of FY 2025-26 and FY 2024-25", "FY 2025-26"), ("FY 2024-25 + FY 2025-26", "FY 2025-26"), ("FY 2025-26 less FY 2024-25", ""), ("(FY 2025-26 - FY 2024-25) / FY 2024-25 * 100", "")):
+            made, _ = planner.make("largest ledgers", two_years, gateway=Scripted(answer(rule)))
+            amount = next(c for c in made.sheets[0].columns if c.name == "Amount")
+            self.assertEqual(amount.source, source, rule)
+            if not source:
+                self.assertEqual([c.source for c in made.sheets[0].columns[1:3]], ["FY 2025-26", "FY 2024-25"], "a change stands beside the figures it is made of")
+            self.assertEqual(bool(made.remarks), bool(source), "the reply says which year was taken")
 
     def test_a_plan_that_does_nothing_goes_back_once(self):
         good = plan(asks=[ask("freight per truck")], sheets=[sheet(columns=[column("Truck", "copy", "Truck")])])
@@ -151,6 +207,7 @@ class ThePlanIsHeldAgainstTheFiles(unittest.TestCase):
         planner._put_back(made, layout)
         names = [c.name for c in made.sheets[0].columns]
         self.assertIn("Branch manager", names)
+        self.assertTrue(made.cautions, "the file has no date of deposit, so the reply says how the class was reached")
         self.assertIn("Ind AS 7 class", names)
         self.assertEqual({c.name: c.how for c in made.sheets[0].columns}["Balance per bank confirmation"], "leave blank")
 
@@ -224,6 +281,15 @@ class InTheChat(base.PhaseAServer):
         self.assertEqual(final["status"], "PARTIAL")
         self.assertTrue(final["content"].startswith("**Not finished"), final["content"][:200])
         self.assertIn("gratuity provision", final["content"].split("\n\n")[0])
+
+    def test_a_table_answers_when_the_ready_made_check_does_not_fit(self):
+        words = "kisi truck ka freight do baar to nahi likha"
+        final, model = self.say(words, plan(asks=[ask(words)], procedures=["payroll"]), plan(asks=[ask(words)], sheets=[sheet("Repeated", columns=[column("Truck", "copy", "Truck"), column("Freight", "copy", "Freight")], only="same Truck and same Freight more than once")]),
+                                names=("trips.xlsx",))
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(model.calls[1].schema["properties"]["procedures"]["maxItems"], 0)
+        self.assertEqual(final["status"], "COMPLETED", final["content"])
+        self.assertIn("nothing found", final["content"])
 
     def test_a_check_the_files_cannot_feed_is_not_called_done(self):
         final, _ = self.say("ghisawat ka hisaab dekho", plan(asks=[ask("ghisawat ka hisaab dekho")], procedures=["depreciation"]))

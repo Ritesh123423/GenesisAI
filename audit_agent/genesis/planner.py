@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from difflib import get_close_matches
 from typing import Any, Callable, Sequence
 
@@ -64,6 +65,9 @@ question: one short question ONLY when the request cannot be carried out without
 What words usually mean, unless the user says otherwise:
 - An age, overdue days or an ageing band: days = period_end minus Due Date (minus the invoice date when there is no due date). A band column holds the sum of the balance of the rows whose days fall in it.
 - Columns for two years are never added together. "Total", "largest" and "share" are about the current year only.
+- Moved, changed or differs by more than 20%: up or down. only = "Change % > 20 or Change % < -20", with Change % as a column.
+- Twice, repeated, duplicate: one row per entry, only = "same Party and same Amount more than once", with the names of the real columns.
+- Every limit the user names (an amount, a percentage, a number of days) must stand in only or in the rule of a column.
 - Net realisable value = quantity x selling price. It is below cost when it is less than the value at cost. Not moved for a time: period_end minus the last issue date."""
 
 
@@ -102,6 +106,8 @@ class Plan:
     looks: list[Look] = field(default_factory=list)
     question: str = ""
     dropped: list[str] = field(default_factory=list)     # what the plan asked for that cannot be done, in words
+    cautions: dict[str, str] = field(default_factory=dict)   # column -> why it cannot be certain from these files
+    remarks: list[str] = field(default_factory=list)     # what the reply has to say about how the plan was read
     blanks: list[str] = field(default_factory=list)      # columns the files cannot fill, with what is missing
     uncovered: list[str] = field(default_factory=list)   # words of the request no part of the plan speaks for
     model: str = ""
@@ -198,12 +204,13 @@ def _form(**fields: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": fields, "required": list(fields)}
 
 
-def schema(tables: Sequence[str]) -> dict[str, Any]:
+def schema(tables: Sequence[str], without: Sequence[str] = ()) -> dict[str, Any]:
     column = _form(name=_text(60), how={"type": "string", "enum": ["copy", "work out", "leave blank"]}, rule=_text(200))
-    sheet = _form(name=_text(31), tables=_list({"type": "string", "enum": list(tables) or ["none"]}, 4), each_row=_text(80), columns=_list(column, 16), only=_text(160), order=_text(80), first={"type": "integer", "minimum": 0, "maximum": 1000})
+    sheet = _form(name=_text(60), tables=_list({"type": "string", "enum": list(tables) or ["none"]}, 4), each_row=_text(80), columns=_list(column, 16), only=_text(160), order=_text(80), first={"type": "integer", "minimum": 0, "maximum": 1000})
+    ready = [p for p in PROCEDURES if p not in without]
     look = _form(words=_text(80), part={"type": "string", "enum": list(PARTS)}, do={"type": "string", "enum": list(DOES)}, value=_text(40), at=_text(60))
-    return _form(wants=_text(260), asks=_list(_form(words=_text(160), means=_text(70)), 10), procedures=_list({"type": "string", "enum": list(PROCEDURES)}, 4),
-                 sheets=_list(sheet, 5), looks=_list(look, 10), question=_text(160))
+    return _form(wants=_text(260), asks=_list(_form(words=_text(160), means=_text(70)), 10), procedures=_list({"type": "string", "enum": ready or ["none"]}, 4 if ready else 0),
+                 sheets=_list(sheet, 5) | ({} if ready else {"minItems": 1}), looks=_list(look, 10), question=_text(160 if ready else 0))
 
 
 # One example on a subject far from any audit, so that it shows the form and gives no answer away.
@@ -220,9 +227,9 @@ _EXAMPLE = (("Table 1: 212 rows, from trips.xlsx › Log\n  columns: Vehicle [te
              "looks": [{"words": "heading yellow karna", "part": "header", "do": "fill", "value": "yellow", "at": ""}], "question": ""})
 
 
-def _prompt(request: str, files: str, hints: str, earlier: str = "") -> list[dict[str, str]]:
-    ready = "\n".join(f"- {name}: {what}" for name, (what, _) in PROCEDURES.items())
-    return [{"role": "system", "content": SYSTEM + "\n\nReady-made checks:\n" + ready},
+def _prompt(request: str, files: str, hints: str, earlier: str = "", without: Sequence[str] = ()) -> list[dict[str, str]]:
+    ready = "\n".join(f"- {name}: {what}" for name, (what, _) in PROCEDURES.items() if name not in without)
+    return [{"role": "system", "content": SYSTEM + "\n\nReady-made checks:\n" + (ready or "none for this request: describe the sheets that answer it")},
             {"role": "user", "content": _EXAMPLE[0]}, {"role": "assistant", "content": json.dumps(_EXAMPLE[1], separators=(",", ":"))},
             {"role": "user", "content": f"{files}\n\n{hints}" + (f"DONE BEFORE in this chat, only to understand words like 'it' or 'the same': {earlier}\n\n" if earlier else "") + f"REQUEST: {request}"}]
 
@@ -237,7 +244,7 @@ def layout_for(request: str, shown: Sequence[Frame]) -> Any:
     return knowledge.layout(" ".join([request, request, *(w for f in shown[:2] for w in (f.source, *f.titles, *f.kinds))]))
 
 
-def _put_back(plan: Plan, note: Any) -> None:
+def _put_back(plan: Plan, note: Any, frames: Sequence[Frame] = ()) -> None:
     """Columns of the usual layout the plan left out, where they belong. The user's own columns stay as they are."""
     if note is None or len(plan.sheets) != 1:
         return
@@ -257,10 +264,17 @@ def _put_back(plan: Plan, note: Any) -> None:
         there = named(bare)
         if there is not None:
             at = min(at, there)
+            if bare in note.rules and sheet.columns[there].how != "copy":
+                sheet.columns[there].how, sheet.columns[there].rule = "work out", note.rules[bare]
         elif bare in note.blank:
             sheet.columns.insert(at, Column(_titled(bare), "leave blank"))
         elif re.search(r"difference|class|ref", bare):
-            sheet.columns.insert(at, Column(_titled(bare), "work out", "", name[len(bare):].strip(" ()") or bare))
+            sheet.columns.insert(at, Column(_titled(bare), "work out", "", note.rules.get(bare) or name[len(bare):].strip(" ()") or bare))
+    heads = " | ".join(c for f in frames for c in f.kinds)
+    for caution in note.cautions:
+        there = named(caution["column"])
+        if there is not None and not re.search(caution["unless"], heads, re.I):
+            plan.cautions[sheet.columns[there].name] = caution["say"]
 
 
 def _titled(name: str) -> str:
@@ -271,8 +285,11 @@ def _titled(name: str) -> str:
 _LITTLE = frozenset("""a an the of for in on at to by with from and or as is are was be it its this that these those please pls plz kindly me my our i we you your can could would will shall
 should also just do does make made create prepare give need want get got help so then now all any some file files excel sheet sheets data attached here there using use add adding portion part
 workpaper workpapers workpapper working workings work paper papers wp table tables list report format column columns
-karo kar karna karke do dena dijiye de bana banao banado banaiye bhi aur ya ka ki ke ko se me mein mai main hai hain ho ek is iss us wala wali wale jo jisme isme isse mujhe chahiye tha thi isko usko inko unko iska iski iske uska uski uske inka unka yeh ye wo woh yahan wahan dekho dekh lo batao bata dikhao dikha nikalo nikal sab hum
+karo kar karna karke do dena dijiye de bana banao banado banaiye bhi aur ya ka ki ke ko se me mein mai main hai hain ho ek is iss us wala wali wale jo jisme isme isse mujhe chahiye tha thi isko usko inko unko iska iski iske uska uski uske inka unka yeh ye wo woh check verify find see koi kuch nahi nahin hua hui hue to sirf yahan wahan dekho dekh lo batao bata dikhao dikha nikalo nikal sab hum
 का की के को से में पर और भी है हैं हो करो करें कर करना बनाओ बनाएं बनाइए बना यह ये इस इन वह दो दें दीजिए दीजिये दे कृपया मुझे हमें चाहिए जो एक ही तो या नहीं क्या please hi hello sir dear thanks thank""".split())
+
+
+_STRAY = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+")   # the model slips a Chinese word in now and then
 
 
 def _bare(text: str) -> list[str]:
@@ -284,6 +301,24 @@ def year_end(evidence: Evidence, request: str) -> Any:
     from audit_agent.workpapers.readers import period_end_in
     texts = [request, *(t for f in list(evidence.frames.values())[:40] for t in (*f.titles, f.source)), *(r.text for r in evidence.rules[:40])]
     return period_end_in(texts)
+
+
+_AHEAD = re.compile(r"\b(?:due|maturity|matures|expiry|expires|valid|renewal|end|upto|till)\b", re.I)      # dates that may lie after the period
+
+
+def counted_to(evidence: Evidence, request: str) -> tuple[Any, str]:
+    """(the day everything is counted to, what has to be said about it). Where neither the files nor the message name a period, it is
+    the year end after the last entry, and the reply says so: a day nobody named must not pass for a known one."""
+    ends = year_end(evidence, request)
+    if ends:
+        return ends, ""
+    last = max((d for f in evidence.frames.values() for c, kind in f.kinds.items() if kind == "date" and not _AHEAD.search(c) for d in [f.df[c].max()] if d == d and d is not None), default=None)
+    if last is None:
+        return None, ""
+    day = date(last.year + (last.month > 3), 3, 31)
+    if day > date.today():
+        day = (last + pd.offsets.MonthEnd(0)).date()
+    return day, f"Your files name no period end. I counted up to {day:%d-%m-%Y}, because the last entry is of {last:%d-%m-%Y}. If another date is right, tell me the date."
 
 
 def left_out(request: str, asks: Sequence[Ask], plan_words: str = "") -> list[str]:
@@ -330,14 +365,14 @@ def _evidence_missing(column: Column, frames: Sequence[Frame]) -> str:
 
 
 def _years_added(column: Column, frames: Sequence[Frame]) -> list[str]:
-    """Two year columns a rule puts together into one figure, which never means anything."""
-    from audit_agent.workpapers.readers import _is_period_heading
+    """The year columns a rule puts together into one figure, which never means anything; the latest first."""
+    from audit_agent.workpapers.readers import _is_period_heading, period_of
     named = [c for f in frames for c in f.kinds if f.kinds[c] == "number" and c in column.rule and _is_period_heading(c)]
     rest = column.rule
     for c in named:
         rest = rest.replace(c, " ")
     adds = re.search(r"\+|\bsum\b|\badd|\btotal|\bplus\b", rest, re.I) and not re.search(r"\bless\b|\bminus\b|[-−/%]|\bchange|\bdiffer|\bincrease|\bcompar|\bgrowth|\baverage", rest, re.I)
-    return named[:2] if len(named) > 1 and adds else []
+    return sorted(named, key=lambda c: str(period_of(c)), reverse=True) if len(named) > 1 and adds else []
 
 
 def _look(raw: dict[str, Any], request: str) -> Look | None:
@@ -367,9 +402,16 @@ def looks_said(request: str) -> list[Look]:
         return []
 
 
+_LOOKS_LIKE = re.compile(r"colou?r|rang|रंग|bold|mota|border|line|font|format|size|width|wide|highlight|shad|background|italic|underline|align|cent(?:er|re)|freeze|filter|decimal|comma|style|theme|design|look|print|page|logo|merge|hide|"
+                         r"\b(?:red|green|blue|yellow|orange|pink|purple|grey|gray|black|white|brown|laal|lal|hara|neela|peela|kala|safed)\b", re.I)
+_ASKING = frozenset("have has had did does received want would like any if whether same".split())
+
+
 def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: str = "") -> tuple[Plan, list[str]]:
     """The plan as far as it holds against the files, and what is wrong with it in words the model can act on."""
     by_name = {f"Table {n}": f for n, f in enumerate(shown, 1)}
+    if not _STRAY.search(request):
+        raw = json.loads(_STRAY.sub("", re.sub(r"\s*纸", " paper", json.dumps(raw, ensure_ascii=False))))
     plan = Plan(request, str(raw.get("wants") or "").strip())
     wrong: list[str] = []
     typed = set(_bare(request))
@@ -403,8 +445,15 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
                 plan.blanks.append(f"{column.name}: the files hold no {lacks}")
             sheet.columns.append(column)
         for c in sheet.columns:
-            if years := _years_added(c, frames):
-                wrong.append(f'Column "{c.name}" adds {" and ".join(years)}, which are two different years. Use only the current year, and correct what builds on it.')
+            if years := _years_added(c, frames):         # two years put together mean nothing: the current one is taken, and said
+                there = next((x for x in sheet.columns if x is not c and x.how == "copy" and x.source == years[0]), None)
+                if there is not None:                    # the current year stands there already
+                    sheet.columns = [x for x in sheet.columns if x is not c]
+                    for x in sheet.columns:
+                        x.rule = re.sub(rf"(?<!\w){re.escape(c.name)}(?!\w)", there.name, x.rule)
+                    continue
+                c.how, c.source, c.rule = "copy", years[0], ""
+                plan.remarks.append(f"“{c.name}” is about {years[0]} only.")
         condition = set(_bare(sheet.only)) - _LITTLE
         if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) for c in sheet.columns):
             sheet.only = ""     # a column says which class a row belongs to: then the rows of the other classes stay in
@@ -421,7 +470,7 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
         look = _look(r, request)
         if look is not None and not any((x.part, x.do, x.at) == (look.part, look.do, look.at) for x in plan.looks):
             plan.looks.append(look)
-        elif look is None:
+        elif look is None and _LOOKS_LIKE.search(f"{r['words']} {r['value'] if str(r['value']).casefold() in request.casefold() else ''}"):
             plan.dropped.append(f"the look “{r['part']} {r['do']} {r['value']}”".replace("  ", " "))
     if not plan.asks and any(w not in _LITTLE for w in _bare(request)):    # the model quoted nothing: the whole message is one wish
         plan.asks.append(Ask(request.strip(), plan.wants))
@@ -432,23 +481,165 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
         plan.sheets, plan.procedures = [], []                              # "prepare it": there is nothing in it to go by
         plan.question = plan.question or "What should I make from these files? For example: a working paper, a list, a summary or a check."
         return plan, []
+    if plan.question and not (plan.procedures or plan.sheets):
+        echo = set(_bare(plan.question)) - _LITTLE - _ASKING
+        if echo and len(echo & set(_bare(f"{plan.wants} {request}"))) >= 0.75 * len(echo) and not re.search(r"\bwhich\b|\bwhat\b|\bor\b", plan.question, re.I):
+            wrong.append("The question only says the request again. The tables can answer it: describe the sheet that shows the answer.")      # asked back, not unclear
     if not (plan.procedures or plan.sheets or plan.question):
         wrong.append("The plan does nothing: name a ready-made check, describe a sheet, or ask a question.")
+    for a, figure in _limits_lost(plan, request):
+        wrong.append(f'The user says "{a.words}", but {figure} stands nowhere in the plan. Put the condition into only, or into the rule of a column.')
     plan.uncovered = left_out(request, plan.asks, " ".join(spoken[1:]))
     return plan, wrong
 
 
 # ------------------------------------------------------------------------------------------- asking the model
-def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, engagement_id: str = "", before: str = "",
+_RATE = re.compile(r"\brates?\b|\bprices?\b|\bper (?:unit|piece|kg|item|nos?)\b|\bmrp\b|/unit\b", re.I)
+_COMPARES = re.compile(r"<|>|\b(?:less|lower|more|higher|greater) than\b|\b(?:below|above|exceeds?)\b", re.I)
+
+
+def _like_with_like(sheet: Sheet, frames: Sequence[Frame]) -> None:
+    """A whole amount (quantity times price) is never held against a rate for one piece: the rate is taken times the quantity too."""
+    figures = [c for f in frames for c, kind in f.kinds.items() if kind == "number"]
+    amounts: dict[str, str] = {}                         # worked-out column -> the quantity in it
+    for c in sheet.columns:
+        held = [x for x in sorted(figures, key=len, reverse=True) if c.how == "work out" and x in c.rule]
+        rates, others = [x for x in held if _RATE.search(x)], [x for x in held if not _RATE.search(x)]
+        if len(rates) == 1 and len(others) == 1 and re.search(r"[*×]|\btimes\b|multiplied", c.rule):
+            amounts[c.name] = others[0]
+    for name, quantity in amounts.items():
+        for c in sheet.columns:
+            if c.name == name or c.how != "work out" or name not in c.rule or not (_COMPARES.search(c.rule) or re.search(r" [-–−] |\bless\b|\bminus\b", c.rule)):
+                continue
+            for rate in [x for x in figures if _RATE.search(x) and re.search(rf"(?<!\w){re.escape(x)}(?!\w)", c.rule)]:
+                if quantity not in c.rule:
+                    c.rule = re.sub(rf"(?<!\w){re.escape(rate)}(?!\w)", f"({quantity} * {rate})", c.rule)
+        if sheet.only and name in sheet.only and quantity not in sheet.only:
+            for rate in [x for x in figures if _RATE.search(x)]:
+                sheet.only = re.sub(rf"(?<!\w){re.escape(rate)}(?!\w)", f"({quantity} * {rate})", sheet.only)
+
+
+def _listed(sheet: Sheet) -> None:
+    """A sheet named after a condition ("Items with NRV < Cost") that has the condition only as a yes/no column lists the rows it holds for."""
+    tests = [c for c in sheet.columns if c.how == "work out" and _COMPARES.search(c.rule) and "'" not in c.rule and not re.search(r"\b(?:sum|count|number|total) of\b", c.rule, re.I)]
+    if len(tests) == 1 and not sheet.only and set(_bare(tests[0].name)) and (set(_bare(tests[0].name)) <= set(_bare(sheet.name)) or _COMPARES.search(sheet.name)):
+        sheet.only = tests[0].rule
+
+
+_AGE_BANDS = re.compile(r"\bage?ing\b|\bage\b.*\b(?:band|bucket|bracket|analysis|slab)|\boverdue (?:band|bucket|slab)", re.I)
+_USUAL_BANDS = (30, 60, 90, 180)
+
+
+def _spread_bands(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
+    """One column called "ageing bands" stands for several, one for each band of days."""
+    money = [c for f in frames if f.name in sheet.tables or not sheet.tables for c, kind in f.kinds.items() if kind == "number"]
+    if not money or not any(kind == "date" for f in frames for kind in f.kinds.values()):
+        return
+    for c in list(sheet.columns):
+        if c.how != "work out" or not _AGE_BANDS.search(c.name) or re.search(r"\d", c.name) or "'" in c.rule or not re.search(r"band|bucket|slab|bracket|analysis|ageing", f"{c.name} {c.rule}", re.I) or re.search(r"\bdays?\b", c.name, re.I):
+            continue
+        said = [int(x) for x in re.findall(r"\d+", " ".join(a.words for a in plan.asks if re.search(r"\d+\s*(?:-|to|/|,|se)\s*\d+", a.words)))]
+        ends = sorted({x for x in said if x % 10 == 0 or x in (45, 365)}) or list(_USUAL_BANDS)
+        amount = next((k for k in money if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", c.rule)), "") or next((x.source for x in sheet.columns if x.source in money), "") or next((k for k in money if re.search(r"balance|outstanding", k, re.I)), money[-1])
+        bands = [Column(f"{low + 1 if low else 0}-{high} days", "work out", "", f"sum of {amount} where " + (f"days > {low} and days <= {high}" if low else f"days <= {high}")) for low, high in zip([0, *ends], ends)]
+        bands.append(Column(f"Over {ends[-1]} days", "work out", "", f"sum of {amount} where days > {ends[-1]}"))
+        at = sheet.columns.index(c)
+        sheet.columns[at:at + 1] = [b for b in bands if not any(idkey(b.name) == idkey(x.name) for x in sheet.columns)]
+        if not said:
+            plan.remarks.append(f"You named no ageing bands, so I used {', '.join(b.name for b in bands)}. Tell me if you want others.")
+        return
+
+
+def _waits(sheet: Sheet) -> None:
+    """A difference from a figure that is still to be filled in is a formula that waits for it, not a figure made of something else."""
+    open_ = [c for c in sheet.columns if c.how == "leave blank" and not c.rule and not re.search(r"\bref|remark|reason|sign|comment|note|initial|\bby\b", c.name, re.I)]
+    figures = [c for c in sheet.columns if c.how != "leave blank"]
+    for c in figures:
+        if c.how != "work out":
+            continue
+        for x in open_:
+            if re.search(rf"(?<!\w){re.escape(x.name)}(?!\w)", c.rule):
+                c.how = "leave blank"
+        m = re.fullmatch(r"\s*(.+?)\s+(?:-|–|−|less|minus)\s+(.+?)\s*", c.rule)
+        if c.how == "work out" and m and open_ and re.search(r"differ|variance|gap", c.name, re.I):
+            one, two = (next((x for x in figures if x.how == "copy" and idkey(part) in (idkey(x.name), idkey(x.source))), None) for part in m.groups())
+            if one is not None and two is not None and one.source == two.source:      # the same figure less itself: the plan meant the one that is missing
+                c.how, c.rule = "leave blank", f"{one.name} - {open_[-1].name}"
+    for c in sheet.columns:                              # "Difference" the plan or the layout left open next to the figure it waits for
+        if c.how == "leave blank" and not c.rule and re.search(r"\bdiffer|\bvariance\b", c.name, re.I):
+            before = sheet.columns[:sheet.columns.index(c)]
+            waited = next((x for x in reversed(before) if x in open_), None)
+            known = next((x for x in before if x.how == "copy" and re.search(r"balance|amount|value|book|ledger|quantity", x.name, re.I)), None)
+            if waited is not None and known is not None:
+                c.rule = f"{known.name} - {waited.name}"
+
+
+_BAND = re.compile(r"\s*(sum of .+?) (?:where|when|if) (.+)", re.I)
+
+
+def _band_total(sheet: Sheet) -> None:
+    """Sums split into bands get the total they add up to, when the plan has forgotten it."""
+    split: dict[str, list[Column]] = {}
+    for c in sheet.columns:
+        m = _BAND.fullmatch(c.rule) if c.how == "work out" else None
+        if m and re.search(r"\d", m.group(2)):
+            split.setdefault(m.group(1).casefold(), []).append(c)
+    for what, bands in split.items():
+        source = bands[0].rule[len("sum of "):len(what)].strip()
+        if len(bands) > 2 and not any(c.source == source or re.sub(r"\s+for (?:the|each) .*", "", c.rule).strip().casefold() == what or c.name.casefold().startswith("total") for c in sheet.columns if c not in bands):
+            sheet.columns.insert(sheet.columns.index(bands[-1]) + 1, Column(f"Total {source}", "work out", "", f"sum of {source}"))
+
+
+_TIMES = ((r"lakhs?|lacs?|लाख", 100_000), (r"crores?|cr|करोड़", 10_000_000), (r"thousand|hazaa?r|हज़ार|हजार|k", 1000), (r"years?|yrs?|sal|saal|साल|वर्ष", 365), (r"years?|yrs?|sal|saal|साल|वर्ष", 12), (r"months?|mahine|mahina|maah|महीने|माह", 30))
+
+
+def _limits_lost(plan: Plan, request: str) -> list[tuple[Ask, str]]:
+    """Wishes with a figure in them ("more than 20%") where the figure stands nowhere in the plan: the condition was lost on the way."""
+    if not plan.sheets:
+        return []
+    held = " ".join(x for s in plan.sheets for x in (s.name, s.only, s.order, str(s.first or ""), *(f"{c.name} {c.rule} {c.source}" for c in s.columns)))
+    known = {float(x) for x in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", held))}
+    looks = {w for look in plan.looks for w in re.findall(r"\d+", look.words)} if any(look.do in ("size", "width", "number") for look in plan.looks) else set()
+    out = []
+    for a in plan.asks:
+        said = re.sub(r"(?<=\d),(?=\d)", "", a.words)
+        if looks_said(a.words) or _DAYLIKE.search(said):
+            continue
+        for m in re.finditer(r"(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|[^\W\d_]+)?", said):
+            value, unit = float(m.group(1)), (m.group(2) or "").casefold()
+            forms = {value, value + 1, value - 1, value / 100} | {value * k for words, k in _TIMES if re.fullmatch(words, unit)} | ({value * 366, value * 365.25} if unit[:1] in "ysसव" else set())
+            if value > 1 and not forms & known and m.group(1) not in looks and not (2000 <= value <= 2035 and f"{value:,.0f}" not in a.words):          # a year
+                out.append((a, m.group(0).strip()))
+    return out
+
+
+_DAYLIKE = re.compile(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\bfy\b|\b\d{4}-\d{2}\b", re.I)
+
+
+def _base_shown(sheet: Sheet, frames: Sequence[Frame]) -> None:
+    """A change or a difference stands beside the figures it is made of, or nobody can follow it."""
+    figures = {c for f in frames if f.name in sheet.tables or not sheet.tables for c, kind in f.kinds.items() if kind == "number"}
+    for c in list(sheet.columns):
+        if c.how != "work out" or re.search(r"\b(?:sum|total|count|number|average|highest|lowest|maximum|minimum|largest|smallest) of\b", c.rule, re.I):
+            continue
+        used = [k for k in sorted(figures, key=lambda k: c.rule.find(k)) if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", c.rule)]
+        absent = [k for k in used if not any(x.source == k or idkey(x.name) == idkey(k) for x in sheet.columns)]
+        if len(used) < 2 or len(absent) > 3:
+            continue
+        for k in absent:
+            sheet.columns.insert(sheet.columns.index(c), Column(k, "copy", k, ""))
+
+
+def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, engagement_id: str = "", before: str = "", without: Sequence[str] = (),
          log: Callable[[str], None] = lambda _: None) -> tuple[Plan, list[Frame]]:
-    """The plan for a request. GatewayError when no model can be asked."""
+    """The plan for a request. ``without``: ready-made checks that cannot work on these files. GatewayError when no model can be asked."""
     gateway = gateway or Gateway()
     files, shown = outline(evidence, request)
-    ends = year_end(evidence, request)
+    ends, assumed = counted_to(evidence, request)
     note = layout_for(request, shown)
-    messages = _prompt(request, files + (f"\nThe period ends on {ends:%d-%m-%Y}." if ends else ""),
-                       f"USUAL LAYOUT of a working paper on this subject ({note.title}): {note.text}\n\n" if note else "", before)
-    form = schema([f"Table {n}" for n in range(1, len(shown) + 1)])
+    messages = _prompt(request, files + (f"\n{'No period is named; count up to' if assumed else 'The period ends on'} {ends:%d-%m-%Y}." if ends else ""),
+                       f"USUAL LAYOUT of a working paper on this subject ({note.title}): {note.text}\n\n" if note else "", before, without)
+    form = schema([f"Table {n}" for n in range(1, len(shown) + 1)], without)
     masked = Outline([{"headings": list(f.kinds), "rows": [[_show(r[c]) for c in f.kinds] for _, r in f.df.head(SAMPLE).iterrows()]} for f in shown])
     log("Reading your request against the files…")
 
@@ -468,5 +659,14 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
                 plan.model, plan.seconds = second.model, seconds
         except GatewayError:
             pass
-    _put_back(plan, note)
+    for a, _ in _limits_lost(plan, request):             # still lost after the second answer: it is said, not passed over
+        plan.uncovered.append(a.words)
+    _put_back(plan, note, shown)
+    for sheet in plan.sheets:
+        _like_with_like(sheet, shown)
+        _base_shown(sheet, shown)
+        _listed(sheet)
+        _spread_bands(sheet, plan, shown)
+        _band_total(sheet)
+        _waits(sheet)
     return plan, shown

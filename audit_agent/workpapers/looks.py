@@ -96,7 +96,7 @@ def columns_called(ws: Any, found: dict[str, Any], words: str) -> list[tuple[int
 
 def _cells(ws: Any, look: Look, found: dict[str, Any]) -> list[Any]:
     def held(rows: Iterable[int]) -> list[Any]:
-        return [c for r in rows for c in ws[r] if c.value not in (None, "") or c.has_style and (c.border.left.style or _filled(c))]
+        return [c for r in rows for c in ws[r] if c.value not in (None, "") or c.has_style and (boxed(c) or _filled(c))]
     part = look.part
     if part == "header":
         return [ws.cell(t[0], c) for t in found["tables"] for c in range(t[1], t[2] + 1)]
@@ -361,7 +361,7 @@ def sheet_name(wanted: str, taken: Sequence[str]) -> str:
 def _snapshot(ws: Any) -> tuple[Any, ...]:
     """How a sheet looks, to tell whether carrying a look out once more would still change it."""
     cells = tuple((c.coordinate, str(c.fill.fgColor.rgb) if c.fill.fill_type else "", str(c.font.color.rgb) if c.font.color is not None else "", c.font.b, c.font.i, c.font.u, c.font.sz, c.font.name, c.number_format,
-                   c.border.left.style, c.alignment.wrap_text, c.alignment.horizontal) for row in ws.iter_rows() for c in row if c.value is not None)
+                   boxed(c), c.alignment.wrap_text, c.alignment.horizontal) for row in ws.iter_rows() for c in row if c.value is not None)
     widths = tuple(sorted((k, d.width, d.hidden) for k, d in ws.column_dimensions.items()))
     return cells, widths, ws.freeze_panes, ws.auto_filter.ref, ws.sheet_view.showGridLines, ws.page_setup.orientation, str(ws.sheet_properties.tabColor)
 

@@ -12,15 +12,18 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import planner
+from audit_agent.genesis import paper, planner, runner, sandbox
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.workpapers import asked
 
 IN_WORDS = {"explain", "read_documents"}   # answered in words; no workbook is made
+_COMPANY = re.compile(r"\b(?:ltd|limited|llp|pvt|private|inc|co|company|traders|enterprises|industries|trust|society|sons|bros|corporation)\b\.?", re.I)
 _KEPT = 700                                # characters of the last request kept for "the same for …"
 
 
@@ -135,6 +138,11 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         if name in IN_WORDS:
             continue
         done, left, aside = _procedure(service, prepared, name, request, plan, references, stream)
+        if done is None and not aside and not plan.sheets and not texts and [p for p in plan.procedures if p not in IN_WORDS] == [name]:
+            other = _table_instead(prepared, request, evidence, stream)
+            if other is not None:                         # the check is made for other files; a table of its own can still answer
+                plan.sheets, plan.uncovered, plan.remarks, plan.cautions = other.sheets, other.uncovered, other.remarks, other.cautions
+                continue
         missing += left
         if done:
             texts.append(str(done.get("content") or "") + (f"\n\nAlso part of this check, but not possible here: {'; '.join(aside)}." if aside else ""))
@@ -144,7 +152,13 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
             if done.get("status") == "NEEDS_INPUT":
                 extra["status"] = "NEEDS_INPUT"
     if plan.sheets:
-        text, made, left = _sheets(service, prepared, plan, shown, evidence, request, references, stream)
+        try:
+            text, made, left = _sheets(service, prepared, plan, shown, evidence, request, references, stream)
+        except runner.Stopped:
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            prepared.work.exempt = True
+            service._finish_assistant_turn(prepared, "Stopped, as you asked. No file was created. Send the request again to start afresh.", "UNSUPPORTED", references, stream)
+            return True
         texts.append(text)
         files += made
         missing += left
@@ -165,6 +179,16 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
     status = extra.pop("status", "COMPLETED")
     service._finish_assistant_turn(prepared, "\n\n".join(t for t in texts if t), status, references, stream, extra={**extra, "artifacts": files})
     return True
+
+
+def _table_instead(prepared: Any, request: str, evidence: Any, stream: Any) -> planner.Plan | None:
+    """A plan without ready-made checks, after the one that was chosen found nothing to work on in these files."""
+    stream.publish("status", {"phase": "plan", "message": "The ready-made check does not fit these files, planning a table instead…"})
+    try:
+        plan, _ = planner.make(request, evidence, gateway=Gateway(), engagement_id=str(prepared.engagement_id), without=list(planner.PROCEDURES))
+    except (GatewayError, OSError, ValueError):
+        return None
+    return plan if plan.sheets else None
 
 
 def _in_words(service: Any, prepared: Any, request: str, references: list[dict[str, Any]], stream: Any, kind: str) -> None:
@@ -200,7 +224,7 @@ def _procedure(service: Any, prepared: Any, name: str, request: str, plan: plann
     else:
         done = service._run_checks(prepared, ask, references, held)
     if not done or held.final is None:
-        return None, [f"{what}: {held.error or 'the attached files hold nothing this check can work on'}"], []
+        return None, [f"{what}: {held.error or 'the attached files hold nothing this check can work on'}"], [held.error] if held.error else []
     work = prepared.work
     named = set(asked.keys(" . ".join([request, plan.wants, *(a.means for a in plan.asks)])))
     aside = [key for key in work.unable if key not in named and work.performed] if name != "full_review" else []
@@ -213,10 +237,61 @@ def _procedure(service: Any, prepared: Any, name: str, request: str, plan: plann
 
 
 def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], evidence: Any, request: str, references: list[dict[str, Any]], stream: Any) -> tuple[str, list[dict[str, Any]], list[str]]:
-    """The tables no ready-made procedure makes: (what to say, the files, what is missing)."""
-    held = Held(stream)
-    prepared.work = completion.Work(request=request)
-    service._run_model_workpaper(prepared, f"{request}\n\nIn short: {plan.wants}\nColumns: " + "; ".join(f"{s.name}: {', '.join(c.name for c in s.columns)}" for s in plan.sheets), references, held)
-    final = held.final or {}
-    left = completion.missing(prepared.work)
-    return str(final.get("content") or ""), final.get("artifacts") or [], left or ([] if final.get("artifacts") else [f"the working paper: {held.error or 'it could not be made'}"])
+    """The tables no ready-made procedure makes, each by a program the model writes: (what to say, the files, what is missing)."""
+
+    def log(message: str) -> None:
+        stream.publish("status", {"phase": "workpaper", "message": message})
+    unable = sandbox.available()
+    if unable:
+        return "", [], [f"the table “{s.name}”: {unable}" for s in plan.sheets]
+    stream.publish("tool_start", {"step": 2, "tool": "make_workpaper", "arguments": {"files": [r["filename"] for r in _attached(prepared)], "sheets": [s.name for s in plan.sheets]}})
+    ends, assumed = planner.counted_to(evidence, request)
+    client, period = _about(evidence, None if assumed else ends)
+    made: list[runner.Made] = []
+    with _Alive(log) as said:
+        for sheet in plan.sheets:
+            made.append(runner.make_sheet(plan, sheet, shown, evidence.files, ends, gateway=Gateway(), engagement_id=str(prepared.engagement_id), log=said, stopped=prepared.stop.is_set))
+    if assumed and any("period_end" in one.code for one in made):
+        plan.remarks.append(assumed)
+    missing = [line for one in made for line in paper.open_points(one)]
+    folder = Path(tempfile.mkdtemp(prefix="paper-"))
+    book = paper.write(folder / "workpaper.xlsx", plan, made, client=client, period=period)
+    if not book.placed:
+        shutil.rmtree(folder, ignore_errors=True)
+        stream.publish("tool_result", {"step": 2, "ok": False, "tool": "make_workpaper", "error": "; ".join(missing)[:500] or "no table could be made"})
+        return "No workbook was made.", [], missing
+    missing += paper.verify(book)
+    stream.publish("tool_result", {"step": 2, "ok": True, "tool": "make_workpaper", "preview": {"sheets": [p.sheet for _, p in book.placed], "tries": sum(m.tries for m in made), "open": len(missing)}})
+    title = plan.sheets[0].name if len(plan.sheets) == 1 else plan.wants or plan.sheets[0].name
+    files = service._publish_workpaper(prepared, request, book, stream, title[:60], f"genesis.runner ({plan.model})")
+    if not files or files[0]["status"] != "READY":
+        missing.append(f"the workbook: {files[0]['error'] if files else 'it could not be saved'}")
+    return paper.reply(book), files, missing
+
+
+class _Alive:
+    """Says every quarter of a minute that work goes on, so that nobody takes a slow model for a dead one."""
+
+    def __init__(self, log: Any) -> None:
+        self.log, self.last, self.started, self.over = log, "Working", time.monotonic(), threading.Event()
+
+    def __enter__(self) -> Any:
+        threading.Thread(target=self._tick, daemon=True).start()
+        return self._say
+
+    def _say(self, message: str) -> None:
+        self.last = message
+        self.log(message)
+
+    def _tick(self) -> None:
+        while not self.over.wait(15):
+            self.log(f"{self.last} ({int(time.monotonic() - self.started)} s so far; the local model is slow but private)")
+
+    def __exit__(self, *_: Any) -> None:
+        self.over.set()
+
+
+def _about(evidence: Any, ends: Any) -> tuple[str, str]:
+    """The client and the period for the head of the paper, as far as the files name them."""
+    client = next((t for f in evidence.frames.values() for t in f.titles if _COMPANY.search(t) and len(t) < 90), "")
+    return client.strip(), f"Period ended {ends:%d-%m-%Y}" if ends else ""

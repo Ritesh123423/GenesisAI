@@ -31,6 +31,8 @@ class Note:
     scope: str = "GENERAL"
     columns: list[str] = field(default_factory=list)   # of a usual layout: its columns, and which of them wait for evidence
     blank: list[str] = field(default_factory=list)
+    rules: dict[str, str] = field(default_factory=dict)
+    cautions: list[dict[str, str]] = field(default_factory=list)
 
     def shown(self) -> str:
         return f"- {self.title}{f' ({self.source})' if self.source else ''}: {self.text}"
