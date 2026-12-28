@@ -103,13 +103,14 @@ def _on_documents(data: Inputs, wanted: list[str], papers: list[dict[str, Any]])
 
 
 def perform(request: str, files: list[tuple[Path, str]], log: Callable[[str], None] = lambda _: None,
-            papers: Sequence[dict[str, Any]] = (), left_out: Sequence[dict[str, str]] = (), partly: bool = False) -> Outcome | None:
+            papers: Sequence[dict[str, Any]] = (), left_out: Sequence[dict[str, str]] = (), partly: bool = False, corrected: Sequence[dict[str, Any]] = ()) -> Outcome | None:
     """The procedures and their working paper, or None when they are not all that is asked for. With ``partly``, also when they are
     only some of it: what they carried out is certain, and the reply names the rest as missing (see agent/completion.py).
 
     ``files`` are the spreadsheets; ``papers`` is every attached file as the document reader gave it ({"name", "payload", "type",
-    "problem"}); ``left_out`` names what an uploaded archive held that cannot be used."""
+    "problem"}); ``left_out`` names what an uploaded archive held that cannot be used; ``corrected`` the figures the auditor put right."""
     wanted = asked.keys(request)
+    papers = [{**p, "payload": documents.put_right(p["name"], p.get("payload") or {}, corrected)} for p in papers]
     if not (files or papers) or not (set(wanted) & PIECES if partly else wanted and set(wanted) <= PIECES):
         return None
     sheets = {name for _, name in files}
@@ -118,7 +119,7 @@ def perform(request: str, files: list[tuple[Path, str]], log: Callable[[str], No
             safe = re.sub(r"[^\w.\- ]", "_", Path(name).name) or path.name
             shutil.copyfile(path, Path(tmp) / (safe if Path(safe).suffix.lower() in SPREADSHEETS else safe + path.suffix))
         log("Reading your files…")
-        data = Inputs(tmp)
+        data = Inputs(tmp, corrected)
         data.request = request
         team = data.procedures()
         special, used = _on_documents(data, wanted, [p for p in papers if p["name"] not in sheets])
@@ -134,13 +135,14 @@ def perform(request: str, files: list[tuple[Path, str]], log: Callable[[str], No
         for p in planned:
             log(f"{p.agent or 'Audit team'}: {p.title}.")
         outcome = Outcome(procedures=planned)
+        outcome.data = data
         if "contents" not in wanted:
             tested = sheets | used
             outcome.unused = [p["name"] for p in papers if p["name"] not in tested]
         on_paper = [p for p in planned if p.kind not in ("contents", "invoice")]  # these two are answered in full in the chat
         if not on_paper:
             return outcome
-        outcome.path = _add_procedures(None, on_paper, data)
+        outcome.path = _add_procedures(None, on_paper, data, outcome.placed)
         outcome.sheets, outcome.sections = _layout(outcome.path)
         return outcome
 

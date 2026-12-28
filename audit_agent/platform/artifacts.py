@@ -192,6 +192,36 @@ class ArtifactService:
         file_type = kwargs.pop("file_type", None) or source_path.suffix.lstrip(".")
         return self.create(file_type=file_type, generator=lambda target: shutil.copyfile(source_path, target), **kwargs)
 
+    def revise(self, engagement_id: str, artifact_id: str, writer: Callable[[Path], Any]) -> dict[str, Any]:
+        """Change a delivered file in place. ``writer`` works on a copy, which takes the place of the file only when it is
+        sound; the version before it is kept (see ``previous``). Raises ArtifactError, with the file as it was."""
+        path, record = self.locate(engagement_id, artifact_id)
+        draft = path.with_name(f"draft-{uuid.uuid4().hex}.{record['file_type']}")
+        try:
+            shutil.copyfile(path, draft)
+            try:
+                writer(draft)
+                error = verify_file(draft, record["file_type"])
+            except Exception as exc:  # reported like a failure to create a file
+                error = f"The file could not be changed ({type(exc).__name__}: {str(exc)[:200]})."
+            if error:
+                raise ArtifactError(error)
+            kept = path.parent / "previous"
+            kept.mkdir(exist_ok=True, mode=0o700)
+            shutil.copyfile(path, kept / path.name)
+            digest, size = hashlib.sha256(draft.read_bytes()).hexdigest(), draft.stat().st_size
+            draft.replace(path)
+            self._finish(artifact_id, "READY", size=size, digest=digest)
+        finally:
+            draft.unlink(missing_ok=True)
+        return self.get(artifact_id) or {}
+
+    def previous(self, engagement_id: str, artifact_id: str) -> Path | None:
+        """The version before the last change, or None when the file was never changed."""
+        path, _ = self.locate(engagement_id, artifact_id)
+        kept = path.parent / "previous" / path.name
+        return kept if kept.is_file() else None
+
     def _finish(self, artifact_id: str, status: str, *, error: str | None = None, size: int | None = None,
                 digest: str | None = None) -> None:
         with self._lock, closing(self._connect()) as db, db:

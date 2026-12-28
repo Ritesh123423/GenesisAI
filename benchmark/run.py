@@ -34,6 +34,11 @@ from audit_agent.web.server import WebAppState, make_handler  # noqa: E402
 LIMIT = 1500  # seconds for one question
 
 
+# the page adds the user's preferences to every message; the benchmark sends what the page sends
+PAGE = ("\n\n[Response preferences: Act as an audit assistant. Reference approved audit knowledge where relevant. Answer clearly and completely, with figures stated explicitly. "
+        "Engagement context: FY2026 Inventory & AP Review (FY 2026 Q3).]")
+
+
 class App:
     """The application as the page sees it: HTTP on this computer only."""
 
@@ -69,7 +74,7 @@ class App:
 
     def ask(self, question: str, files: list[str]) -> list[tuple[float, str, dict]]:
         began, seen, name = time.time(), [], ""
-        link, answer = self.send("POST", f"/api/engagements/{self.engagement}/assistant/turn", {"prompt": question, "evidence_ids": files, "task_mode": "auto"})
+        link, answer = self.send("POST", f"/api/engagements/{self.engagement}/assistant/turn", {"prompt": question + PAGE, "evidence_ids": files, "task_mode": "auto"})
         if answer.status != 200:
             return [(round(time.time() - began, 1), "refused", {"http": answer.status, **json.loads(answer.read() or b"{}")})]
         while line := answer.readline().decode():

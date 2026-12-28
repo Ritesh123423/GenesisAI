@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from audit_agent.tools.cleaner import iso_date, month_first, month_first_iso, parse_currency_or_number
 from audit_agent.workpapers import readers
@@ -48,13 +48,16 @@ def _grids(path: Path, sheet_name: str | None = None) -> list[tuple[str, list[li
     return out
 
 
-def read_any_layout(path: str | Path, sheet_name: str | None = None) -> dict[str, Any] | None:
-    """The listing in a file, whichever line its headings are on; of several, the one with dates and amounts, then the longest."""
+def read_any_layout(path: str | Path, sheet_name: str | None = None, change: Callable[[list[list[Any]]], None] | None = None) -> dict[str, Any] | None:
+    """The listing in a file, whichever line its headings are on; of several, the one with dates and amounts, then the longest.
+    ``change`` may put figures right in the rows before they are read."""
     path = Path(path)
     if path.suffix.lower() not in SHEET_TYPES:
         return None
     best: tuple[tuple[bool, int], readers.Table] | None = None
     for name, grid in _grids(path, sheet_name):
+        if change is not None:
+            change(grid)
         table = readers.read_sheet(name, grid, path.name)
         if not isinstance(table, readers.Table) or not table.records:
             continue

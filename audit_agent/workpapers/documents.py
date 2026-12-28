@@ -7,8 +7,10 @@ certain is named, never guessed.
 
 from __future__ import annotations
 
+import copy
 import re
-from typing import Any, Sequence
+from functools import partial
+from typing import Any, Callable, Iterator, Sequence
 
 from .procedures import Absent, Procedure, _date, _money, _traced
 from .readers import Inputs, num
@@ -59,6 +61,71 @@ def not_read(document: dict[str, Any]) -> list[str]:
 def page_name(where: dict[str, Any]) -> str:
     """"Page 3", or "Slide 3" in a presentation."""
     return f"{'Slide' if str(where.get('kind') or '').startswith('slide') else 'Page'} {where['page']}" if where.get("page") else ""
+
+
+Write = Callable[[Callable[[str], str]], None]
+
+
+def places(document: dict[str, Any]) -> Iterator[tuple[str, str, Write]]:
+    """Every line of a document: (its text, where it stands: "Page 2, line 14", "Paragraph 6", "Table 1, row 3", a way to write it anew)."""
+    def line_of(section: dict[str, Any], n: int) -> Write:
+        def write(change: Callable[[str], str]) -> None:
+            lines = str(section.get("text") or "").splitlines()
+            lines[n - 1] = change(lines[n - 1])
+            section["text"] = "\n".join(lines)
+        return write
+
+    def row_of(row: dict[str, Any]) -> Write:
+        def write(change: Callable[[str], str]) -> None:
+            for cell in row.get("cells") or []:
+                if cell.get("raw_value") not in (None, ""):
+                    cell["raw_value"] = change(str(cell["raw_value"]))
+        return write
+    for section in document.get("sections") or []:
+        at = section.get("source_location") or {}
+        if at.get("kind") == "ocr_line":
+            continue
+        for n, line in enumerate(str(section.get("text") or "").splitlines(), 1):
+            place = f"{page_name(at)}, line {n}" if at.get("page") else f"Paragraph {at['paragraph']}" if at.get("paragraph") else f"line {n}"
+            yield " ".join(line.split()), place, line_of(section, n)
+    for number, table in enumerate(document.get("tables") or [], 1):
+        where = table.get("source_location") or {}
+        for row in table.get("rows") or []:
+            at = row.get("source_location") or {}
+            place = f"{page_name(where) + ', ' if where.get('page') else ''}Table {where.get('table') or number}, row {at.get('row') or '?'}"
+            yield " ".join(str(c.get("raw_value") or "") for c in row.get("cells") or []), place, row_of(row)
+
+
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def renumbered(text: str, old: float, new: float) -> str:
+    """The text with one figure in place of another, written the way the first one was ("Rs 4,25,000.00 Dr" keeps its mark and decimals)."""
+    def write(m: re.Match) -> str:
+        if abs((num(m.group()) or 0) - abs(old)) > 0.005:
+            return m.group()
+        decimals = 2 if "." in m.group() or new != int(new) else 0
+        return f"{abs(new):,.{decimals}f}" if "," in m.group() or decimals else f"{abs(new):.0f}"
+    return NUMBER.sub(write, text)
+
+
+def put_right(name: str, document: dict[str, Any], corrected: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """A copy of the document with the auditor's own figures; the client's file stays as it is. A line that stands in the text and
+    again in a table is changed in both, or the two would contradict each other."""
+    mine = [c for c in corrected if c["file"] == name and c.get("place")]
+    if not mine:
+        return document
+    document = copy.deepcopy(document)
+    for one in mine:
+        def words(text: str) -> list[str]:
+            return re.findall(r"[^\W\d_]+", text.casefold())
+        lines = list(places(document))
+        said = next((text for text, place, _ in lines if place == one["place"]), None)
+        for text, place, write in lines:
+            if said is not None and (place == one["place"] or words(text) == words(said) and words(said)):
+                old, new = float(one["old"]), float(one["new"])
+                write(partial(renumbered, old=old, new=new))
+    return document
 
 
 def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list[Any]]]], list[str]]:

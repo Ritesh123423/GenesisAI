@@ -23,7 +23,7 @@ import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from openpyxl import load_workbook
 
@@ -202,6 +202,8 @@ class Outcome:
     model: str = ""
     crosschecks: list[dict] = field(default_factory=list)
     procedures: list = field(default_factory=list)   # what the engine performed itself, with what each found
+    data: Any = None                                 # the inputs the procedures were performed on
+    placed: dict = field(default_factory=dict)       # (sheet, row) of the workbook -> (procedure, its row, its headings)
     casting: list[dict] = field(default_factory=list)
     unused: list[str] = field(default_factory=list)  # attached files that none of the checks could use
     attempts: int = 0
@@ -371,7 +373,7 @@ def _sandboxed(code: str, folder: Path) -> tuple[bool, str]:
     return done.returncode == 0, (done.stdout if done.returncode == 0 else done.stderr)[-3000:]
 
 
-def _add_procedures(path: Path | None, found: list, data: Inputs) -> Path:
+def _add_procedures(path: Path | None, found: list, data: Inputs, placed: dict | None = None) -> Path:
     """Write the procedures that fit the files as the first sheet of the working paper (a new one when ``path`` is
     None). The engine performs and writes them, so they never depend on the model getting them right."""
     from .wp import Book
@@ -382,14 +384,21 @@ def _add_procedures(path: Path | None, found: list, data: Inputs) -> Path:
     else:
         b, path = Book(), path or Path(tempfile.mkdtemp(prefix="workpaper_")) / "workpaper.xlsx"
     if found:
-        b.new_sheet("Procedures", ["K G Somani & Co LLP", "Chartered Accountants", data.client, data.period,
-                                   "Audit procedures performed on the files provided"], first=True)
-        for p in found:
-            b.procedure(p)
-        b.sign_off()
-        b.book.active = 0
+        write_procedures(b, found, data, placed)
     b.save(str(path))
     return path
+
+
+def write_procedures(b: Any, found: list, data: Inputs, placed: dict | None = None) -> None:
+    """The sheet "Procedures" as the first of the workbook ``b`` (wp.Book); ``placed`` notes where each row went."""
+    b.new_sheet("Procedures", ["K G Somani & Co LLP", "Chartered Accountants", data.client, data.period,
+                               "Audit procedures performed on the files provided"], first=True)
+    for p in found:
+        first, _ = b.procedure(p)
+        if placed is not None:
+            placed.update({(b.sheet.title, first + n): (p, row, p.columns) for n, row in enumerate(p.rows)})
+    b.sign_off()
+    b.book.active = 0
 
 
 def _basic_faults(result: Path) -> list[str]:

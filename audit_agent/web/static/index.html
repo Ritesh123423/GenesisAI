@@ -11472,7 +11472,7 @@ function downloadCard(itemOrName, maybeUrl) {
     item.size_bytes != null ? Fmt.bytes(item.size_bytes) : '',
   ].filter(Boolean).join(' · ');
 
-  const el = h(`<div class="upload-item" data-state="${isErr ? 'err' : (isBusy ? 'busy' : 'done')}" data-artifact-id="${esc(item.artifact_id || '')}" data-report-filename="${esc(name)}" style="max-width:760px;gap:10px;align-items:center">
+  const el = h(`<div class="upload-item" data-state="${isErr ? 'err' : (isBusy ? 'busy' : 'done')}" data-artifact-id="${esc(item.artifact_id || '')}" data-artifact-sha="${esc(item.sha256 || '')}" data-report-filename="${esc(name)}" style="max-width:760px;gap:10px;align-items:center">
       <span class="file-icon" data-ext="${esc(Fmt.ext(name))}">${esc(ext.slice(0, 4))}</span>
       <span class="u-col u-grow" style="min-width:0;gap:2px">
         <span class="u-truncate u-strong">${esc(name)}</span>
@@ -11508,7 +11508,7 @@ function reportArtifacts(data) {
     const idx = artifact_id
       ? found.findIndex(x => x.artifact_id === artifact_id)
       : found.findIndex(x => !x.artifact_id && x.filename === filename);
-    const entry = { artifact_id, filename, url, label, kind, size_bytes, status, error };
+    const entry = { artifact_id, filename, url, label, kind, size_bytes, status, error, sha256: item.sha256 || '' };
     if (idx >= 0) found[idx] = entry; else found.push(entry);
   };
   if (!data || typeof data !== 'object') return found;
@@ -11534,8 +11534,14 @@ function appendReportArtifactCards(host, data) {
          || cards.find(el => !el.getAttribute('data-artifact-id') && (el.dataset.state === 'busy' || el.dataset.state === 'err') && el.getAttribute('data-report-filename') === item.filename))
       : cards.find(el => !el.getAttribute('data-artifact-id') && el.getAttribute('data-report-filename') === item.filename);
     const nextCard = downloadCard(item);
-    if (prev) {
-      prev.replaceWith(nextCard);
+    const held = prev && prev.getAttribute('data-artifact-sha');
+    const busy = cards.find(el => el !== prev && !el.getAttribute('data-artifact-id') && el.dataset.state === 'busy' && el.getAttribute('data-report-filename') === item.filename);
+    const moved = held && item.sha256 && held !== item.sha256;   // a corrected workbook: its card goes to the newest message
+    if (moved) prev.remove();
+    const place = moved ? busy : prev;
+    if (busy && busy !== place) busy.remove();
+    if (place) {
+      place.replaceWith(nextCard);
       return;
     }
     host.appendChild(nextCard);

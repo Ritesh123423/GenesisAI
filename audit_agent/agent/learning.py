@@ -23,6 +23,13 @@ _APPROVE = re.compile(r"^(?:yes\b[,\s]*)?(?:(?:approve|save|remember|confirm)(?:
 _REJECT = re.compile(r"^(?:no\b[,\s]*)?(?:(?:reject|cancel|discard|do not|don'?t)(?:\s+(?:save|remember))?(?:\s+(?:it|this|that))?)?[.!\s]*$", re.I)
 _LIST = re.compile(r"\bwhat\b[^?.!]{0,30}\b(?:learn(?:ed|t)|remember(?:ed)?)\b|\b(?:show|list)\b[^?.!]{0,20}\blessons?\b", re.I)
 _FORGET = re.compile(r"^\s*(?:please\s+)?(?:forget|delete|remove)\s+lesson\s*#?\s*(\d+)\b", re.I)
+
+
+def is_teaching(message: str) -> bool:
+    """Whether a message is about what to remember: a standing instruction, or the list of lessons."""
+    return bool(_STANDING.search(message) or _LIST.search(message) or _FORGET.search(message))
+
+
 _CLAUSE = r"\bclause\s+(\d{1,2}(?:\.\d{1,3})*)"
 _RECATEGORISE = [re.compile(p, re.I) for p in (
     rf"\b(?:categori[sz]e|classify|mark|treat)\s+{_CLAUSE}\s+(?:as|under)\s+(.+)",

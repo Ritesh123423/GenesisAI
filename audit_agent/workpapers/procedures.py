@@ -557,6 +557,11 @@ _NOT_SIGNED = re.compile(r"difference|variance|diff\b|change|net\s+movement|gain
 _AGE_DATE = re.compile(r"last|movement|receipt|due|invoice|bill|grn|issue|advance|since|outstanding\s+from|date\s+of\s+advance", re.I)
 
 
+def _number_of(row: dict[str, Any]) -> Any:
+    """The row of the client's sheet a line of the matrix below was read from."""
+    return row["_record"].get("_row")
+
+
 def _matrix(t: Table, columns: list[str]) -> list[dict[str, float]]:
     out = []
     for r in t.records:
@@ -690,7 +695,8 @@ def _relations(t: Table, columns: list[str]) -> list[dict]:
         if vector is not None and not reduce(vector):
             return  # implied by the relations already found
         good, bad, expected = test(target, group, fn)
-        active = good + len(bad)  # rows that carry figures: a nil line neither keeps nor breaks a relation
+        counted = [r for r in bad if _number_of(r) not in t.corrected_rows]   # one corrected figure must not make a rule of the listing disappear
+        active = good + len(counted)  # rows that carry figures: a nil line neither keeps nor breaks a relation
         share = 0.75 if active <= 20 else 0.85 if active <= 40 else 0.9
         if good < 3 or good < share * active:
             return
@@ -700,7 +706,7 @@ def _relations(t: Table, columns: list[str]) -> list[dict]:
         material = lambda r, c: abs(r[c]) > 1.0 + 1e-6 * abs(r[target])
         terms = [list(group)] if vector is None else [[c] for c in group]
         for term in terms + [[target]]:
-            where = [r for r in rows if all(material(r, c) for c in term)]
+            where = [r for r in rows if all(material(r, c) for c in term) and _number_of(r) not in t.corrected_rows]
             if len(where) < 2 or sum(id(r) not in failed for r in where) < share * len(where):
                 return
         if vector is not None:
@@ -717,7 +723,7 @@ def _relations(t: Table, columns: list[str]) -> list[dict]:
                     return
         related = [x for x in found if x["columns"] & cols]
         if related:
-            fine = [r for r in bad if all(id(r) not in x["failed"] for x in related)]
+            fine = [r for r in counted if all(id(r) not in x["failed"] for x in related)]
             if len(fine) > max(2, 0.01 * len(rows)):
                 return  # fails on rows that every related relation explains: a coincidence
         if vector is not None:

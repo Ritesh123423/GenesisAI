@@ -16,6 +16,7 @@ import re
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -108,7 +109,6 @@ class Review(Outcome):
     parts: list[Part] = field(default_factory=list)
     gaps: list[Gap] = field(default_factory=list)
     groups: dict[str, list[Procedure]] = field(default_factory=dict)   # key of CATALOGUE -> results
-    data: Any = None
     limits: Any = None
     asked_for: str = ""
     client: str = ""
@@ -201,6 +201,7 @@ class _Reader:
             return
         if self._copy_of(_payload_key(payload), name):
             return
+        payload = documents.put_right(name, payload, self.data.corrected)
         self.review.gaps += [Gap("Reading the whole file", name, why) for why in documents.not_read(payload)]
         self.papers.append((name, {**payload, "_type": str((payload.get("metadata") or {}).get("document_type") or paper.get("type") or "")}))
 
@@ -380,13 +381,13 @@ def _records(t: Table) -> list[dict[str, Any]]:
     return [{**{k: v for k, v in r.items() if k != "_row"}, "__source_row__": r["_row"]} for r in t.records]
 
 
-def _layout_of(t: Table, paths: dict[str, Path]) -> list[dict[str, Any]]:
+def _layout_of(t: Table, paths: dict[str, Path], data: Inputs) -> list[dict[str, Any]]:
     """A listing's entries as the bank reconciliation reads them (its own reader knows amounts with a Dr/Cr mark); the plain table otherwise."""
     from audit_agent.tools import bank_books
     path = paths.get(t.source)
     if path is not None:
         try:
-            read = bank_books.read_any_layout(path, t.name if path.suffix.lower() in (".xlsx", ".xlsm") else None)
+            read = bank_books.read_any_layout(path, t.name if path.suffix.lower() in (".xlsx", ".xlsm") else None, partial(data.put_right, t.source, t.name))
         except Exception:
             read = None
         if read and read.get("records"):
@@ -402,7 +403,7 @@ def _bank(review: Review, data: Inputs, parts: list[Part], paths: dict[str, Path
     for part in parts:
         if not isinstance(part.item, Table) or part.kind not in ("bank statement", "general ledger", "bank or cash book", "listing"):
             continue
-        records = _layout_of(part.item, paths)
+        records = _layout_of(part.item, paths, data)
         top = " ".join(str(v) for row in (data.sheets.get((part.file, part.name)) or [])[:8] for v in row if v not in (None, ""))
         side = {"bank statement": "bank_statement", "general ledger": "book"}.get(part.kind) or bank_books.role_of(f"{part.file} {part.name}", records) or bank_books.side_named(top)
         if part.kind == "listing" and not (side and bank_books.fields_look_usable(records)):
@@ -664,21 +665,8 @@ class _Places:
 
     def __init__(self, name: str, payload: dict[str, Any]) -> None:
         self.name = name
-        self.lines: list[tuple[str, str]] = []
         self.has_dates = any(sum(any(_date(c.get("raw_value")) for c in r.get("cells") or []) for r in t.get("rows") or []) >= 3 for t in payload.get("tables") or [])
-        for section in payload.get("sections") or []:
-            at = section.get("source_location") or {}
-            if at.get("kind") == "ocr_line":
-                continue
-            for n, line in enumerate(str(section.get("text") or "").splitlines(), 1):
-                place = f"{documents.page_name(at)}, line {n}" if at.get("page") else f"Paragraph {at['paragraph']}" if at.get("paragraph") else f"line {n}"
-                self.lines.append((" ".join(line.split()), place))
-        for number, table in enumerate(payload.get("tables") or [], 1):
-            where = table.get("source_location") or {}
-            for row in table.get("rows") or []:
-                at = row.get("source_location") or {}
-                place = f"{documents.page_name(where) + ', ' if where.get('page') else ''}Table {where.get('table') or number}, row {at.get('row') or '?'}"
-                self.lines.append((" ".join(str(c.get("raw_value") or "") for c in row.get("cells") or []), place))
+        self.lines = [(text, place) for text, place, _ in documents.places(payload)]
 
     def find(self, *values: Any, most: int = 2) -> str:
         """The first places that hold one of these, as a source reference; the document as a whole when none does."""
@@ -853,14 +841,14 @@ def _attempt(review: Review, what: str, step: Callable[..., Any], *args: Any, de
 
 
 def perform(ask: Any, files: Sequence[tuple[Path, str]], papers: Sequence[dict[str, Any]] = (), left_out: Sequence[dict[str, str]] = (),
-            log: Callable[[str], None] = lambda _: None, missing: Callable[[Review], list[str]] | None = None) -> Review | None:
+            log: Callable[[str], None] = lambda _: None, missing: Callable[[Review], list[str]] | None = None, corrected: Sequence[dict[str, Any]] = ()) -> Review | None:
     """Everything that can be tested in these files, tested; None when they hold nothing any check is for (a memo, a photo).
 
     ``ask`` is task_router.FullReview; ``files`` the spreadsheets; ``papers`` every attached file as the document reader gave it;
     ``left_out`` what an archive held that cannot be used; ``missing`` gives the last word on what the reply will call missing, so that
-    the workbook and the chat say the same."""
+    the workbook and the chat say the same; ``corrected`` the figures the auditor put right in the working paper."""
     review = Review(limits=ask.limits or analytical.Limits(), asked_for=ask.own)
-    data = review.data = Inputs(None)
+    data = review.data = Inputs(None, corrected)
     data.by_file, data.period_given, data.start_given = True, ask.period_end, ask.period_start
     data.request = " ".join(_METHOD.findall(ask.own))   # the only words of the message that change how a check is done
     reader = _Reader(review, data)
@@ -906,7 +894,7 @@ def perform(ask: Any, files: Sequence[tuple[Path, str]], papers: Sequence[dict[s
         team = [(k, p) for k, p in team if not (k == "reconciliation" and isinstance(p.table, tuple) and frozenset(map(id, p.table)) in both)]
     wages = {id(p.item) for p in review.parts if p.kind == "salary register"}
     team = [(k, p) for k, p in team if not (k == "listing" and id(p.table) in wages)]  # the largest salaries are no balances to follow up
-    size = _SAMPLE.search(ask.own)
+    size = next(iter([*_SAMPLE.finditer(ask.own)][::-1]), None)   # the size said last
     results += team + bank + finance + _attempt(
         review, "Unusual entries, sample and control totals", _on_listings, [p for p in review.parts if isinstance(p.item, Table)], int(size.group(1) or size.group(2)) if size else None, default=[])
     for key, _, _, _ in CATALOGUE:
@@ -1031,15 +1019,8 @@ def reply(review: Review, most: int = 3) -> str:
     """What was found, for the chat: the counts, the main matters of each check, and the limits used."""
     count = len(review.files)
     lines = [f"**Full review of {count} file{'s' if count != 1 else ''}: {len(review.procedures)} check{'s' if len(review.procedures) != 1 else ''} made, {review.matters} matter{'s' if review.matters != 1 else ''} to follow up.**"]
-    for key, found in review.groups.items():
-        matters = [f for p in found for f in p.findings if is_matter(f)]
-        if not matters:
-            continue
-        units = {str(p.figures["unit"]) for p in found if p.figures.get("unit")}
-        lines.append(f"\n**{SHEET[key]}** ({len(matters)}{', ' + units.pop() if len(units) == 1 else ''})")
-        lines += [f"- {_short(f)}" for f in matters[:most]]
-        if len(matters) > most:
-            lines.append(f"- … and {len(matters) - most} more in the workbook.")
+    for key in review.groups:
+        lines += matters_of(review, key, most)
     clean = [SHEET[key] for key, found in review.groups.items() if key not in ("control", "sample", "unusual") and not any(is_matter(f) for p in found for f in p.findings) and not any(not isinstance(w, Absent) for p in found for w in p.unable.values())]
     if clean:
         lines.append(f"\n**Nothing wrong found in:** {', '.join(clean)}.")
@@ -1056,6 +1037,17 @@ def reply(review: Review, most: int = 3) -> str:
     if notes:
         lines.append("\n" + " ".join(notes))
     return "\n".join(lines)
+
+
+def matters_of(review: Review, key: str, most: int = 3) -> list[str]:
+    """The heading and the first matters of one check, for the chat; nothing when it found none."""
+    found = review.groups[key]
+    matters = [f for p in found for f in p.findings if is_matter(f)]
+    if not matters:
+        return []
+    units = {str(p.figures["unit"]) for p in found if p.figures.get("unit")}
+    lines = [f"\n**{SHEET[key]}** ({len(matters)}{', ' + units.pop() if len(units) == 1 else ''})", *(f"- {_short(f)}" for f in matters[:most])]
+    return lines + ([f"- … and {len(matters) - most} more in the workbook."] if len(matters) > most else [])
 
 
 def _short(text: str, most: int = 260) -> str:

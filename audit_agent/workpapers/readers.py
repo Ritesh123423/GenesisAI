@@ -418,6 +418,7 @@ class Table:
     """Rows of records under a row of column headings, such as a debtor listing or a fixed asset register."""
 
     kind = "table"
+    corrected_rows: frozenset = frozenset()   # rows with a figure the auditor put right: tested like any other, but no evidence of how the client works
 
     def __init__(self, name: str, grid: list[list[Any]], header: int, source: str):
         self.name, self.source, self.header_row = name, source, header + 1
@@ -737,7 +738,8 @@ class Row:
 class Inputs:
     """Every statement and table found in the input files, and every row of every sheet for searching."""
 
-    def __init__(self, folder: str | Path | None = "inputs"):
+    def __init__(self, folder: str | Path | None = "inputs", corrected: Any = ()):
+        self.corrected = list(corrected)   # figures the auditor put right in the working paper; the client's file stays as it is
         self.statements: list[Statement] = []
         self.tables: list[Table] = []
         self.unread: list[str] = []
@@ -772,6 +774,7 @@ class Inputs:
 
     def add(self, source: str, name: str, grid: list[list[Any]], called: str = "") -> Any:
         """One sheet (or one table of a document) among the inputs: read as a statement, as a table, or listed as unread."""
+        self.put_right(source, name, grid)
         self.sheets[(source, name)] = grid
         found = read_sheet(name, grid, source)
         if found is None:
@@ -779,8 +782,16 @@ class Inputs:
         elif isinstance(found, Statement):
             self.statements.append(found)
         else:
+            found.corrected_rows = frozenset(int(c["row"]) for c in self.corrected if c["file"] == source and c.get("sheet") == name)
             self.tables.append(found)
         return found
+
+    def put_right(self, source: str, name: str, grid: list[list[Any]]) -> None:
+        """The auditor's own figures in place of the client's, in the copy that is read here."""
+        for one in self.corrected:
+            row, col = int(one.get("row") or 0), int(one.get("col") or 0)
+            if one["file"] == source and one.get("sheet") == name and 0 < row <= len(grid) and 0 < col <= len(grid[row - 1]):
+                grid[row - 1][col - 1] = one["new"]
 
     @property
     def client(self) -> str:

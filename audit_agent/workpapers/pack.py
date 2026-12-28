@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Sequence
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -20,7 +20,7 @@ from openpyxl.utils import get_column_letter
 from .procedures import EXCEPTION_COLUMNS, Procedure
 from .readers import num
 
-INDEX, NOT_DONE = "Index", "Not done and why"
+INDEX, NOT_DONE, LOG = "Index", "Not done and why", "Revision log"
 _LINE = Side(style="thin", color="B8C0CC")
 _BOX = Border(left=_LINE, right=_LINE, top=_LINE, bottom=_LINE)
 _HEAD, _FLAG, _OPEN = PatternFill("solid", fgColor="1F2A44"), PatternFill("solid", fgColor="FFF2CC"), PatternFill("solid", fgColor="FBE5E1")
@@ -36,7 +36,7 @@ class Sources:
 
     def __init__(self, review: Any) -> None:
         self.grids = review.data.sheets
-        files = sorted({source for source, _ in self.grids} | {p.file for p in review.parts}, key=len, reverse=True)
+        files = sorted({source for source, _ in self.grids} | {p.file for p in getattr(review, "parts", ())}, key=len, reverse=True)
         self.split = re.compile(r";\s+(?=(?:" + "|".join(map(re.escape, files)) + r") › )") if files else re.compile(r"(?!)")
 
     def _place(self, source: str, sheet: str, row: int) -> str:
@@ -101,8 +101,8 @@ class Sources:
 # ------------------------------------------------------------------------------------------ writing
 
 class _Page:
-    def __init__(self, book: Workbook, name: str) -> None:
-        self.sheet = book.create_sheet(name)
+    def __init__(self, book: Workbook, name: str, at: int | None = None) -> None:
+        self.sheet = book.create_sheet(name, at)
         self.row = 1
         self.sheet.sheet_view.showGridLines = False
         self.widths: dict[int, float] = {}
@@ -178,7 +178,10 @@ def _with_sources(rows: list[list[Any]], width: int, sources: Sources) -> list[l
     return out
 
 
-def _procedure(page: _Page, p: Procedure, sources: Sources) -> None:
+Placed = dict[tuple[str, int], tuple[Procedure, Any, list[str]]]
+
+
+def _procedure(page: _Page, p: Procedure, sources: Sources, placed: Placed) -> None:
     page.line(p.title, bold=True, size=12)
     held = p.table if isinstance(p.table, tuple) else (p.table,)
     names = [f"{t.source} › {t.name.strip()}" for t in held if t is not None and hasattr(t, "source")]
@@ -207,11 +210,13 @@ def _procedure(page: _Page, p: Procedure, sources: Sources) -> None:
         flag = p.columns.index("Flag") if "Flag" in p.columns else None
         rows = _with_sources(p.rows, width, sources)
         fills = {n: _FLAG for n, r in enumerate(rows) if flag is not None and str(r[flag] or "").startswith("Above")}
-        page.table([*p.columns, *SOURCE_COLUMNS], rows, fills)
+        first, _ = page.table([*p.columns, *SOURCE_COLUMNS], rows, fills)
+        placed.update({(page.sheet.title, first + n): (p, row, p.columns) for n, row in enumerate(p.rows)})
     if p.exceptions:
         page.row += 1
         page.line(f"Every exception ({len(p.exceptions)})", bold=True)
-        page.table([*EXCEPTION_COLUMNS, *SOURCE_COLUMNS], _with_sources(p.exceptions, len(EXCEPTION_COLUMNS), sources))
+        first, _ = page.table([*EXCEPTION_COLUMNS, *SOURCE_COLUMNS], _with_sources(p.exceptions, len(EXCEPTION_COLUMNS), sources))
+        placed.update({(page.sheet.title, first + n): (p, row, EXCEPTION_COLUMNS) for n, row in enumerate(p.exceptions)})
     page.row += 2
 
 
@@ -222,26 +227,87 @@ def is_matter(finding: str) -> bool:
 
 def write(review: Any, path: Path, missing: Callable[[], list[str]]) -> list[str]:
     """Write the pack to ``path`` and read it again. Returns what is wrong with it: nothing, when all is well."""
-    from .full_review import SHEET, WHAT
     book = Workbook()
     book.remove(book.active)
-    sources = Sources(review)
-    index = _Page(book, INDEX)
-    for key, found in review.groups.items():
-        page = _Page(book, SHEET[key])
-        page.line(SHEET[key], bold=True, size=14)
-        page.line(" · ".join(x for x in (review.client, review.period) if x) or "Client files", colour="5B6470")
-        page.put(1, "Back to the index", link=INDEX)
-        page.row += 2
-        for p in found:
-            _procedure(page, p, sources)
-        page.finish()
-    _not_done(_Page(book, NOT_DONE), review)
-    _index(index, review, missing(), SHEET, WHAT)
+    review.placed.clear()
+    write_sheets(book, review, review.groups, missing)
     book.active = 0
     book.save(path)
     review.sheets, review.sections = book.sheetnames, []
-    return check(path, review, sources)
+    return check(path, review, Sources(review))
+
+
+def write_sheets(book: Workbook, review: Any, keys: Iterable[str], missing: Callable[[], list[str]] | None) -> list[str]:
+    """Write the sheets of these checks into the workbook, each in the place of the sheet it replaces or in the order of the catalogue. With
+    ``missing`` the index and the sheet of what was not done are written as well. Returns the names of the sheets written."""
+    from .full_review import SHEET, WHAT
+    order, sources, written = [INDEX, *SHEET.values()], Sources(review), []
+
+    def place(name: str) -> _Page:
+        at = len(book.sheetnames)
+        if name in book.sheetnames:
+            at = book.sheetnames.index(name)
+            book.remove(book[name])
+        elif name == INDEX:
+            at = 0
+        elif name in order:
+            before = [book.sheetnames.index(n) for n in order[:order.index(name)] if n in book.sheetnames]
+            at = max(before) + 1 if before else at
+        written.append(name)
+        return _Page(book, name, at)
+    for key in keys:
+        page = place(SHEET[key])
+        for spot in [s for s in review.placed if s[0] == SHEET[key]]:
+            del review.placed[spot]
+        page.line(SHEET[key], bold=True, size=14)
+        page.line(" · ".join(x for x in (review.client, review.period) if x) or "Client files", colour="5B6470")
+        if missing or INDEX in book.sheetnames:
+            page.put(1, "Back to the index", link=INDEX)
+        page.row += 2
+        for p in review.groups[key]:
+            _procedure(page, p, sources, review.placed)
+        page.finish()
+    if missing:
+        _not_done(place(NOT_DONE), review)
+        _index(place(INDEX), review, missing(), SHEET, WHAT)
+    return written
+
+
+LOG_COLUMNS = ["No.", "Date", "What you said", "What changed", "Where", "Old value", "New value"]
+
+
+def read_log(book: Workbook, name: str = LOG) -> list[list[Any]]:
+    """The lines of the revision log as they stand in the workbook."""
+    if name not in book.sheetnames:
+        return []
+    rows = [[c for c in row[:len(LOG_COLUMNS)]] for row in book[name].iter_rows(values_only=True)]
+    first = next((n for n, r in enumerate(rows) if list(r) == LOG_COLUMNS), len(rows))
+    return [list(r) for r in rows[first + 1:] if any(v not in (None, "") for v in r)]
+
+
+def write_log(book: Workbook, lines: Sequence[Sequence[Any]]) -> None:
+    """The revision log, always the last sheet: every line there was, and the new ones. A line that was written is never changed."""
+    held = [*read_log(book), *map(list, lines)]
+    if LOG in book.sheetnames:
+        book.remove(book[LOG])
+    page = _Page(book, LOG)
+    page.line(LOG, bold=True, size=14)
+    page.line("Every change made to this workbook after it was first written. The client's own files are never changed.", colour="5B6470")
+    if INDEX in book.sheetnames:
+        page.put(1, "Back to the index", link=INDEX)
+        page.row += 1
+    page.row += 1
+    page.table(LOG_COLUMNS, [[n, *line[1:]] for n, line in enumerate(held, 1)], counts=(1,))
+    page.finish()
+    page.sheet.freeze_panes = f"A{page.row - len(held)}"
+    if INDEX in book.sheetnames:
+        index = book[INDEX]
+        last = next((c.row for c in index["A"] if c.value == NOT_DONE and c.hyperlink), None)
+        if last and index.cell(last + 1, 1).value in (None, "", LOG):
+            home = _Page.__new__(_Page)
+            home.sheet, home.row, home.widths = index, last + 1, {}
+            home.put(1, LOG, link=LOG)
+            home.put(2, f"{len(held)} line(s)")
 
 
 def _index(page: _Page, review: Any, left: list[str], sheet: dict[str, str], what: dict[str, str]) -> None:
@@ -277,7 +343,7 @@ def _index(page: _Page, review: Any, left: list[str], sheet: dict[str, str], wha
     page.row += 1
     page.put(1, NOT_DONE, link=NOT_DONE)
     page.put(2, f"{len(review.gaps)} line(s)")
-    page.row += 2
+    page.row += 3   # the line between is for the revision log
     for c, role in enumerate(("Prepared by", "Reviewed by"), 1):
         page.put(c, role, bold=True)
         page.put(c, "Name:", row=page.row + 1)

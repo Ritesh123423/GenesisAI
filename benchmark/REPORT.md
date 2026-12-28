@@ -119,5 +119,6 @@ Small faults that remain: one item name on the scan is read as "Spring. washers"
 - The "after" replies were read in full once. Later runs on the final code gave word for word the same replies, apart from the running number of the reconciliation.
 - The files are clean compared with real ones: one good scan, small tables, no passwords, no handwriting. Real client files will be harder.
 - It calls the same addresses as the page but does not click through the page itself.
+- Until 29 December 2026 the questions were sent without the preferences the page adds to every message. In the real page that text marked some finished checks "Not finished"; it is now kept apart from the request. The benchmark sends it since then, with the same 55 of 55 points.
 - Useful lives and rates in the checks (Schedule II, PF, ESI, section 40A(3)) are those built into the program or stated in the client's own rules sheet.
   Confirm them for the year under audit.

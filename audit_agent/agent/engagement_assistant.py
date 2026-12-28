@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from audit_agent.agent import answering, completion, context_budget, data_tools, events, orchestrator, retrieval, task_router
-from audit_agent.agent import capabilities, chat_inputs, learning
+from audit_agent.agent import capabilities, chat_inputs, learning, paper_corrections
 from audit_agent.finance import chat as finance_chat
 from audit_agent.data import planner as data_planner
 from audit_agent.agent.loop import AuditAgent
@@ -28,7 +28,7 @@ from audit_agent.agent.ollama_client import OllamaError
 from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
 from audit_agent.tools import bank_books, formats, loan_review
 from audit_agent.tools.registry import AuditToolRegistry, ToolSpec
-from audit_agent.workpapers import asked
+from audit_agent.workpapers import asked, revision
 
 
 class ScopedAssistantError(Exception):
@@ -770,7 +770,10 @@ class EngagementAssistantService:
             raise ScopedAssistantError(400, "The selected assistant capability is invalid.")
         if preferences is not None and not isinstance(preferences, dict):
             raise ScopedAssistantError(400, "preferences must be an object.")
-        style = self.STYLE_PREFERENCES.get(str((preferences or {}).get("style") or ""), "")
+        style = " ".join(x for x in (self.STYLE_PREFERENCES.get(str((preferences or {}).get("style") or ""), ""), task_router.page_preferences(prompt)) if x)
+        prompt = task_router.typed(prompt)   # from here on only the user's own words; the page's preferences go to the model alone
+        if not prompt:
+            raise ScopedAssistantError(400, "Enter a message for the assistant.")
         if evidence_ids is None:
             evidence_ids = []
         if not isinstance(evidence_ids, list) or any(not isinstance(item, str) for item in evidence_ids):
@@ -889,7 +892,8 @@ class EngagementAssistantService:
 
     def run_turn(self, prepared: PreparedTurn, prompt: str,
                  emit: Callable[[str, dict[str, Any]], None]) -> None:
-        prepared.work = completion.Work(request=prompt.strip())
+        prompt = task_router.typed(prompt)
+        prepared.work = completion.Work(request=prompt)
 
         def settle(payload: dict[str, Any]) -> dict[str, Any]:
             settled = completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids))
@@ -953,6 +957,11 @@ class EngagementAssistantService:
         prepared.add_event("user", {"prompt": prompt.strip(), "evidence": references})
         stream.publish("clarity", clarity)
 
+        if learning.is_teaching(prompt) and self._learn(prepared, prompt, references, stream):   # "always …", "forget lesson 1"
+            return
+        if paper_corrections.run(self, prepared, prompt, references, stream):   # "make the header blue", "row 12 should be 4,52,000"
+            return
+        prepared.session.pop("pending_correction", None)   # the user went on to something else
         if self._learn(prepared, prompt, references, stream) or self._answer_directly(prepared, prompt, references, stream):
             return
 
@@ -1022,7 +1031,10 @@ class EngagementAssistantService:
     _OLD_DATA_WORKPAPER = re.compile(r"data\s+(?:quality|profile|workpaper)|column\s+profile|clean(?:ed|se)?\s+data", re.I)
 
     def _model_workpaper_files(self, prepared: PreparedTurn) -> list[tuple[Path, str]]:
-        chosen = set(prepared.turn_evidence_ids)
+        return self._spreadsheets(prepared, set(prepared.turn_evidence_ids))
+
+    @staticmethod
+    def _spreadsheets(prepared: PreparedTurn, chosen: set[str]) -> list[tuple[Path, str]]:
         rows = [r for r in prepared.inventory if r["id"] in chosen and r.get("file")]
         return [(Path(prepared.workspace) / r["file"], r["filename"]) for r in rows
                 if Path(str(r["file"])).suffix.lower() in (".xlsx", ".xlsm", ".csv")]
@@ -1406,7 +1418,8 @@ class EngagementAssistantService:
             self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream)
             return True
         named = next((p for p in outcome.procedures if p.kind not in ("contents", "invoice")), outcome.procedures[0])
-        files_out = self._publish_workpaper(prepared, prompt, outcome, stream, named.title.split(":")[0], "workpapers.procedures")
+        files_out = self._publish_workpaper(prepared, prompt, outcome, stream, named.title.split(":")[0], "workpapers.procedures",
+                                            revision.fresh("checks", prompt.strip(), prepared.turn_evidence_ids, partly))
         ready = bool(files_out and files_out[0]["status"] == "READY")
         text += "\n\nEvery row that was tested is in the attached working paper." if ready else f"\n\n**File not created:** {files_out[0]['error'] if files_out else 'the working paper could not be saved'}"
         self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream, extra={"artifacts": files_out})
@@ -1465,7 +1478,8 @@ class EngagementAssistantService:
         stream.publish("tool_start", {"step": 1, "tool": "audit_procedures", "arguments": {"files": [r["filename"] for r in rows], "full_review": True}})
         stream.publish("tool_result", {"step": 1, "ok": True, "tool": "audit_procedures", "preview": {"procedures": [p.title for p in review.procedures], "matters": review.matters}})
         text = full_review.reply(review)
-        files_out = self._publish_workpaper(prepared, prompt, review, stream, "Audit working papers", "workpapers.full_review")
+        files_out = self._publish_workpaper(prepared, prompt, review, stream, "Audit working papers", "workpapers.full_review",
+                                            paper_corrections.state_of_review(prompt.strip(), prepared.turn_evidence_ids))
         prepared.work = self._work_of_review(prepared, ask, review)
         unread = [g.file.split(" › ")[0] for g in review.open]
         kinds = {name: {p.kind for p in review.parts if p.file == name and p.kind} for name in review.files if name not in unread}
@@ -1524,12 +1538,16 @@ class EngagementAssistantService:
                 out += [{**x, "in": "email" if formats.kind(str(item.get("extension"))) == "email" else "zip"} for x in (item.get("metadata") or {}).get("left_out") or []]
         return out
 
-    def _publish_workpaper(self, prepared: PreparedTurn, prompt: str, outcome: Any, stream: events.EventStream, title: str, generator: str) -> list[dict[str, Any]]:
+    def _publish_workpaper(self, prepared: PreparedTurn, prompt: str, outcome: Any, stream: events.EventStream, title: str, generator: str,
+                           state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """``state``: what a later correction needs to run the checks of this workbook again (paper_corrections.py)."""
         from audit_agent.output import model as output_model
         record = data_tools.make_artifact(
             self, prepared, stream, filename=f"{output_model.slug(title, 'workpaper')}.xlsx", file_type="xlsx", kind="workpaper", description=prompt.strip()[:300],
             writer=lambda target: shutil.copyfile(outcome.path, target), generator=generator)
         files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
+        if state and files_out[0]["status"] == "READY":
+            paper_corrections.remember(prepared, files_out[0], state)
         shutil.rmtree(outcome.path.parent, ignore_errors=True)
         return files_out
 

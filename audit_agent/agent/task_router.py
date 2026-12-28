@@ -29,7 +29,7 @@ _CAPABILITY_PREFIXES = (
     ("audit sampling:", "sampling"),
 )
 _GLUED_POLITE = re.compile(r"\b(files?|documents?|reports?|docx|pdf|csv|xlsx|excel|word|summary)(please|pls|plz|thanks|thankyou)\b", re.IGNORECASE)
-_PREFERENCE_BLOCK = re.compile(r"\n\s*\[response preferences:.*\]\s*\Z", re.IGNORECASE | re.DOTALL)
+_PREFERENCE_BLOCK = re.compile(r"\n\s*\[response preferences:(.*)\]\s*\Z", re.IGNORECASE | re.DOTALL)
 
 _POLITE = capabilities.POLITE
 _QUESTION_START = re.compile(
@@ -232,9 +232,20 @@ class TaskPlan:
                 "overridden": overridden, "reason": reason}
 
 
+def typed(prompt: str) -> str:
+    """What the user typed, without the preferences the page adds to every message ("… Engagement context: … FY 2026 Q3")."""
+    return _PREFERENCE_BLOCK.sub("", prompt or "").strip()
+
+
+def page_preferences(prompt: str) -> str:
+    """The preferences the page added: how the model should word its answer, never part of the request."""
+    m = _PREFERENCE_BLOCK.search(prompt or "")
+    return " ".join(m.group(1).split()) if m else ""
+
+
 def split_prompt(prompt: str) -> tuple[str, str | None]:
     """Remove interface additions; return the user's words and any capability prefix."""
-    text = _PREFERENCE_BLOCK.sub("", prompt or "").strip()
+    text = typed(prompt)
     from audit_agent.agent import chat_inputs  # pasted rows are data, never a request: a party name in a row must not steer the routing
     text = chat_inputs.remove_tables(text)
     text = _GLUED_POLITE.sub(r"\1 \2", text)  # "word fileplease" is "word file please"
