@@ -959,7 +959,12 @@ class EngagementAssistantService:
 
         if self._run_checks(prepared, prompt, references, stream):
             return
+        everything = self._wants_full_review(prepared, prompt)
+        if everything and everything.strong and self._run_full_review(prepared, prompt, everything, references, stream):
+            return
         if self._wants_team_analysis(prepared, prompt) and self._run_team_analysis(prepared, prompt, references, stream):
+            return
+        if everything and not everything.strong and self._run_full_review(prepared, prompt, everything, references, stream):
             return
         if self._wants_assignment(prepared, prompt) and self._run_assignment(prepared, prompt, references, stream):
             return
@@ -1368,7 +1373,7 @@ class EngagementAssistantService:
         """Answer a request made only of pieces of audit work the procedures carry out themselves (workpapers/checks.py): no model.
         False (nothing said yet) when it asks for anything else, or for files these checks cannot work on. ``partly``: it does ask for
         something else, and no other engine takes it; the pieces that can be checked are checked, and the reply names the rest as missing."""
-        from audit_agent.workpapers import checks
+        from audit_agent.workpapers import checks, documents
 
         files = self._model_workpaper_files(prepared)
         chosen = set(prepared.turn_evidence_ids)
@@ -1391,6 +1396,10 @@ class EngagementAssistantService:
         stream.publish("tool_result", {"step": 1, "ok": True, "tool": "audit_procedures", "preview": {
             "procedures": [p.title for p in outcome.procedures], "matters": sum(len(p.findings) for p in outcome.procedures)}})
         self._declare(prepared, outcome)
+        used = [p for p in papers if p["name"] not in outcome.unused]
+        partly_read = {str(p["name"]): documents.not_read(p["payload"]) for p in used if not str(p["name"]).casefold().endswith((".xlsx", ".xlsm", ".csv", ".tsv"))}
+        prepared.work.faults += [f"the rest of {name}: {why}" for name, reasons in partly_read.items() for why in reasons]
+        references = self._as_read(references, {str(p["name"]): "" for p in used if not partly_read.get(str(p["name"]))}, [n for n, why in partly_read.items() if why])
         text = checks.reply(outcome.procedures)
         if outcome.unused:
             text += f"\n\nNot used for this: {', '.join(outcome.unused)}."
@@ -1403,6 +1412,96 @@ class EngagementAssistantService:
         text += "\n\nEvery row that was tested is in the attached working paper." if ready else f"\n\n**File not created:** {files_out[0]['error'] if files_out else 'the working paper could not be saved'}"
         self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream, extra={"artifacts": files_out})
         return True
+
+    def _wants_full_review(self, prepared: PreparedTurn, prompt: str) -> Any:
+        """The message read as "look at everything" (task_router.FullReview), or None. New limits alone ("flag above 5%") mean the review
+        that was made before, or one of every file, with those limits."""
+        found = task_router.full_review(prompt)
+        before = prepared.session.get("full_review")
+        limits = task_router.new_limits(prompt, again=bool(before)) if found is None else None
+        if limits is not None:
+            found = task_router.full_review(str(before or "Check everything"))
+            if found is not None:
+                found.limits, found.own = limits, f"{found.own}. {prompt.strip()}"
+        return found
+
+    def _run_full_review(self, prepared: PreparedTurn, prompt: str, ask: Any, references: list[dict[str, Any]], stream: events.EventStream) -> bool:
+        """Every check that fits the attached files, without the model (workpapers/full_review.py), in one workbook. The turn ends as completed only
+        when each check that applies was made. False (nothing said yet) when no file is attached, or none holds anything a check is for."""
+        from audit_agent.workpapers import full_review
+
+        chosen = set(prepared.turn_evidence_ids)
+        rows = [r for r in prepared.inventory if r["id"] in chosen and r.get("file")]
+        if not rows:
+            return False
+        papers = [{"name": r["filename"], "payload": r.get("document_payload") or {}, "type": r.get("document_type"), "problem": r.get("validation_error")} for r in rows]
+
+        def log(message: str) -> None:
+            if prepared.stop.is_set():
+                raise full_review.Stopped
+            stream.publish("status", {"phase": "workpaper", "message": message})
+
+        def missing(review: Any) -> list[str]:
+            prepared.work = self._work_of_review(prepared, ask, review)
+            return completion.missing(prepared.work)
+
+        try:
+            review = full_review.perform(ask, self._model_workpaper_files(prepared), papers, self._left_out_of_archives(prepared, rows), log, missing)
+        except full_review.Stopped:
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            self._finish_assistant_turn(prepared, "Stopped, as you asked. No file was created. Send the request again to start afresh.", "UNSUPPORTED", references, stream)
+            return True
+        except Exception as problem:  # said plainly; handing it to the model would hide that nothing was checked
+            logging.getLogger(__name__).exception("The full review could not be performed")
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            prepared.work.faults.append(f"the full review: it stopped with an error ({type(problem).__name__}: {str(problem)[:160]})")
+            self._finish_assistant_turn(prepared, "Nothing was checked and no file was created.", "PARTIAL", references, stream)
+            return True
+        if review is None:
+            return False
+        prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        prepared.session.pop("pending_plan", None)
+        # what later limits ("use 20% instead") are about: the request itself, not the limits sent after it
+        prepared.session["full_review"] = prompt.strip() if task_router.full_review(prompt) else prepared.session.get("full_review") or "Check everything"
+        stream.publish("tool_start", {"step": 1, "tool": "audit_procedures", "arguments": {"files": [r["filename"] for r in rows], "full_review": True}})
+        stream.publish("tool_result", {"step": 1, "ok": True, "tool": "audit_procedures", "preview": {"procedures": [p.title for p in review.procedures], "matters": review.matters}})
+        text = full_review.reply(review)
+        files_out = self._publish_workpaper(prepared, prompt, review, stream, "Audit working papers", "workpapers.full_review")
+        prepared.work = self._work_of_review(prepared, ask, review)
+        unread = [g.file.split(" › ")[0] for g in review.open]
+        kinds = {name: {p.kind for p in review.parts if p.file == name and p.kind} for name in review.files if name not in unread}
+        references = self._as_read(references, {name: next(iter(found)) if len(found) == 1 else "" for name, found in kinds.items()}, unread)
+        if files_out and files_out[0]["status"] == "READY":
+            text += "\n\nThe attached workbook has an index, one sheet for each kind of check with the file and row of every figure, and a sheet of what was not done and why."
+        else:
+            prepared.work.faults.append(f"the workbook: {files_out[0]['error'] if files_out else 'it could not be saved'}")
+        self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream, extra={"artifacts": files_out})
+        return True
+
+    @staticmethod
+    def _as_read(references: list[dict[str, Any]], whole: dict[str, str], partly: list[str]) -> list[dict[str, Any]]:
+        """The files of a turn as the program read them. What was noted at upload is about the excerpt a model would be given; ``whole`` names the
+        files the checks read from beginning to end, each with the kind it turned out to be; ``partly`` those with something left open."""
+        return [{**r, "context_truncated": False, "extraction_status": "AVAILABLE", **({"document_type": whole[r["filename"]].replace(" ", "_")} if whole[r["filename"]] else {})}
+                if r["filename"] in whole else {**r, "context_truncated": True} if r["filename"] in partly else r for r in references]
+
+    @staticmethod
+    def _work_of_review(prepared: PreparedTurn, ask: Any, review: Any) -> completion.Work:
+        """What a full review did and what it left open, for the one rule that decides whether a reply may say completed."""
+        from audit_agent.workpapers import full_review
+
+        work = completion.Work(request=ask.text, vouched="performed by the program, each figure traced to its place in the file")
+        work.known = " ".join([*sorted(task_router.REVIEW_WORDS), *(row["filename"] for row in prepared.inventory), *full_review.SHEET.values(), *full_review.WHAT.values(), *(p.title for p in review.procedures)])
+        for p in review.procedures:
+            work.did(p.covers, p.title)
+        for p in review.procedures:
+            work.could_not({piece: str(why) for piece, why in p.unable.items()})
+        said = " ".join(work.unable[key] for key in work.unable if any(t.key == key for t in completion.asked.parts(ask.text)))
+        work.faults = [str(g) for g in review.open if g.why not in said]
+        work.faults += [f"“{word}”: this word could not be read, so what it asks for may be missing" for word in ask.unknown]
+        work.faults += ask.beyond
+        work.faults += [f"a {name.upper()} file: the working papers are made as an Excel workbook only" for name in ask.formats]
+        return work
 
     @staticmethod
     def _declare(prepared: PreparedTurn, outcome: Any) -> None:
@@ -2302,40 +2401,11 @@ class EngagementAssistantService:
 
     @staticmethod
     def _bank_book_role(row: dict[str, Any], records: list[dict[str, Any]]) -> str | None:
-        name = re.sub(r"[^a-z0-9]+", " ", str(row.get("filename") or "").casefold()).strip()
-        columns = [re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_")
-                   for key in (records[0].keys() if records else [])]
-        named = bank_books.side_named(name)
-        book_name = named == "book" or bool(re.search(r"\bbooks?\b", name)) and named is None
-        statement_name = named == "bank_statement"
-        book_score = (10 if book_name else 0) + sum(any(token in col for token in (
-            "voucher", "payment_reference", "deposit_slip", "type_of_transaction", "amount_in_accounting_currency",
-        )) for col in columns) * 2
-        statement_score = (10 if statement_name else 0) + sum(any(token in col for token in (
-            "withdrawal", "deposit", "balance", "description", "account_number",
-        )) for col in columns) * 2
-        if book_name and not statement_name:
-            return "book"
-        if statement_name and not book_name:
-            return "bank_statement"
-        if records and bank_books.account_column(records):
-            return "book"  # every account with its vouchers: the general ledger
-        if book_score >= 4 and book_score > statement_score:
-            return "book"
-        if statement_score >= 4 and statement_score > book_score:
-            return "bank_statement"
-        return None
+        return bank_books.role_of(str(row.get("filename") or ""), records)
 
     @staticmethod
     def _transaction_fields_look_usable(records: list[dict[str, Any]]) -> bool:
-        if not records:
-            return False
-        columns = [re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_") for key in records[0]]
-        has_date = any("date" in col for col in columns)
-        has_amount = any(any(token in col for token in (
-            "amount", "debit", "credit", "withdrawal", "deposit", "paid", "received", "receipt", "payment",
-        )) for col in columns)
-        return has_date and has_amount
+        return bank_books.fields_look_usable(records)
 
     @staticmethod
     def _reconciliation_response(result: dict[str, Any], limit: int = 100) -> dict[str, Any]:

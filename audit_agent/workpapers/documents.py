@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
-from .procedures import Procedure, _date, _money
+from .procedures import Absent, Procedure, _date, _money, _traced
 from .readers import Inputs, num
 
 _DAY = (r"(?:\d{1,2}(?:st|nd|rd|th)?[\s./-]+[A-Za-z]{3,9}[\s.,/-]+\d{2,4}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
@@ -37,6 +37,25 @@ def _value(text: str) -> float | None:
     return 0.0 if re.fullmatch(r"[-–—]|nil", text, re.I) else num(text)
 
 
+class PageLines(list):
+    """The rows of a statement or table read from a document; ``where`` says where each stands in it ("Page 1, line 31", "Table 2, row 4")."""
+
+    def __init__(self, rows: Any = (), where: Any = ()) -> None:
+        super().__init__(rows)
+        self.where: list[str] = list(where)
+
+
+# Notes of the reader that mean part of the document was never seen. A check on the rest is not a check of the document.
+_NOT_SEEN = {"pdf_page_limit", "pages_not_read", "text_limit_reached", "document_limit_reached", "worksheet_limit_reached", "worksheet_truncated", "document_size_limit",
+             "ocr_unavailable", "multiple_json_arrays", "low_ocr_confidence", "document_reader_error"}
+
+
+def not_read(document: dict[str, Any]) -> list[str]:
+    """What of a document the reader left out, or could read only with doubt, in its own words."""
+    notes = [str(w.get("message") or w.get("code")) for w in document.get("warnings") or [] if isinstance(w, dict) and w.get("code") in _NOT_SEEN]
+    return [f"{n[:1].lower()}{n[1:]}".rstrip(".") for n in dict.fromkeys(notes)]
+
+
 def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list[Any]]]], list[str]]:
     """([(page name, rows)], lines that show fewer figures than there are periods). Row numbers are the line numbers on the page."""
     grids: list[tuple[str, list[list[Any]]]] = []
@@ -58,7 +77,7 @@ def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list
                 if open_grid and caption and re.sub(r"\W*\(?cont\w*\)?.*$", "", caption, flags=re.I).casefold() == open_grid["caption"].casefold() and len(headings) == open_grid["n"]:
                     begin = n + 1
                     continue  # the same statement goes on over the page
-                rows: list[list[Any]] = [[x] for x in lines[:n]]
+                rows = PageLines([[x] for x in lines[:n]], [f"{page}, line {i + 1}" for i in range(n + 1)])
                 rows.append([re.sub(r"\s*\b(?:notes?|sch(?:edule)?)\b.*$", "", line[:headings[0].start()], flags=re.I).strip() or "Particulars", "Note" if note else None,
                              *(h.group().strip() for h in headings)])
                 same = sum(name.split(" (")[0] == page for name, _ in grids)
@@ -69,7 +88,9 @@ def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list
             if open_grid is None or not line:
                 if open_grid is not None:
                     open_grid["rows"].append([])
+                    open_grid["rows"].where.append(f"{page}, line {n + 1}")
                 continue
+            open_grid["rows"].where.append(f"{page}, line {n + 1}")
             n_values = open_grid["n"]
             m = re.search(rf"^(.*?[A-Za-z)\]%].*?|total)\s+({_AMOUNT}(?:\s+{_AMOUNT}){{{n_values - 1}}})\s*$", line, re.I)
             if m:
@@ -86,9 +107,9 @@ def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list
                 doubtful.append(f"{page}: “{line}”")
             open_grid["rows"].append([line])
         # text after the last figures of a page (signatures, notes) stays outside the statement
-    for _, rows in grids:
-        while rows and len(rows[-1]) < 3:
-            rows.pop()
+    for _, grid in grids:
+        while grid and len(grid[-1]) < 3:
+            grid.pop()
     return [(name, rows) for name, rows in grids if sum(len(r) >= 3 for r in rows) >= 4], doubtful
 
 
@@ -104,7 +125,12 @@ def add(data: Inputs, name: str, document: dict[str, Any]) -> list[str]:
             continue  # its page has been read as a statement
         rows = [[c.get("raw_value") for c in row.get("cells") or []] for row in table.get("rows") or []]
         if len(rows) >= 3:
-            data.add(name, f"Page {where} table {number}" if where else f"Table {number}", [list(table.get("headers") or []), *rows])
+            at = table.get("source_location") or {}
+            called = str(at.get("sheet") or "") or (f"Page {where} table {number}" if where else f"Table {number}")
+            first = next((x.get("row") for x in table.get("header_locations") or [] if x.get("row")), None)
+            numbers = [(row.get("source_location") or {}).get("row") for row in table.get("rows") or []]
+            place = "" if at.get("sheet") else f"{called}, "
+            data.add(name, called, PageLines([list(table.get("headers") or []), *rows], [f"{place}row {n}" if n else f"{place}row {i + 1}" for i, n in enumerate([first, *numbers])]))
     return doubtful
 
 
@@ -137,8 +163,8 @@ def cast(data: Inputs, fs: Any) -> list[dict[str, Any]]:
             # the balance sheet's groups
             if is_grand:
                 if not closed and len(opened) >= 2:
-                    record(line, value, sum(v for _, v in opened), len(opened))
-                grand.append((label, value))
+                    record(line, line.values[period], sum(v for _, v in opened), len(opened))
+                grand.append((label, line.values[period]))
                 opened = []
             elif closed:
                 group = re.sub(r"^\W*total\s*", "", label, flags=re.I).casefold()
@@ -154,7 +180,7 @@ def cast(data: Inputs, fs: Any) -> list[dict[str, Any]]:
             elif running is not None and re.search(r"\b(?:profit|loss)\b.*\b(?:before|after|for\s+the|from)\b|\btotal\s+comprehensive\s+income\b", label, re.I):
                 natural = running + sum(-abs(v) if _tax(name) and v > 0 else abs(v) if _tax(name) else v for name, v in since)
                 ways = [natural, running + sum(v for _, v in since), running - sum(v for _, v in since)]
-                record(line, value, min(ways, key=lambda w: abs(w - value)) if min(abs(w - value) for w in ways) <= 0.06 else natural, len(since) + 1)
+                record(line, line.values[period], min(ways, key=lambda w: abs(w - value)) if min(abs(w - value) for w in ways) <= 0.06 else natural, len(since) + 1)
                 running, since = value, []
             elif running is not None:
                 if re.match(r"^\W*total\b", label, re.I):
@@ -186,17 +212,19 @@ def statement_checks(data: Inputs, wanted: list[str], doubtful: Sequence[str] = 
     found: list[Procedure] = []
     results = [(fs, x) for fs in data.statements for x in cast(data, fs)]
     wrong = [(fs, x) for fs, x in results if not x["agrees"]]
-    heading = {fs.name: {p: str(v) for p, v in _period_names(fs).items()} for fs in data.statements}
+    heading = {id(fs): {p: str(v) for p, v in _period_names(fs).items()} for fs in data.statements}
     if "totals" in wanted:
-        findings = [f"{x['line']} ({heading[fs.name].get(x['period'], x['period'])}) is shown as {_money(float(x['stated']))}, but its {x['lines']} lines add up to {_money(x['added'])}: "
+        findings = [f"{x['line']} ({heading[id(fs)].get(x['period'], x['period'])}) is shown as {_money(float(x['stated']))}, but its {x['lines']} lines add up to {_money(x['added'])}: "
                     f"{_money(abs(float(x['stated']) - x['added']))} {'too much' if float(x['stated']) > x['added'] else 'short'}."
                     if not x["line"].startswith("Total of equity") else
-                    f"The balance sheet does not balance in {heading[fs.name].get(x['period'], x['period'])}: {_money(float(x['stated']))} against {_money(x['added'])}." for fs, x in wrong]
-        rows = [[f"{fs.source} {fs.name}", x["line"], heading[fs.name].get(x["period"], x["period"]), float(x["stated"]), x["added"], round(float(x["stated"]) - x["added"], 2)] for fs, x in results]
+                    f"The balance sheet does not balance in {heading[id(fs)].get(x['period'], x['period'])}: {_money(float(x['stated']))} against {_money(x['added'])}." for fs, x in wrong]
+        rows = [_traced([f"{fs.source} {fs.name}", x["line"], heading[id(fs)].get(x["period"], x["period"]), float(x["stated"]), x["added"], round(float(x["stated"]) - x["added"], 2)],
+                        getattr(x["stated"], "src", "") or f"{fs.source} › {fs.name}") for fs, x in results]
         empty = [f"{fs.source} {fs.name}" for fs in data.statements if not any(s is fs for s, _ in results)]
         unable = {}
         if empty:
-            unable["totals"] = f"no total could be recognised in {', '.join(empty)}"
+            shows_one = any(re.search(r"\btotals?\b", line.label, re.I) for fs in data.statements if not any(s is fs for s, _ in results) for line in fs.lines)
+            unable["totals"] = f"no total could be recognised in {', '.join(empty)}" if shows_one else Absent(f"no total is shown in {', '.join(empty)}")
         elif doubtful:
             unable["totals"] = "these lines show one figure where two years are expected, so their column is not certain: " + "; ".join(list(doubtful)[:5])
         found.append(Procedure("casting", "Totals of the statements added up again", data.statements[0].source, ["Statement", "Total", "Period", "Shown", "Added up", "Difference"],
@@ -207,16 +235,23 @@ def statement_checks(data: Inputs, wanted: list[str], doubtful: Sequence[str] = 
         lines = [(s, fl) for s, k in fs_intel.primary_statements(data) if k in ("balance_sheet", "profit_and_loss") for fl in fs_intel.face(s, k)]
         faces = [fl for _, fl in lines]
         figure: dict[str, tuple[float, float] | None] = {}
+        cells: dict[str, tuple[list[str], list[str]]] = {}  # where each figure stands, this year and last
         for key, patterns in fs_intel.RATIO_LINES.items():
             shown = fs_intel._find_figure(faces, patterns, want_sum=key == "borrowings")
             figure[key] = shown[:2] if shown else None
+            cells[key] = (shown[2], shown[3]) if shown else ([], [])
         if not figure["equity"]:  # the lines under "Shareholders' funds" when no total is shown
             own = [fl for fl in faces if not fl.is_total and re.search(r"shareholders?\W|^\W*(?:share\s+capital|equity\s*$)", (fl.section or "").split(" › ")[-1], re.I)]
+            own = own or [fl for fl in faces if not fl.is_total and _OWNERS_LINES.search(fl.label)]   # no such heading: the lines that are the owners' by name
             figure["equity"] = (sum(fl.current or 0 for fl in own), sum(fl.previous or 0 for fl in own)) if own else None
+            cells["equity"] = ([fl.ref_current for fl in own], [fl.ref_previous for fl in own])
         cogs = [fl for fl in faces if re.search(_COGS, fl.label, re.I)]
         figure["quick_assets"] = _combined(figure["current_assets"], figure["inventories"], -1)
         figure["gross_profit"] = _combined(figure["revenue"], (sum(fl.current or 0 for fl in cogs), sum(fl.previous or 0 for fl in cogs)) if cogs else None, -1)
         figure["before_interest"] = _combined(figure["pbt"], figure["finance_costs"], 1)
+        both = lambda x, y: (cells[x][0] + cells[y][0], cells[x][1] + cells[y][1])
+        cells["cogs"] = ([fl.ref_current for fl in cogs], [fl.ref_previous for fl in cogs])
+        cells |= {"quick_assets": both("current_assets", "inventories"), "gross_profit": both("revenue", "cogs"), "before_interest": both("pbt", "finance_costs")}
         kinds = {k: s for s, k in fs_intel.primary_statements(data) if k in ("balance_sheet", "profit_and_loss")}
         fs = next((s for s, _ in lines), data.statements[0])
         rows, answers, notes, covers, unable = [], [], [], [], {}
@@ -225,14 +260,15 @@ def statement_checks(data: Inputs, wanted: list[str], doubtful: Sequence[str] = 
             a, b = figure.get(top), figure.get(bottom)
             if not a or not b or not b[0] or not b[1]:
                 missing = [_SAY[k] for k, v in ((top, a), (bottom, b)) if not v or not v[0]]
-                unable[f"ratio:{name}"] = f"the statements show no {' and no '.join(missing) or 'figure to divide by'}"
+                why = f"the statements show no {' and no '.join(missing) or 'figure to divide by'}"
+                unable[f"ratio:{name}"] = Absent(why) if _not_there(kinds, faces, (top, a), (bottom, b)) else why
                 continue
             own_fs = kinds.get("profit_and_loss" if top in ("profit", "gross_profit", "before_interest") else "balance_sheet", fs)
-            years = [heading[own_fs.name].get(p, p) for p in (own_fs.current, own_fs.previous)]
+            years = [heading[id(own_fs)].get(p, p) for p in (own_fs.current, own_fs.previous)]
             show = (lambda v: f"{v * 100:.2f}%") if percent else (lambda v: f"{v:.2f}")
             answers.append(f"- {name[:1].upper() + name[1:]}: " + "; ".join(f"**{show(a[i] / b[i])}** ({years[i]}: {_money(a[i])} ÷ {_money(b[i])})" for i in (0, 1))
                            + f". {_SAY[top][:1].upper() + _SAY[top][1:]} divided by {_SAY[bottom]}.")
-            rows += [[name, years[i], a[i], b[i], show(a[i] / b[i])] for i in (0, 1)]
+            rows += [_traced([name, years[i], a[i], b[i], show(a[i] / b[i])], *cells[top][i], *cells[bottom][i]) for i in (0, 1)]
             covers.append(f"ratio:{name}")
             for _, x in wrong:  # the ratio on the figure as it adds up
                 for i, period in enumerate((fs.current, fs.previous)):
@@ -243,6 +279,26 @@ def statement_checks(data: Inputs, wanted: list[str], doubtful: Sequence[str] = 
         found.append(Procedure("ratios", "Ratios", data.statements[0].source, ["Ratio", "Period", "Numerator", "Denominator", "Result"], rows, notes, {}, [3, 4],
                                covers=tuple(covers), unable=unable, agent="Ratio agent", answer="\n".join(answers)))
     return found
+
+
+# Words that would stand on the line a figure is taken from. When none does, the business has no such figure (no borrowings, no goods sold).
+_OWNERS_LINES = re.compile(r"^\W*(?:(?:equity|preference|ordinary|paid[\s-]*up|issued)\s+)*share\s+capital\b|^\W*(?:general\s+)?reserves?\s*(?:and|&)\s*surplus|^\W*other\s+equity\b|^\W*retained\s+earnings|"
+                           r"^\W*(?:partner|proprietor|owner)s?\W?s?\W+(?:capital|funds?)|^\W*capital\s+(?:accounts?|funds?)\b|^\W*corpus\b", re.I)
+_TRACE = {"current_assets": r"\bcurrent\s+assets\b", "current_liabilities": r"\bcurrent\s+liabilit", "quick_assets": r"\bcurrent\s+assets\b", "borrowings": r"borrow|\bloans?\b|debenture|overdraft",
+          "equity": r"equity|capital|shareholder|net\s+worth|reserves", "profit": r"profit|loss|surplus|deficit", "revenue": r"revenue|sales|turnover|income",
+          "gross_profit": r"\bcosts?\s+of\b|purchase|material|\bgoods\b|\bstock\b|inventor", "before_interest": r"profit|loss|surplus|deficit", "finance_costs": r"financ|interest|bank\s+charges|borrowing"}
+
+
+def _not_there(kinds: dict[str, Any], faces: list[Any], *figures: tuple[str, Any]) -> bool:
+    """Whether a ratio lacks a figure because the files hold no such thing, not because it could not be read."""
+    for key, found in figures:
+        if found and found[0] and found[1]:
+            continue
+        home = "profit_and_loss" if key in ("profit", "revenue", "gross_profit", "before_interest", "finance_costs") else "balance_sheet"
+        lines = [fl for fl in faces if fl.kind == home]
+        if home not in kinds or found or not any(re.search(_TRACE[key], f"{fl.section or ''} {fl.label}", re.I) for fl in lines):
+            return True
+    return False
 
 
 def _combined(a: tuple[float, float] | None, b: tuple[float, float] | None, sign: int) -> tuple[float, float] | None:

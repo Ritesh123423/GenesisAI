@@ -820,6 +820,8 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                             cells.append(ExtractedCell(raw, raw, loc, field_candidates=_cell_candidates(raw, header, loc)))
                         rows.append(ExtractedRow(cells, SourceLocation(kind="row", sheet=sheet_name, row=row_no)))
                         if len(rows) >= MAX_ROWS_PER_TABLE:
+                            if len(matrix) > row_no:
+                                warnings.append(ExtractionWarning("worksheet_truncated", f"Only the first {MAX_ROWS_PER_TABLE} rows of worksheet {sheet_name} were read."))
                             break
                     from openpyxl.utils import get_column_letter
                     header_locations = [SourceLocation(kind="header_cell", sheet=sheet_name, row=header_row,
@@ -840,6 +842,10 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                                           extract_tables=True) if ext == ".pdf" else read_document(str(file_path))
                 if ext == ".pdf" and int(extracted.get("total_pages") or 0) > MAX_PDF_PAGES:
                     warnings.append(ExtractionWarning("pdf_page_limit", f"Only the first {MAX_PDF_PAGES} PDF pages were read."))
+                silent = [int(p.get("page") or 0) for p in extracted.get("pages") or [] if isinstance(p, dict) and p.get("pictures") and not str(p.get("text") or "").strip()]
+                if silent and len(silent) < len(extracted.get("pages") or []):   # scanned pages bound into a document that has text
+                    warnings.append(ExtractionWarning("pages_not_read", f"Page {', '.join(map(str, silent[:20]))}{' and more' if len(silent) > 20 else ''} "
+                                                      f"{'is a picture' if len(silent) == 1 else 'are pictures'} without readable text."))
                 if extracted.get("error"):
                     warnings.append(ExtractionWarning("document_reader_error", str(extracted["error"]), severity="error"))
                 full_text = str(extracted.get("full_text") or "")
@@ -912,6 +918,8 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                     warnings.append(ExtractionWarning("table_structure_not_found", "Readable text was extracted, but no reliable table structure was identified."))
             elif ext == ".txt":
                 full_text = file_path.read_text(encoding="utf-8-sig")
+                if len(full_text) > 200000:
+                    warnings.append(ExtractionWarning("text_limit_reached", "Only the first 200,000 characters of the text were read."))
                 sections = [DocumentSection("Document text", full_text[:200000], SourceLocation(kind="text_file"), "text")]
                 parser, method, ok = "stdlib", "plain_text", bool(full_text.strip())
             else:
@@ -925,7 +933,7 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
         status = "EXTRACTED" if ok else "FAILED"
         if ok:
             partial_codes = {"row_width_mismatch", "worksheet_truncated", "worksheet_limit_reached", "document_limit_reached",
-                             "pdf_page_limit", "table_structure_not_found", "ocr_text_only", "ocr_unavailable"}
+                             "pdf_page_limit", "pages_not_read", "text_limit_reached", "table_structure_not_found", "ocr_text_only", "ocr_unavailable"}
             if any(w.code in partial_codes for w in warnings):
                 status = "PARTIAL"
             elif any(w.severity == "review" for w in warnings) or any(v.status == "review_required" for v in validations):

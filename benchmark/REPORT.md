@@ -34,6 +34,24 @@ and other made-up files (another bank, another company's statements, a written-d
 - So **expect about a third of new wordings to be answered in full at the first try**, and most others to say what is missing. A false "Completed" is
   now much rarer, but it cannot be ruled out.
 
+## A broad request instead of a precise question
+
+"Analyse these financial statements and client data fully and prepare the audit workpapers" used to go to the local model and returned almost nothing.
+It now runs every check that applies to the files, without the model, and puts the results in one workbook.
+
+| Asked with a broad wording, model switched off | Result |
+|---|---|
+| Each of the ten files alone, "please check everything here" | 55 of 55 points found, though the request names none of them |
+| Eight of the files together (everything but the scan and the zip) | about 1 second, 0 calls to the model |
+| 50 broad wordings (English, Hindi, Hinglish) never tried before, each read once | **39 read correctly**, 8 not recognised as broad, 3 held back as Partial because of a word the reader did not know |
+
+- The causes behind those 11 are fixed, so all 50 are read correctly now. Expect **about one in five new wordings to need another try**; a wording that is not
+  recognised goes where it went before, to the narrower checks or the model.
+- The planted errors were known when the review was written, so 55 of 55 shows that nothing is lost on the way, not how it does on a real client's files.
+- While testing, a PDF of more than 100 pages was marked Completed though only the first 100 pages are read. Such a file, a scanned page bound into a PDF with
+  text, and any other document read only in part now end as Partial, with the reason, in the full review and in the narrow checks.
+- Not covered: TDS has no check, professional tax is tested only when the client's rules are among the files, and entries picked for the audit sample still have to be vouched by a person.
+
 ## Results, before and after
 
 "Points" is counted by reading each answer against the answer key. Both runs were done twice with the same result.

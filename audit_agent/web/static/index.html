@@ -9988,7 +9988,7 @@ async function loadConversation(id) {
           renderOrchClarification(clarHost, ev.clarification, text => consoleSend(text));
           inner.appendChild(clarHost);
         }
-        addAiTurn(ev.content || '', turnEvidence, turnEvidenceRefs);
+        addAiTurn(ev.content || '', turnEvidence, ev.evidence_references?.length ? ev.evidence_references : turnEvidenceRefs);
         const warnInfo = finalStatusWarning(ev.status);
         if (warnInfo) inner.appendChild(h(`<div class="banner" data-tone="${esc(warnInfo.tone)}" style="max-width:560px">${I.alert}<span>${esc(warnInfo.text)}</span></div>`));
         appendReportArtifactCards(inner, ev);
@@ -11371,7 +11371,7 @@ async function streamModelReply(text, attached, evidenceIds = []) {
             Console.post(clarHost);
           }
           const evUsed = useScoped ? (attached || []) : [];
-          Console.say(p.content || '_No answer was returned._', evUsed, useScoped ? clarityEvidenceRefs : []);
+          Console.say(p.content || '_No answer was returned._', evUsed, useScoped ? (p.evidence_references?.length ? p.evidence_references : clarityEvidenceRefs) : []);
           const warnInfo = finalStatusWarning(p.status);
           if (warnInfo) Console.note(warnInfo.text, warnInfo.tone);
           appendReportArtifactCards(Console.thread, p);

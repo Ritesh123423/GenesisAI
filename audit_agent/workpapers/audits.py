@@ -16,12 +16,12 @@ from typing import Any, Callable
 
 try:
     from . import asked
-    from .procedures import Procedure, _date, _date_columns, _is_amounts, _is_credit, _is_debit, _label, _money, _name
+    from .procedures import Absent, Procedure, _date, _date_columns, _is_amounts, _is_credit, _is_debit, _label, _money, _name, _row
     from .readers import Inputs, Table, num
 except ImportError:  # inside the sandbox
     import asked  # type: ignore[no-redef]
     from procedures import (  # type: ignore[no-redef]
-        Procedure, _date, _date_columns, _is_amounts, _is_credit, _is_debit, _label, _money, _name)
+        Absent, Procedure, _date, _date_columns, _is_amounts, _is_credit, _is_debit, _label, _money, _name, _row)
     from readers import Inputs, Table, num  # type: ignore[no-redef]
 
 
@@ -106,7 +106,7 @@ def depreciation_review(t: Table, data: Inputs) -> Procedure | None:
         return None
     dep = next((c for c in charge if re.search(r"year|period|current|charge|\d{4}", c, re.I)), charge[0])
     heading = " ".join([*t.titles, *t.columns])
-    end = data.period_end
+    end = data.end_for(t)
     if end is None:
         m = re.search(r"\b(20\d{2})\s*[-/–]\s*(\d{2}|\d{4})\b", f"{dep} {heading}")
         end = dt.date(int(m.group(1)) + 1, 3, 31) if m else None
@@ -149,7 +149,7 @@ def depreciation_review(t: Table, data: Inputs) -> Procedure | None:
         if _NO_DEPRECIATION.search(kind or about):
             if shown:
                 findings.append(f"{name}: depreciation of {_money(shown)} is charged, but land and work in progress are not depreciated.")
-                rows.append([name, _day(used), gross, None, None, 0, shown, 0.0, shown])
+                rows.append(_row([name, _day(used), gross, None, None, 0, shown, 0.0, shown], t, r))
                 total_shown += shown
             continue
         if used is None:
@@ -209,11 +209,11 @@ def depreciation_review(t: Table, data: Inputs) -> Procedure | None:
         total_shown += shown
         if min(abs(shown - right), abs(shown - by_month)) <= slack:
             total_right += shown
-            rows.append([name, _day(used), gross, life, f"{residual:.0%}", days, shown, right, 0.0])
+            rows.append(_row([name, _day(used), gross, life, f"{residual:.0%}", days, shown, right, 0.0], t, r))
             continue
         right = float(round(right)) if rupees else right
         total_right += right
-        rows.append([name, _day(used), gross, life, f"{residual:.0%}", days, shown, right, shown - right])
+        rows.append(_row([name, _day(used), gross, life, f"{residual:.0%}", days, shown, right, shown - right], t, r))
         why = []
         if life_note:
             why.append(life_note)
@@ -233,7 +233,7 @@ def depreciation_review(t: Table, data: Inputs) -> Procedure | None:
     if not rows:
         return Procedure("depreciation", title, t.name, ["Particulars", "Amount"], [], [], unable={"depreciation": "no asset has a cost, a date and a useful life that can be read"})
     wrong = sum(1 for row in rows if row[-1])
-    rows.append(["Total", None, sum(r[2] for r in rows), None, None, None, total_shown, total_right, total_shown - total_right])
+    rows.append(_row(["Total", None, sum(r[2] for r in rows), None, None, None, total_shown, total_right, total_shown - total_right], t))
     if wrong:
         findings.append(f"In total {_money(total_shown)} is charged and {_money(total_right)} is right: {'over' if total_shown > total_right else 'under'}charged by "
                         f"{_money(abs(total_shown - total_right))} ({wrong} of {len(rows) - 1} assets).")
@@ -382,9 +382,10 @@ def payroll_review(t: Table, data: Inputs) -> Procedure | None:
     wanted = _pieces(data, "pf", "esi", "prof_tax", "net_pay")
     can_pf, can_esi, can_net = bool(pf and pf_base) and "pf" in wanted, bool(esi and gross) and "esi" in wanted, bool(taken) and "net_pay" in wanted
     can_tax = bool(tax and flat) and "prof_tax" in wanted
-    for done, piece, why in ((can_pf, "pf", "the register has no PF column with a wage to work it from"), (can_esi, "esi", "the register has no ESI column with gross pay"),
-                             (can_net, "net_pay", "net pay is not gross pay less the deductions shown for most employees, so it cannot be tested"),
-                             (can_tax, "prof_tax", "the slabs depend on the state and no flat rule was found")):
+    for done, piece, why in ((can_pf, "pf", "the register has no wage column to work PF from" if pf else Absent("the register has no PF column with a wage to work it from")),
+                             (can_esi, "esi", "the register has no gross pay column to work ESI from" if esi else Absent("the register has no ESI column with gross pay")),
+                             (can_net, "net_pay", "net pay is not gross pay less the deductions shown for most employees, so it cannot be tested" if net else Absent("the register has no net pay column")),
+                             (can_tax, "prof_tax", ("the slabs depend on the state and no flat rule was found" if tax else Absent("the register has no professional tax column")))):
         if done:
             covers.append(piece)
         elif piece in wanted:
@@ -422,8 +423,8 @@ def payroll_review(t: Table, data: Inputs) -> Procedure | None:
                 wrong.append(f"correct net pay {_money(right_net)}")
         if wrong:
             findings.append(f"{name}: " + "; ".join(wrong) + ".")
-        rows.append([name, _figure(r, pf), right_pf, _figure(r, esi), right_esi, _figure(r, net), right_net,
-                     (_figure(r, net) or 0) - right_net if right_net is not None else None])
+        rows.append(_row([name, _figure(r, pf), right_pf, _figure(r, esi), right_esi, _figure(r, net), right_net,
+                          (_figure(r, net) or 0) - right_net if right_net is not None else None], t, r))
     if not rows:
         return None
     return Procedure("payroll", f"Payroll worked out again: {_name(t)}", t.name,
@@ -564,7 +565,7 @@ def double_payments(t: Table, data: Inputs) -> Procedure | None:
         extra_paid += over
         first = group[0]
         for p in group:
-            rows.append([p["reference"], p["party"] or _label(t, p["row"]), _day(p["date"]), p["voucher"], p["cheque"], p["amount"]])
+            rows.append(_row([p["reference"], p["party"] or _label(t, p["row"]), _day(p["date"]), p["voucher"], p["cheque"], p["amount"]], t, p["row"]))
         findings.append(f"Bill {first['reference']}" + (f" of {first['party']}" if first["party"] else "") + f" {was} {'twice' if len(group) == 2 else str(len(group)) + ' times'}: "
                         + " and again ".join(f"{_money(p['amount'])} on {book.where(p)}" for p in group) + f". {too_much}: {_money(over)}.")
     seen: dict[tuple[str, float], list[dict]] = defaultdict(list)
@@ -576,7 +577,7 @@ def double_payments(t: Table, data: Inputs) -> Procedure | None:
         for a, b in zip(group, group[1:]):
             if a["date"] and b["date"] and (b["date"] - a["date"]).days <= 45 and a["amount"] >= 1000 and not book.double_entry:
                 findings.append(f"Possible: {_money(a['amount'])} to {a['party']} on {book.where(a)} and again on {book.where(b)}; no bill number is given, so see the bills.")
-                rows += [["no bill number", p["party"], _day(p["date"]), p["voucher"], p["cheque"], p["amount"]] for p in (a, b)]
+                rows += [_row(["no bill number", p["party"], _day(p["date"]), p["voucher"], p["cheque"], p["amount"]], t, p["row"]) for p in (a, b)]
     if extra_paid:
         findings.append(f"In total {_money(extra_paid)} {was} more than once.")
     referenced = sum(bool(p["reference"]) for p in paid)
@@ -631,7 +632,7 @@ def cash_payments(t: Table, data: Inputs) -> Procedure | None:
             continue
         total += paid
         for p in group:
-            rows.append([_day(day), p["payee"], p["narration"], p["voucher"], p["amount"], paid])
+            rows.append(_row([_day(day), p["payee"], p["narration"], p["voucher"], p["amount"], paid], t, [x["row"] for x in group] if len(group) > 1 else p["row"]))
         findings.append(f"{_day(day)}, {group[0]['payee']}: {_money(paid)} in cash" + (f" in {len(group)} payments on one day ("
                         + " + ".join(f"{p['voucher']} {_money(p['amount'])}".strip() for p in group) + ")" if len(group) > 1 else f" ({group[0]['voucher'] or 'row ' + str(group[0]['row']['_row'])})")
                         + (f", above the limit of {_money(limit)} for a goods carrier" if carrier else "") + ".")
@@ -705,7 +706,7 @@ def gst_credit_review(t: Table, data: Inputs) -> Procedure | None:
             rcm.append(about)
         if number and _text(r, number):
             seen[(_same(_text(r, gstin) or _text(r, name)), _same(_text(r, number)))].append(r)
-        rows.append([about, base, num(r[rate]) if rate else None, *(tax[h] for h, _ in heads), expected, _text(r, open_c) if open_c else None, _text(r, reason) if reason else None])
+        rows.append(_row([about, base, num(r[rate]) if rate else None, *(tax[h] for h, _ in heads), expected, _text(r, open_c) if open_c else None, _text(r, reason) if reason else None], t, r))
     if not rows:
         return None
     findings, answer = [], ""
@@ -720,18 +721,20 @@ def gst_credit_review(t: Table, data: Inputs) -> Procedure | None:
                          ("Invoices under reverse charge: credit only after the tax is paid in cash", rcm), ("Availability of credit not stated", unclear)):
         if items:
             findings.append(f"{label}: " + "; ".join(items[:20]) + ".")
-    twice = [f"{_text(g[0], number)} of {_text(g[0], name)}" for g in seen.values() if len(g) > 1 and not rate or len({(num(x[rate]), num(x[taxable])) for x in g}) < len(g) > 1]
+    # One invoice can stand on several rows, one for each rate; the same amount at the same rate again is a second copy.
+    twice = [f"{_text(g[0], number)} of {_text(g[0], name)}" if name else _text(g[0], number) for g in seen.values()
+             if len(g) > 1 and (not rate or len({(num(x[rate]), num(x[taxable])) for x in g}) < len(g))]
     if twice:
         findings.append("Invoices listed more than once: " + "; ".join(twice[:20]) + ".")
     covers = (("credit_available", "credit_blocked") if open_c else ()) + (("tax_rate",) if rate else ()) + (("invoice_arithmetic",) if rate and value else ())
-    unable = {} if open_c else {k: "the file does not say on which invoices credit is available" for k in ("credit_available", "credit_blocked")}
+    unable: dict[str, str] = {} if open_c else {k: Absent("the file does not say on which invoices credit is available") for k in ("credit_available", "credit_blocked")}
     if unclear:
         unable["credit_available"] = f"{len(unclear)} invoice(s) do not say whether credit is available"
         covers = tuple(k for k in covers if k != "credit_available")
     if not rate:
-        unable["tax_rate"] = "the file has no rate column"
+        unable["tax_rate"] = Absent("the file has no rate column")
     if not (rate and value):
-        unable["invoice_arithmetic"] = f"the file has no {'invoice value' if rate else 'rate'} column"
+        unable["invoice_arithmetic"] = Absent(f"the file has no {'invoice value' if rate else 'rate'} column")
     return Procedure("gst", f"Input tax credit and tax rates: {_name(t)}", t.name,
                      ["Invoice", "Taxable value", "Rate (%)", *(h for h, _ in heads), "Tax at the rate", "Credit available", "Reason"], rows, findings,
                      {"credit": sum(credit.values()), "blocked": sum(blocked.values())}, [2, *range(4, 5 + len(heads))], covers=covers, unable=unable, answer=answer,

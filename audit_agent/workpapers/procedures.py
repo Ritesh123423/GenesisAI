@@ -61,10 +61,44 @@ class Finding(str):
     about = ""
 
 
+class Absent(str):
+    """A reason in ``Procedure.unable`` that means the file holds nothing this check is about (a register without an ESI column),
+    as against something that is there and could not be tested."""
+
+
 def _on(piece: str, text: str) -> Finding:
     found = Finding(text)
     found.about = piece
     return found
+
+
+class Traced(list):
+    """A row of a result that remembers which rows of the client's file its figures come from."""
+    src = ""
+
+
+def _seen_in(t: Any, records: Any = None) -> str:
+    """"ledger.xlsx › March, row 12", or the range when it is many rows; every record of the listing when none is given."""
+    numbers = sorted({r["_row"] for r in (t.records if records is None else [records] if isinstance(records, dict) else records)})
+    if not numbers:
+        return f"{t.source} › {t.name}"
+    if len(numbers) == 1:
+        return f"{t.source} › {t.name}, row {numbers[0]}"
+    listed = ", ".join(map(str, numbers)) if len(numbers) <= 6 and numbers[-1] - numbers[0] >= len(numbers) else f"{numbers[0]} to {numbers[-1]}"
+    return f"{t.source} › {t.name}, rows {listed}"
+
+
+def _traced(values: list[Any], *where: str) -> Traced:
+    out = Traced(values)
+    out.src = "; ".join(dict.fromkeys(w for w in where if w))
+    return out
+
+
+def _row(values: list[Any], t: Any, records: Any = None) -> Traced:
+    return _traced(values, _seen_in(t, records))
+
+
+EXCEPTION_COLUMNS = ["What is wrong", "Item", "Shown", "Worked out", "Difference"]
 
 
 @dataclass
@@ -74,7 +108,7 @@ class Procedure:
     title: str
     source: str                    # the listing it was performed on
     columns: list[str]
-    rows: list[list[Any]]
+    rows: list[Any]             # each row is a list; Traced ones also know their source
     findings: list[str] = field(default_factory=list)
     figures: dict[str, Any] = field(default_factory=dict)   # key results, e.g. {"closing": Fig}
     money_columns: list[int] = field(default_factory=list)
@@ -85,6 +119,8 @@ class Procedure:
     only_if_asked: bool = False    # a check of its own subject, left out of a working paper that does not ask for it
     clear: str = ""                # what to say when it found nothing wrong
     answer: str = ""               # a result that is not a matter to follow up ("the debits and credits agree")
+    exceptions: list[Any] = field(default_factory=list)   # every single exception (EXCEPTION_COLUMNS), where the findings name only the first few
+    table: Any = field(default=None, repr=False, compare=False)  # the listing or statement it was performed on
 
     def __post_init__(self) -> None:
         self.covers = tuple(self.covers) or _COVERS.get(self.kind, ())
@@ -180,9 +216,13 @@ def _fig(t: Table, record: dict, name: str) -> Fig | None:
     return Fig(value, f"{t.source} › {t.name}!{get_column_letter(t.positions[name] + 1)}{record['_row']}", name)
 
 
+# A title cell that only names the cell beside it ("Statement Period" | 01/03/2026 to 31/03/2026).
+_LABEL_ONLY = re.compile(r"^\W*(?:a/?c|account|statement|report|customer|print(?:ed)?|branch|currency|ifsc\w*|period|from|to|date|page)?\s*(?:name|no|number|period|id|code|date|on|from|to|type)?\W*$", re.I)
+
+
 def _name(t: Table) -> str:
     """What the listing is, from its title lines: the line that says what it is rather than whose it is."""
-    lines = [x for x in getattr(t, "titles", [t.title]) if x and len(x) <= 120]
+    lines = [x for x in getattr(t, "titles", [t.title]) if x and len(x) <= 120 and not _LABEL_ONLY.match(x)]
     telling = [x for x in lines if re.search(r"register|ledger|listing|schedule|statement|ageing|aging|book|balance|"
                                              r"salary|payroll|stock|inventory|sales|purchase|summary|details|report", x, re.I)]
     return (telling or lines[1:] or [t.name.strip()])[0]
@@ -251,14 +291,16 @@ def ledger_review(t: Table, period_end: dt.date | None = None, period_start: dt.
     total_cr = sum(num(r[credit]) or 0 for r in entries)
     closing = opening + total_dr - total_cr
     findings: list[str] = []
-    rows: list[list[Any]] = [["Opening balance", opening], [f"Add: {debit} during the period", total_dr],
-                             [f"Less: {credit} during the period", -total_cr], ["Closing balance worked out", closing]]
+    singles: list[list[Any]] = []
+    entered = lambda r: (num(r[debit]) or 0) or -(num(r[credit]) or 0)
+    rows: list[list[Any]] = [_row(["Opening balance", opening], t, openings or t.records[:1]), _row([f"Add: {debit} during the period", total_dr], t, entries),
+                             _row([f"Less: {credit} during the period", -total_cr], t, entries), _row(["Closing balance worked out", closing], t)]
     figures: dict[str, Any] = {"opening": opening, "debits": total_dr, "credits": total_cr, "closing": closing,
                                "debit": debit, "credit": credit, "date": date, "balance": balance}
     if balance:
         stated = [num(r[balance]) for r in t.records if num(r[balance]) is not None]
         if stated:
-            rows.append(["Closing balance shown in the ledger", stated[-1]])
+            rows.append(_row(["Closing balance shown in the ledger", stated[-1]], t, [r for r in t.records if num(r[balance]) is not None][-1]))
             figures["closing_shown"] = stated[-1]
             if not _close(stated[-1], closing):
                 findings.append(f"The ledger's last balance is {_money(stated[-1])}, but opening {_money(opening)} plus debits "
@@ -273,6 +315,7 @@ def ledger_review(t: Table, period_end: dt.date | None = None, period_start: dt.
                 expected = previous + (num(r[debit]) or 0) - (num(r[credit]) or 0)
                 if not _close(value, expected):
                     broken.append((r["_row"], value, expected))
+                    singles.append(_row(["The running balance does not follow from the entry", _label(t, r), value, expected, value - expected], t, r))
             previous = value
         if broken:
             findings.append(f"The running balance does not follow from the entries on {len(broken)} row(s), first at row "
@@ -283,6 +326,7 @@ def ledger_review(t: Table, period_end: dt.date | None = None, period_start: dt.
             with_opening = (total_dr + max(opening, 0), total_cr + max(-opening, 0))
             if not ((_close(shown_dr, total_dr) or _close(shown_dr, with_opening[0])) and
                     (_close(shown_cr, total_cr) or _close(shown_cr, with_opening[1]))):
+                singles += [_row([f"Total line: {c}", _label(t, total), shown, added, shown - added], t, total) for c, shown, added in ((debit, shown_dr, total_dr), (credit, shown_cr, total_cr))]
                 findings.append(f"The ledger's total line (row {total['_row']}) shows debits {_money(shown_dr)} and credits "
                                 f"{_money(shown_cr)}; the entries add up to {_money(total_dr)} and {_money(total_cr)}.")
     for note in t.notes:
@@ -293,11 +337,13 @@ def ledger_review(t: Table, period_end: dt.date | None = None, period_start: dt.
                                                             (period_start and _date(r[date]) < period_start))]
         if outside:
             listed = ", ".join(f"row {r['_row']} {_date(r[date]):%d/%m/%Y}" for r in outside[:5])
+            singles += [_row([f"Dated {_date(r[date]):%d/%m/%Y}, outside the period", _label(t, r), entered(r), None, None], t, r) for r in outside]
             findings.append(_on("cut_off", f"{len(outside)} entr{'y is' if len(outside) == 1 else 'ies are'} dated outside the period "
                                            f"({listed}): check cut-off."))
     unnarrated = [r for r in entries if _label(t, r).startswith("row ") and ((num(r[debit]) or 0) or (num(r[credit]) or 0))]
     if unnarrated:
         listed = ", ".join(f"row {r['_row']}: {_money((num(r[debit]) or 0) or (num(r[credit]) or 0))}" for r in unnarrated[:5])
+        singles += [_row(["No party or narration", _label(t, r), entered(r), None, None], t, r) for r in unnarrated]
         findings.append(f"{len(unnarrated)} entr{'y has' if len(unnarrated) == 1 else 'ies have'} no party or narration ({listed}).")
     seen: dict[tuple, list[int]] = {}
     for r in entries:
@@ -306,6 +352,7 @@ def ledger_review(t: Table, period_end: dt.date | None = None, period_start: dt.
             seen.setdefault((_date(r[date]) if date else None, round(amount, 2), _label(t, r)), []).append(r["_row"])
     twice = [(k, v) for k, v in seen.items() if len(v) > 1]
     if twice:
+        singles += [_traced(["The same date, amount and narration more than once", k[2], k[1], None, None], _seen_in(t, [{"_row": n} for n in v])) for k, v in twice]
         findings.append(f"{len(twice)} entr{'y appears' if len(twice) == 1 else 'ies appear'} more than once with the same date, "
                         f"amount and narration (rows {', '.join('/'.join(map(str, v)) for _, v in twice[:5])}).")
     largest = sorted(entries, key=lambda r: -max(abs(num(r[debit]) or 0), abs(num(r[credit]) or 0)))[:10]
@@ -314,10 +361,10 @@ def ledger_review(t: Table, period_end: dt.date | None = None, period_start: dt.
     for r in largest:
         amount = (num(r[debit]) or 0) or -(num(r[credit]) or 0)
         when = f"{_date(r[date]):%d/%m/%Y} " if date and _date(r[date]) else ""
-        rows.append([f"{when}{_label(t, r)}", amount])
+        rows.append(_row([f"{when}{_label(t, r)}", amount], t, r))
     period = f"{period_start:%d/%m/%Y} to {period_end:%d/%m/%Y}" if period_start and period_end else ""
     return Procedure("ledger", f"Ledger review: {_name(t)}", t.name, ["Particulars", "Amount"], rows, findings,
-                     figures, [2], covers=("cut_off",) if period else (), clear=f"Every entry is dated within {period}." if period else "",
+                     figures, [2], exceptions=singles, covers=("cut_off",) if period else (), clear=f"Every entry is dated within {period}." if period else "",
                      unable={} if period else {"cut_off": "the file does not say which period it covers"})
 
 
@@ -348,6 +395,7 @@ def schedule_review(t: Table, as_at: dt.date | None) -> Procedure | None:
     rows, findings = [], []
     expected_total = shown_total = 0.0
     expired, future, differ, rate, monthly_basis = [], [], [], [], []
+    singles: list[list[Any]] = []
     month_total = 0.0
     period_start = None
     order = sorted(candidates, key=lambda n: (-sum(1 for r in t.records if num(r[n])), t.positions[n]))
@@ -373,23 +421,27 @@ def schedule_review(t: Table, as_at: dt.date | None) -> Procedure | None:
         month_total += by_month
         shown_total += shown or 0
         label = _label(t, r)
-        rows.append([label, f"{s:%d/%m/%Y}", f"{e:%d/%m/%Y}", *[_fig(t, r, n) for n in order],
-                     used if len(order) > 1 else None, expected, by_month,
-                     _fig(t, r, balance) if balance else None,
-                     (shown - expected) if shown is not None else None])
+        rows.append(_row([label, f"{s:%d/%m/%Y}", f"{e:%d/%m/%Y}", *[_fig(t, r, n) for n in order],
+                          used if len(order) > 1 else None, expected, by_month,
+                          _fig(t, r, balance) if balance else None,
+                          (shown - expected) if shown is not None else None], t, r))
         tolerance = max(1.0, float(months), abs(a) * 0.001)  # rounding of a monthly charge, not a difference
         if shown is not None and not _close(shown, expected, tolerance):
             if _close(shown, by_month, tolerance):
                 monthly_basis.append((r["_row"], label, shown, expected))
             else:
                 differ.append((r["_row"], label, shown, expected, by_month))
+                singles.append(_row(["The balance fits neither a day basis nor whole months", label, shown, expected, shown - expected], t, r))
         if e < as_at and shown and abs(shown) > 1:
             expired.append((r["_row"], label, e, shown))
+            singles.append(_row([f"Ended on {e:%d/%m/%Y} but still carries a balance", label, shown, 0.0, shown], t, r))
         if s > as_at:
             future.append((r["_row"], label, s))
+            singles.append(_row([f"Starts on {s:%d/%m/%Y}, after the period", label, shown, None, None], t, r))
         if pace and e >= (period_start or as_at.replace(year=as_at.year - 1)):  # items still running in the period
             if not _close(pace * months, a, max(1.0, abs(a) * 0.02)):
                 rate.append((r["_row"], label, pace, a / months))
+                singles.append(_row(["The monthly charge does not spread the amount over the period", label, pace, (a or 0) / months, pace - (a or 0) / months], t, r))
     if not rows:
         return None
     if differ:
@@ -413,10 +465,10 @@ def schedule_review(t: Table, as_at: dt.date | None) -> Procedure | None:
         findings.append(f"{len(rate)} item(s) are charged at a monthly rate that does not spread the amount over its period: "
                         + "; ".join(f"row {x[0]} {x[1][:50]}: {_money(x[2])} a month, the amount over the period gives "
                                     f"{_money(x[3])}" for x in rate[:5]) + ".")
-    rows.append(["Total", None, None, *[None] * len(order), None, expected_total, month_total, shown_total if balance else None,
-                 (shown_total - expected_total) if balance else None])
+    rows.append(_row(["Total", None, None, *[None] * len(order), None, expected_total, month_total, shown_total if balance else None,
+                      (shown_total - expected_total) if balance else None], t))
     if len(order) == 1:
-        rows = [r[:4] + r[5:] for r in rows]
+        rows = [_traced(r[:4] + r[5:], r.src) for r in rows]
     columns = ["Particulars", f"From ({start})", f"To ({end})", *order, *(["Spread from"] if len(order) > 1 else []), f"Balance worked out at {as_at:%d/%m/%Y} (days)", "Worked out (whole months)",
                f"{balance} (per schedule)" if balance else "Per schedule", "Difference"]
     openings = [n for n in amounts if re.search(r"opening", n, re.I)]
@@ -425,7 +477,7 @@ def schedule_review(t: Table, as_at: dt.date | None) -> Procedure | None:
                "opening": float(t.total(openings[-1])) if openings else None, "opening_column": openings[-1] if openings else None}
     first_money = 4 + len(order) + (len(order) > 1)
     return Procedure("schedule", f"Recalculation of {_name(t)} to {as_at:%d/%m/%Y}", t.name, columns, rows, findings,
-                     figures, list(range(4, 4 + len(order))) + [first_money + i for i in range(4)])
+                     figures, list(range(4, 4 + len(order))) + [first_money + i for i in range(4)], exceptions=singles)
 
 
 # ------------------------------------------------------------------ listing of balances
@@ -456,31 +508,34 @@ def listing_review(t: Table) -> Procedure | None:
     if not balance or len(t.records) < 3 or _date_columns(t) and not bands:
         return None
     total = t.total(balance)
-    rows: list[list[Any]] = [[f"Balance ({balance})", total]]
+    rows: list[list[Any]] = [_row([f"Balance ({balance})", total], t)]
     findings: list[str] = []
+    singles: list[list[Any]] = []
     if bands:
         split = sum(float(t.total(b)) for b in bands)
         for b in bands:
-            rows.append([f"  {b}", t.total(b)])
-        rows.append(["  Total of the bands", split])
+            rows.append(_row([f"  {b}", t.total(b)], t))
+        rows.append(_row(["  Total of the bands", split], t))
         if not _close(split, float(total)):
             findings.append(f"The bands add up to {_money(split)}, but the balance is {_money(total)} (difference "
                             f"{_money(split - float(total))}).")
         old = [b for b in bands if re.search(r"(?:more|over|above|beyond)\s+th[ae]n|\b(?:1[89]\d|[2-9]\d\d)\b", b, re.I)]
         if old and float(total):
             share = sum(float(t.total(b)) for b in old) / float(total)
-            rows.append(["  Share in the oldest bands", f"{share:.2%}"])
+            rows.append(_row(["  Share in the oldest bands", f"{share:.2%}"], t))
         start = {b: _band_start(b) for b in bands}
         oldest = [b for b in bands if start[b] is not None and start[b] >= max(180, max(v for v in start.values() if v is not None))]
         if oldest:  # parties whose balance is all, or nearly all, in the oldest band: recoverability and provision
             stuck = [r for r in t.records if (num(r[balance]) or 0) > 0
                      and sum(num(r[b]) or 0 for b in oldest) >= 0.9 * num(r[balance])]
+            singles += [_row([f"All or nearly all of the balance is in {', '.join(oldest)}", _label(t, r), num(r[balance]), None, None], t, r) for r in stuck]
             if stuck:
                 findings.append(f"{len(stuck)} part{'y has' if len(stuck) == 1 else 'ies have'} all or nearly all of the balance "
                                 f"in {', '.join(oldest)}, together {_money(sum(num(r[balance]) for r in stuck))}: " + "; ".join(
                                     f"{_label(t, r)[:50]} {_money(num(r[balance]))}" for r in sorted(stuck, key=lambda r: -num(r[balance]))[:8])
                                 + ". Consider recoverability and the provision for doubtful debts.")
     negative = [r for r in t.records if (num(r[balance]) or 0) < 0 and not _DEDUCTION.search(_label(t, r))]
+    singles += [_row(["The balance is on the other side", _label(t, r), num(r[balance]), None, None], t, r) for r in negative]
     if negative:
         findings.append(f"{len(negative)} item(s) have a balance on the other side, together {_money(sum(num(r[balance]) for r in negative))}; "
                         "largest: " + "; ".join(f"{_label(t, r)[:50]} {_money(num(r[balance]))}"
@@ -488,9 +543,9 @@ def listing_review(t: Table) -> Procedure | None:
     rows.append(["", None])
     rows.append(["Largest balances", None])
     for r in t.largest(balance, 10):
-        rows.append([f"  {_label(t, r)}", _fig(t, r, balance)])
+        rows.append(_row([f"  {_label(t, r)}", _fig(t, r, balance)], t, r))
     return Procedure("listing", f"Review of {_name(t)}", t.name, ["Particulars", "Amount"], rows, findings,
-                     {"balance": total}, [2])
+                     {"balance": total}, [2], exceptions=singles)
 
 
 # ------------------------------------------------------------------ arithmetic and consistency of any listing
@@ -764,7 +819,7 @@ def _subset_sums(values: list[float], most: int = 8) -> list[float]:
 
 
 def _numbering(t: Table, rows: list, findings: list, twice: list | None = None, numeric: bool = False,
-               tested: list | None = None) -> list:
+               tested: list | None = None, singles: list | None = None) -> list:
     """Reference numbers (invoice, voucher, folio): one used twice, and gaps in a series with one prefix. Returns the
     rows that share a reference."""
     twice = list(twice or [])
@@ -788,14 +843,16 @@ def _numbering(t: Table, rows: list, findings: list, twice: list | None = None, 
                     tested.append(c)
                 if missing and len(missing) <= max(10, len(series) // 5):
                     prefix = numbered[0][0]
-                    rows.append([f"Numbered series in {c}: {prefix}{series[0]} to {prefix}{series[-1]}", len(series), len(missing)])
+                    rows.append(_row([f"Numbered series in {c}: {prefix}{series[0]} to {prefix}{series[-1]}", len(series), len(missing)], t))
+                    if singles is not None:
+                        singles += [_row([f"Missing from the series in {c}", f"{prefix}{n}", None, None, None], t) for n in missing]
                     findings.append(_on("missing_numbers", f"{len(missing)} number(s) are missing from the series in {c}: "
                                         + ", ".join(f"{prefix}{n}" for n in missing[:15]) + ". Obtain the cancelled or "
                                         "missing documents."))
     return found
 
 
-def _value_below_cost(t: Table, amounts: list[str], rows: list, findings: list) -> None:
+def _value_below_cost(t: Table, amounts: list[str], rows: list, findings: list, singles: list) -> None:
     """A carrying cost with a market, fair, realisable or recoverable value beside it: items whose value is well below
     cost (investments, inventory at the lower of cost and net realisable value, assets for impairment)."""
     costs = [c for c in amounts if re.search(r"\bcost\b|book\s+value|carrying", c, re.I) and not re.search(r"opening|rate|unit", c, re.I)]
@@ -805,7 +862,8 @@ def _value_below_cost(t: Table, amounts: list[str], rows: list, findings: list) 
         for value in values[-1:]:
             below = [r for r in t.records if (num(r[cost]) or 0) > 0 and num(r[value]) is not None
                      and num(r[value]) < 0.8 * num(r[cost])]
-            rows.append([f"{value} against {cost}", len(t.records) - len(below), len(below)])
+            rows.append(_row([f"{value} against {cost}", len(t.records) - len(below), len(below)], t))
+            singles += [_row([f"{value} more than 20% below {cost}", _label(t, r), num(r[value]), num(r[cost]), (num(r[value]) or 0) - (num(r[cost]) or 0)], t, r) for r in below]
             if below:
                 findings.append(f"{len(below)} item(s) have {value} more than 20% below {cost}, together "
                                 f"{_money(sum(num(r[cost]) - num(r[value]) for r in below))}: " + "; ".join(
@@ -821,7 +879,7 @@ _FORMATS = [  # identifiers with a published structure
 ]
 
 
-def _identifier_formats(t: Table, rows: list, findings: list) -> None:
+def _identifier_formats(t: Table, rows: list, findings: list, singles: list) -> None:
     """GSTIN, PAN and IFSC values that do not have the published structure, or are missing."""
     for c in t.columns:
         for heading, name, shape in _FORMATS:
@@ -832,7 +890,9 @@ def _identifier_formats(t: Table, rows: list, findings: list) -> None:
             blank = [r for r, v in given if not v]
             if len(wrong) + len(blank) >= len(given) / 2:
                 break  # a column of something else that happens to share the name
-            rows.append([f"{name} format in {c}", len(given) - len(wrong) - len(blank), len(wrong) + len(blank)])
+            rows.append(_row([f"{name} format in {c}", len(given) - len(wrong) - len(blank), len(wrong) + len(blank)], t))
+            singles += [_row([f"{name} not in the valid format: {str(r[c]).strip()}", _label(t, r), None, None, None], t, r) for r, _ in wrong]
+            singles += [_row([f"No {name}", _label(t, r), None, None, None], t, r) for r in blank]
             if wrong:
                 findings.append(f"{len(wrong)} {name}(s) in {c} are not in the valid format: " + "; ".join(
                     f"{_label(t, r)[:40]} ({str(r[c]).strip()})" for r, _ in wrong[:6]) + ".")
@@ -898,23 +958,26 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
         return None
     rows: list[list[Any]] = []
     findings: list[str] = []
+    singles: list[list[Any]] = []  # every exception, where a finding names only the first few
     tested: list[str] = []         # numbered series looked through for gaps
     covers: list[str] = []         # the pieces of work really tested on this listing
     if ledger:  # the Ledger agent has checked a ledger's arithmetic, duplicates and cut-off: only its numbering here
-        _numbering(t, rows, findings, numeric=True)
+        _numbering(t, rows, findings, numeric=True, singles=singles)
         return Procedure("consistency", f"Numbering of {_name(t)}", t.name, ["Check", "Rows agreeing", "Rows not agreeing"],
-                         rows, findings, {}, [], covers=("missing_numbers",)) if findings else None
+                         rows, findings, {}, [], covers=("missing_numbers",), exceptions=singles) if findings else None
     accrual = _accrual_by_days(t, amounts, as_at, period_start)
     if accrual:
         text, good, bad = accrual
-        rows.append([text, good, len(bad)])
+        rows.append(_row([text, good, len(bad)], t))
+        singles += [_row([f"{text.split(' = ')[0]} does not accrue by the days held", _label(t, r), v, e, v - e], t, r) for r, v, e in bad]
         if bad:
             findings.append(f"{text.split(' = ')[0]} does not accrue by the days held on {len(bad)} row(s): " + "; ".join(
                 f"{_label(t, r)[:45]} (row {r['_row']}): shown {_money(v)}, worked out {_money(e)}" for r, v, e in bad[:5])
                 + ". Check the dates used for the accrual (a deposit that matured, or one placed during the year).")
     for rel in _relations(t, amounts)[:8]:
         bad = rel["exceptions"]
-        rows.append([f"{rel['target']} = {rel['formula']}", rel["good"], len(bad)])
+        rows.append(_row([f"{rel['target']} = {rel['formula']}", rel["good"], len(bad)], t))
+        singles += [_row([f"{rel['target']} is not {rel['formula']}", _label(t, r), v, e, v - e], t, r) for r, v, e in bad]
         if bad:
             findings.append(_on("totals", f"{rel['target']} is not {rel['formula']} on {len(bad)} row(s): " + "; ".join(
                 f"{_label(t, r)[:45]} (row {r['_row']}): shown {_money(v)}, worked out {_money(e)}" for r, v, e in bad[:5]) + "."))
@@ -931,7 +994,8 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
                 continue  # a column without a heading is a side working, not part of the listing
             if not any(_close(shown, w) for w in _ways_to_total(t, c, section, above, subtotals) if w or not shown):
                 wrong.append((c, shown, sum(num(r[c]) or 0 for r in section)))
-        rows.append([f"The listing's total line (row {total['_row']}) against its rows", len(amounts) - len(wrong), len(wrong)])
+        rows.append(_row([f"The listing's total line (row {total['_row']}) against its rows", len(amounts) - len(wrong), len(wrong)], t, [*section, total]))
+        singles += [_row([f"The total line does not add up: {c}", _label(t, total), shown, added, shown - added], t, total) for c, shown, added in wrong]
         for c, shown, added in wrong:
             why = _explain(t, c, shown - added, total["_row"])
             findings.append(_on("totals", f"The total line (row {total['_row']}) shows {c} {_money(shown)}; the rows it totals add up to "
@@ -945,13 +1009,15 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
     twice = [v for v in seen.values() if len(v) > 1]
     if t.total_rows and amounts:
         covers.append("totals")
-    twice += _numbering(t, rows, findings, twice=twice, tested=tested)
+    twice += _numbering(t, rows, findings, twice=twice, tested=tested, singles=singles)
     if tested:
         covers.append("missing_numbers")
     if note:
         twice = []
-    rows.append(["Entries appearing more than once", len(t.records), len(twice)])
+    rows.append(_row(["Entries appearing more than once", len(t.records), len(twice)], t))
     if twice:
+        own = {r["_row"]: r for r in t.records}
+        singles += [_traced(["The same entry or number more than once", _label(t, own[v[0]]), None, None, None], _seen_in(t, [{"_row": n} for n in v])) for v in twice]
         findings.append(_on("general", f"{len(twice)} entr{'y appears' if len(twice) == 1 else 'ies appear'} more than once (rows "
                             + ", ".join("/".join(map(str, v)) for v in twice[:8]) + "): check for double entry."))
     unsaid = note
@@ -960,14 +1026,15 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
         negative = [] if note else [r for r in t.records if (num(r[c]) or 0) <= -1 and not _DEDUCTION.search(_label(t, r))]
         if values and negative and len(negative) <= max(2, 0.1 * len(values)) and len(negative) < len(values) / 2 \
                 and not _NOT_SIGNED.search(c):
+            singles += [_row([f"Negative {c}", _label(t, r), num(r[c]), None, None], t, r) for r in negative]
             findings.append(_on("negative_balances", f"{len(negative)} row(s) have a negative {c}: " + "; ".join(
                 f"{_label(t, r)[:45]} {_money(num(r[c]))}" for r in negative[:5]) + "."))
         elif negative:
             unsaid = True  # negatives are usual in this column: they are not reported, so this does not cover them
     if amounts and not unsaid:
         covers.append("negative_balances")
-    _value_below_cost(t, amounts, rows, findings)
-    _identifier_formats(t, rows, findings)
+    _value_below_cost(t, amounts, rows, findings, singles)
+    _identifier_formats(t, rows, findings, singles)
     heading = " ".join(getattr(t, "titles", [t.title]))
     covers_period = bool(re.search(r"\bto\b|\bfor the\b|register|during|book|ledger|journal|day\s*book", heading, re.I)) and \
         not re.search(r"as\s+(on|at)|outstanding|ageing|aging|balance", heading, re.I)
@@ -981,6 +1048,7 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
             if old:
                 value = next((a for a in reversed(amounts) if re.search(r"value|amount|balance|total|cost", a, re.I)), None)
                 worth = sum(num(r[value]) or 0 for r, _ in old) if value else None
+                singles += [_row([f"{c} {d:%d/%m/%Y}, more than a year before the period end", _label(t, r), num(r[value]) if value else None, None, None], t, r) for r, d in old]
                 findings.append(f"{len(old)} item(s) have a {c} more than a year before {as_at:%d/%m/%Y}"
                                 + (f", together {_money(worth)} of {value}" if worth is not None else "") + ": "
                                 + "; ".join(f"{_label(t, r)[:40]} ({d:%d/%m/%Y})" for r, d in old[:5])
@@ -997,6 +1065,7 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
                        and not any(abs(num(r[a]) or 0) >= 1 for a in moves)
                        and any(abs(num(r[a]) or 0) >= 1 for a in (held or [a for a in amounts if a not in moves]))]
             if stalled and len(stalled) < len(stamped):
+                singles += [_row([f"{c} {d:%d/%m/%Y} and no movement in the year", _label(t, r), num(r[held[0]]) if held else None, None, None], t, r) for r, d in stalled]
                 findings.append(f"{len(stalled)} item(s) have a {c} more than a year before {as_at:%d/%m/%Y} and no movement "
                                 f"in the year ({', '.join(moves)} all nil): " + "; ".join(
                                     f"{_label(t, r)[:40]} ({d:%d/%m/%Y})" for r, d in stalled[:6])
@@ -1007,12 +1076,13 @@ def consistency_review(t: Table, as_at: dt.date | None, period_start: dt.date | 
             if len(outside) <= 0.5 * len(stamped):
                 covers.append("cut_off")
             if outside and len(outside) <= 0.5 * len(stamped):
+                singles += [_row([f"{c} {d:%d/%m/%Y}, outside the period", _label(t, r), None, None, None], t, r) for r, d in outside]
                 findings.append(_on("cut_off", f"{len(outside)} row(s) have a {c} outside {begin:%d/%m/%Y} to {as_at:%d/%m/%Y}: "
                                     + "; ".join(f"row {r['_row']} ({d:%d/%m/%Y})" for r, d in outside[:5]) + ". Check cut-off."))
     if not rows:
         return None
     return Procedure("consistency", f"Arithmetic and consistency of {_name(t)}", t.name,
-                     ["Check", "Rows agreeing", "Rows not agreeing"], rows, findings, {}, [], covers=tuple(dict.fromkeys(covers)))
+                     ["Check", "Rows agreeing", "Rows not agreeing"], rows, findings, {}, [], covers=tuple(dict.fromkeys(covers)), exceptions=singles)
 
 
 # ------------------------------------------------------------------ trial balance
@@ -1024,15 +1094,18 @@ def trial_balance_review(t: Table) -> Procedure | None:
     if not debit or not credit or _date_columns(t):
         return None
     dr, cr = float(t.total(debit)), float(t.total(credit))
-    rows = [[f"Total of {debit}", t.total(debit)], [f"Total of {credit}", t.total(credit)], ["Difference", dr - cr]]
+    rows = [_row([f"Total of {debit}", t.total(debit)], t), _row([f"Total of {credit}", t.total(credit)], t), _row(["Difference", dr - cr], t)]
+    singles: list[list[Any]] = []
     findings = [] if _close(dr, cr) else [f"It does not tally: the debits ({_money(dr)}) and credits ({_money(cr)}) differ by {_money(dr - cr)}; "
                                           f"the {'debits' if dr > cr else 'credits'} are more."]
     both = [r for r in t.records if num(r[debit]) and num(r[credit])]
     if both:
         findings.append(f"{len(both)} account(s) show both a debit and a credit: " + "; ".join(_label(t, r)[:45] for r in both[:5]) + ".")
+        singles += [_row(["Both a debit and a credit", _label(t, r), num(r[debit]), num(r[credit]), None], t, r) for r in both]
     suspense = [r for r in t.records if re.search(r"suspense|difference\s+in|unreconciled|unidentified|un-?allocated", _label(t, r), re.I)
                 and ((num(r[debit]) or 0) or (num(r[credit]) or 0))]
     for r in suspense:
+        singles.append(_row(["Suspense or unidentified balance", _label(t, r), (num(r[debit]) or 0) or -(num(r[credit]) or 0), None, None], t, r))
         findings.append(f"{_label(t, r)} carries {_money((num(r[debit]) or 0) or (num(r[credit]) or 0))}: find out what it is "
                         "and clear it.")
     covers: tuple[str, ...] = ("tally",)
@@ -1045,13 +1118,14 @@ def trial_balance_review(t: Table) -> Procedure | None:
         for r, side in judged:
             net = (num(r[debit]) or 0) - (num(r[credit]) or 0)
             if side and (net > 0) != (side == "debit"):
+                singles.append(_row([f"On the {'debit' if net > 0 else 'credit'} side; normally a {side} balance", _label(t, r), net, None, None], t, r))
                 text = (f"{_label(t, r)} is on the {'debit' if net > 0 else 'credit'} side ({_money(abs(net))}); "
                         f"{_group_of(t, r) or 'accounts of this kind'} normally {'has' if _group_of(t, r) else 'have'} a {side} balance.")
                 findings.append(_on("wrong_side", text) if _close(dr, cr) else text)  # when it does not tally, these are where to look
     if not _close(dr, cr):
         findings += _difference_leads(t, debit, credit, dr - cr)
     return Procedure("trial balance", f"Agreement of {_name(t)}", t.name, ["Particulars", "Amount"], rows, findings,
-                     {"debits": dr, "credits": cr}, [2], covers=covers,
+                     {"debits": dr, "credits": cr}, [2], covers=covers, exceptions=singles,
                      basis=basis, answer=f"The debits and credits agree: {_money(dr)} on each side." if _close(dr, cr) else "",
                      clear="No account is on the side opposite to its kind." if "wrong_side" in covers else "")
 
@@ -1124,7 +1198,7 @@ def matching(data: Inputs, done: list[Procedure]) -> list[Procedure]:
     tables = {t.name: t for t in data.tables}
     for i, a in enumerate(ledgers):
         for b in ledgers[i + 1:]:
-            ta, tb = tables[a.source], tables[b.source]
+            ta, tb = a.table or tables[a.source], b.table or tables[b.source]
             fa, fb = a.figures, b.figures
 
             def entries(t, f):
@@ -1135,6 +1209,7 @@ def matching(data: Inputs, done: list[Procedure]) -> list[Procedure]:
             common = sum(1 for _, _, x in eb if round(abs(x), 2) in amounts_a)
             if common < 0.5 * min(len(ea), len(eb)):
                 continue  # not the same account
+            na, nb = _told_apart(ta, tb)
             used, only_a = set(), []
             for r, d, x in ea:
                 hit = next((k for k, (r2, d2, y) in enumerate(eb) if k not in used and _close(abs(x), abs(y), 0.01)
@@ -1145,41 +1220,48 @@ def matching(data: Inputs, done: list[Procedure]) -> list[Procedure]:
                     used.add(hit)
             only_b = [e for k, e in enumerate(eb) if k not in used]
             ca, cb = fa.get("closing_shown", fa["closing"]), fb.get("closing_shown", fb["closing"])
-            rows = [[f"Balance per {a.source}", ca]]
-            rows += [[f"  In {a.source} only: {d:%d/%m/%Y} {_label(ta, r)[:50]}", -x] for r, d, x in only_a]
-            rows += [[f"  In {b.source} only: {d:%d/%m/%Y} {_label(tb, r)[:50]}", y] for r, d, y in only_b]
+            rows = [_row([f"Balance per {na}", ca], ta)]
+            rows += [_row([f"  In {na} only: {d:%d/%m/%Y} {_label(ta, r)[:50]}", -x], ta, r) for r, d, x in only_a]
+            rows += [_row([f"  In {nb} only: {d:%d/%m/%Y} {_label(tb, r)[:50]}", y], tb, r) for r, d, y in only_b]
             worked = ca - sum(x for _, _, x in only_a) + sum(y for _, _, y in only_b)
-            rows += [[f"Balance per {b.source} worked out", worked], [f"Balance per {b.source} as shown", cb],
-                     ["Unexplained difference", cb - worked]]
+            both = (_seen_in(ta), _seen_in(tb))
+            rows += [_traced([f"Balance per {nb} worked out", worked], *both), _row([f"Balance per {nb} as shown", cb], tb),
+                     _traced(["Unexplained difference", cb - worked], *both)]
             findings = []
             if only_a:
-                findings.append(f"{len(only_a)} entr{'y' if len(only_a) == 1 else 'ies'} of {a.source} "
-                                f"{'is' if len(only_a) == 1 else 'are'} not in {b.source}, "
+                findings.append(f"{len(only_a)} entr{'y' if len(only_a) == 1 else 'ies'} of {na} "
+                                f"{'is' if len(only_a) == 1 else 'are'} not in {nb}, "
                                 f"together {_money(sum(x for _, _, x in only_a))}: " + "; ".join(
                                     f"{d:%d/%m/%Y} {_label(ta, r)[:40]} {_money(x)}" for r, d, x in only_a[:6]) + ".")
             if only_b:
-                findings.append(f"{len(only_b)} entr{'y' if len(only_b) == 1 else 'ies'} of {b.source} "
-                                f"{'is' if len(only_b) == 1 else 'are'} not in {a.source}, "
+                findings.append(f"{len(only_b)} entr{'y' if len(only_b) == 1 else 'ies'} of {nb} "
+                                f"{'is' if len(only_b) == 1 else 'are'} not in {na}, "
                                 f"together {_money(sum(y for _, _, y in only_b))}: " + "; ".join(
                                     f"{d:%d/%m/%Y} {_label(tb, r)[:40]} {_money(y)}" for r, d, y in only_b[:6]) + ".")
             if not _close(cb, worked):
                 findings.append(f"After the unmatched entries {_money(cb - worked)} is still unexplained.")
-            out.append(Procedure("reconciliation", f"Reconciliation of {a.source} with {b.source}", a.source,
-                                 ["Particulars", "Amount"], rows, findings, {"unexplained": cb - worked}, [2]))
-    return out + listing_matching(data, done)
+            out.append(Procedure("reconciliation", f"Reconciliation of {na} with {nb}", a.source,
+                                 ["Particulars", "Amount"], rows, findings, {"unexplained": cb - worked}, [2], table=(ta, tb)))
+    return out + listing_matching(data, done, getattr(data, "everything", False))
+
+
+def _told_apart(a: Table, b: Table) -> tuple[str, str]:
+    """What two listings are called next to each other: their sheets, or their files when both sheets have one name."""
+    return (a.name, b.name) if a.name.strip().casefold() != b.name.strip().casefold() else (a.source, b.source)
 
 
 def _key(value: Any) -> str:
     return re.sub(r"[\s\-_/\\.]+", "", str(value or "")).upper().lstrip("0")
 
 
-def listing_matching(data: Inputs, done: list[Procedure]) -> list[Procedure]:
+def listing_matching(data: Inputs, done: list[Procedure], everything: bool = False) -> list[Procedure]:
     """Two listings of the same documents (purchase books and GSTR-2B, sales register and e-invoices, a debtors
     listing and confirmations): matched on a shared reference column, each document present on one side only listed,
     and, for the documents on both, the amounts compared column by column. Which columns correspond is found from
     the figures: the pair that agrees on most matched documents."""
-    ledgers = {p.source for p in done if p.kind == "ledger"}
-    tables = [t for t in data.tables if t.name not in ledgers and len(t.records) >= 3]
+    ledgers = {id(p.table) for p in done if p.kind == "ledger" and p.table is not None}
+    named = {p.source for p in done if p.kind == "ledger" and p.table is None}
+    tables = [t for t in data.tables if id(t) not in ledgers and t.name not in named and len(t.records) >= 3]
     out = []
 
     def references(t):
@@ -1195,12 +1277,12 @@ def listing_matching(data: Inputs, done: list[Procedure]) -> list[Procedure]:
                         found[c].setdefault(_key(r[c]), r)
         return found
 
-    refs = {t.name: references(t) for t in tables}
+    refs = {id(t): references(t) for t in tables}
     for i, a in enumerate(tables):
         for b in tables[i + 1:]:
             best = None
-            for ca, ka in refs[a.name].items():
-                for cb, kb in refs[b.name].items():
+            for ca, ka in refs[id(a)].items():
+                for cb, kb in refs[id(b)].items():
                     both = set(ka) & set(kb)
                     if len(both) >= max(3, 0.6 * min(len(ka), len(kb))) and (best is None or len(both) > len(best[4])):
                         best = (ca, cb, ka, kb, both)
@@ -1222,30 +1304,34 @@ def listing_matching(data: Inputs, done: list[Procedure]) -> list[Procedure]:
                     pairs.append((x, max(scored)[1]))
             only_a = [ka[k] for k in ka if k not in kb]
             only_b = [kb[k] for k in kb if k not in ka]
-            differ = []
+            differ, apart = [], []
             for k in sorted(both, key=lambda k: ka[k]["_row"]):
                 for x, y in pairs:
                     u, v = num(ka[k][x]) or 0, num(kb[k][y]) or 0
                     if not _close(u, v):
                         differ.append((ka[k], x, u, v))
-            value = next((x for x, _ in pairs), None)
-            rows = [[f"Documents in {a.name} (by {ca})", len(ka)], [f"Documents in {b.name} (by {cb})", len(kb)],
-                    ["Matched on both", len(both)], [f"In {a.name} only", len(only_a)], [f"In {b.name} only", len(only_b)],
-                    ["Matched documents with a different amount", len(differ)]]
-            rows += [[f"  Compared: {x} with {y}", None] for x, y in pairs]
+                        apart.append((ka[k], x, u, v, k, y))
+            na, nb = _told_apart(a, b)
+            sides = (_seen_in(a), _seen_in(b))
+            rows = [_row([f"Documents in {na} (by {ca})", len(ka)], a), _row([f"Documents in {nb} (by {cb})", len(kb)], b),
+                    _traced(["Matched on both", len(both)], *sides), _row([f"In {na} only", len(only_a)], a, only_a or None), _row([f"In {nb} only", len(only_b)], b, only_b or None),
+                    _traced(["Matched documents with a different amount", len(differ)], *sides)]
+            rows += [_traced([f"  Compared: {x} with {y}", None]) for x, y in pairs]
             findings = []
-            for side, other, items, col in ((a.name, b.name, only_a, ca), (b.name, a.name, only_b, cb)):
+            singles = [_traced([f"{x} differs from {y} in {nb}", f"{r[ca]} {_label(a, r)}", u, v, u - v], _seen_in(a, r), _seen_in(b, kb[k])) for r, x, u, v, k, y in apart]
+            for t, side, other, items, col in ((a, na, nb, only_a, ca), (b, nb, na, only_b, cb)):
                 if items:
-                    t = a if side == a.name else b
-                    v = next((x for x, _ in pairs), None) if side == a.name else next((y for _, y in pairs), None)
+                    v = next((x for x, _ in pairs), None) if t is a else next((y for _, y in pairs), None)
+                    singles += [_row([f"In {side} but not in {other}", f"{r[col]} {_label(t, r)}", num(r[v]) if v else None, None, None], t, r) for r in items]
                     findings.append(f"{len(items)} document(s) are in {side} but not in {other}: " + "; ".join(
                         f"{r[col]} {_label(t, r)[:40]}" + (f" {_money(num(r[v]) or 0)}" if v else "") for r in items[:8]) + ".")
             if differ:
-                findings.append(f"{len(differ)} amount(s) differ between {a.name} and {b.name} on matched documents: " + "; ".join(
+                findings.append(f"{len(differ)} amount(s) differ between {na} and {nb} on matched documents: " + "; ".join(
                     f"{r[ca]} {x} {_money(u)} against {_money(v)} (difference {_money(u - v)})" for r, x, u, v in differ[:8]) + ".")
-            if findings:
-                out.append(Procedure("reconciliation", f"Matching of {a.name} with {b.name}", a.name,
-                                     ["Particulars", "Count"], rows, findings, {}, []))
+            if findings or everything:
+                out.append(Procedure("reconciliation", f"Matching of {na} with {nb}", a.name,
+                                     ["Particulars", "Count"], rows, findings, {}, [], exceptions=singles, table=(a, b),
+                                     clear=f"All {len(both)} documents are on both sides with the same amounts."))
     return out
 
 
@@ -1259,10 +1345,11 @@ def agreements(data: Inputs, done: list[Procedure]) -> list[Procedure]:
             a, b = ledger.figures["opening"], other.figures["opening"]
             if abs(a - b) > max(abs(a), 1) * 0.5:
                 continue
+            la, lb = _seen_in(ledger.table) if ledger.table else "", _seen_in(other.table) if other.table else ""
             out.append(Procedure("agreement", f"Opening balance: {other.source} against {ledger.source}", other.source,
-                                 ["Particulars", "Amount"], [[f"Opening balance per {ledger.source}", a],
-                                                             [f"{other.figures['opening_column']} per {other.source}", b],
-                                                             ["Difference", b - a]],
+                                 ["Particulars", "Amount"], [_traced([f"Opening balance per {ledger.source}", a], la),
+                                                             _traced([f"{other.figures['opening_column']} per {other.source}", b], lb),
+                                                             _traced(["Difference", b - a], la, lb)],
                                  [] if _close(a, b) else [f"The opening balance per {other.source} ({_money(b)}) differs from "
                                                           f"the ledger's opening ({_money(a)}) by {_money(b - a)}."],
                                  {"difference": b - a}, [2]))
@@ -1276,8 +1363,9 @@ def agreements(data: Inputs, done: list[Procedure]) -> list[Procedure]:
             difference = float(amount) - float(closing)
             if abs(difference) > max(abs(float(closing)), 1) * 0.5:
                 continue  # not the same balance
-            rows = [[f"Closing balance per {ledger.source}", closing], [f"Balance per {other.source}", amount],
-                    ["Difference", difference]]
+            la, lb = _seen_in(ledger.table) if ledger.table else "", _seen_in(other.table) if other.table else ""
+            rows = [_traced([f"Closing balance per {ledger.source}", closing], la), _traced([f"Balance per {other.source}", amount], lb),
+                    _traced(["Difference", difference], la, lb)]
             findings = [] if _close(difference, 0) else [
                 f"{other.source} supports {_money(amount)}, but {ledger.source} closes at {_money(closing)} "
                 f"(difference {_money(difference)})."]
@@ -1318,11 +1406,11 @@ class Agent:
 
 
 def _ledger(t: Table, data: Inputs) -> Procedure | None:
-    return ledger_review(t, data.period_end)
+    return ledger_review(t, data.end_for(t), data.start_for(t))
 
 
 def _schedule(t: Table, data: Inputs) -> Procedure | None:
-    return schedule_review(t, data.period_end)
+    return schedule_review(t, data.end_for(t))
 
 
 def _trial_balance(t: Table, data: Inputs) -> Procedure | None:
@@ -1334,7 +1422,7 @@ def _listing(t: Table, data: Inputs) -> Procedure | None:
 
 
 def _consistency(t: Table, data: Inputs) -> Procedure | None:
-    return consistency_review(t, data.period_end)
+    return consistency_review(t, data.end_for(t))
 
 
 # The specialists that each take a whole listing: the first whose data fits it performs its review.
@@ -1381,43 +1469,49 @@ RULES = [
 TEAM = MAIN + [CONSISTENCY] + RULES + TEAM_WORK
 
 
-def _attempt(agent: Agent, *args) -> Any:
+def _attempt(agent: Agent, *args, failed: list | None = None) -> Any:
     try:
         return agent.perform(*args)
-    except Exception:  # an agent that cannot read a listing is skipped, not fatal
+    except Exception as problem:  # an agent that cannot read a listing is skipped, not fatal
+        if failed is not None:
+            failed.append((agent, args[0], f"{type(problem).__name__}: {problem}"))
         return None
 
 
-def run_all(data: Inputs) -> list[Procedure]:
-    """The audit team at work: every agent whose data fits performs its procedure on the listings in the inputs."""
+def run_all(data: Inputs, everything: bool = False, failed: list | None = None) -> list[Procedure]:
+    """The audit team at work: every agent whose data fits performs its procedure on the listings in the inputs.
+
+    ``everything`` also keeps reviews that found nothing to say, so that a full review can show they were made; ``failed`` receives
+    (agent, listing, reason) for each agent that broke off, so that nobody takes its silence for a clean result."""
+    data.everything = everything
     found: list[Procedure] = []
     for t in data.tables:
         main = None
         for agent in MAIN:
-            main = _attempt(agent, t, data)
+            main = _attempt(agent, t, data, failed=failed)
             if main:
-                main.agent = agent.name
+                main.agent, main.table = agent.name, t
                 found.append(main)
                 break
         if main and main.kind == "ledger":  # a ledger's own review covers its entries; only its numbering is left
             extra = _attempt(Agent(CONSISTENCY.name, CONSISTENCY.role,
-                                   lambda t, data: consistency_review(t, data.period_end, ledger=True)), t, data)
+                                   lambda t, data: consistency_review(t, data.end_for(t), ledger=True)), t, data, failed=failed)
             if extra:
-                extra.agent = CONSISTENCY.name
+                extra.agent, extra.table = CONSISTENCY.name, t
                 found.append(extra)
         else:
-            extra = _attempt(CONSISTENCY, t, data)
-            if extra and (extra.findings or any(r[2] == 0 and r[1] for r in extra.rows if len(r) == 3)
+            extra = _attempt(CONSISTENCY, t, data, failed=failed)
+            if extra and (everything or extra.findings or any(r[2] == 0 and r[1] for r in extra.rows if len(r) == 3)
                           or set(extra.covers) & set(asked.keys(getattr(data, "request", "") or ""))):
-                extra.agent = CONSISTENCY.name
+                extra.agent, extra.table = CONSISTENCY.name, t
                 found.append(extra)
         for agent in RULES:
-            p = _attempt(agent, t, data)
+            p = _attempt(agent, t, data, failed=failed)
             if p:
-                p.agent = agent.name
+                p.agent, p.table = agent.name, t
                 found.append(p)
     for agent in TEAM_WORK:
-        for p in _attempt(agent, data, found) or []:
+        for p in _attempt(agent, data, found, failed=failed) or []:
             p.agent = agent.name
             found.append(p)
     return found

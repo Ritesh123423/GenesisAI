@@ -322,16 +322,17 @@ RATIOS = [
 ]
 
 
-def _find_figure(lines: list[FaceLine], patterns: list[str], want_sum: bool) -> tuple[float, float, list[str]] | None:
+def _find_figure(lines: list[FaceLine], patterns: list[str], want_sum: bool) -> tuple[float, float, list[str], list[str]] | None:
+    """The figure of both years and the cells of each."""
     for pattern in patterns:
         hits = [fl for fl in lines if re.search(pattern, fl.label, re.I)]
         if not hits:
             continue
         if want_sum and len(hits) > 1 and not any(h.is_total for h in hits):
             return (sum(h.current or 0 for h in hits), sum(h.previous or 0 for h in hits),
-                    [h.ref_current for h in hits])
+                    [h.ref_current for h in hits], [h.ref_previous for h in hits])
         h = hits[0]
-        return (h.current or 0.0, h.previous or 0.0, [h.ref_current])
+        return (h.current or 0.0, h.previous or 0.0, [h.ref_current], [h.ref_previous])
     return None
 
 

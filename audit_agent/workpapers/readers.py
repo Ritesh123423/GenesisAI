@@ -89,6 +89,91 @@ def period_of(text: Any) -> str | None:
     return years[-1] if years else None
 
 
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_ENDS = r"(?:\bto|till|until|upto|up\s+to|as\s+(?:at|on|of)|ended|ending)"
+_END_DAY = re.compile(_ENDS + r"\s*[:\-]?\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})|"
+                      r"(?:as\s+(?:at|on|of)|ended|ending)\s+(?:(\w+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(\w+),?\s+(\d{4}))", re.I)
+_END_RANGE = re.compile(r"\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})\s*[-–—]\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)")
+_END_NAMED = re.compile(_ENDS + r"\s*[:\-]?\s*(\d{1,2})(?:st|nd|rd|th)?[\s./-]+([a-z]{3,9})[\s.,/'-]+(\d{2,4})\b", re.I)
+_END_MONTH = re.compile(r"\bfor\s+(?:the\s+month\s+of\s+)?([a-z]{3,9})[\s,'-]+(20\d\d)\b", re.I)
+_END_YEAR = re.compile(r"(?:f\.?y\.?|financial\s+year|year)\s*[:\-]?\s*(?:(20\d\d)\s*[-–/]\s*(\d{2,4})|'?(\d\d)\s*[-–/]\s*'?\d\d(?!\s*[-–/.]\s*\d))\b", re.I)
+
+
+def period_end_in(texts) -> Any:
+    """The latest date on which a period ends among these titles or words; None when none names one."""
+    import calendar
+    import datetime as _dt
+    texts = [t for t in texts if re.search(r"\d", t)]
+
+    def day(y: str, m: Any, d: Any) -> Any:
+        try:
+            year = int(y) + (2000 if int(y) < 100 else 0)
+            return _dt.date(year, int(m) if str(m).isdigit() else _MONTHS[str(m)[:3].lower()], int(d))
+        except (ValueError, KeyError):
+            return None
+
+    found = []
+    for t in texts:
+        for m in _END_DAY.finditer(t):
+            g = m.groups()
+            found.append(day(g[2], g[1], g[0]) if g[0] else day(g[5], g[3], g[4]) if g[3] else day(g[8], g[7], g[6]))
+    if not any(found):  # "01.04.25 - 31.03.26"
+        found = [day(y, m, d) for t in texts for d, m, y in _END_RANGE.findall(t)]
+    if not any(found):  # "1-Apr-2025 to 31-Mar-2026", "upto 31 March 2026", "ended 31-Mar-26"
+        found = [day(m.group(3), m.group(2), m.group(1)) for t in texts for m in _END_NAMED.finditer(t)]
+    if not any(found):  # "for March 2026", "for the month of March 2026": the last day of that month
+        for t in texts:
+            named = _END_MONTH.search(t)
+            if named and named.group(1)[:3].lower() in _MONTHS:
+                y, mo = int(named.group(2)), _MONTHS[named.group(1)[:3].lower()]
+                found.append(_dt.date(y, mo, calendar.monthrange(y, mo)[1]))
+    if not any(found):  # "FY 2025-26", "Financial year 2025-2026": the Indian financial year ends on 31 March
+        found = [_dt.date(int(m.group(1) or "20" + m.group(3)) + 1, 3, 31) for t in texts for m in [_END_YEAR.search(t)] if m]
+    return max((d for d in found if d), default=None)
+
+
+_TO = r"\s*(?:to|till|until|upto|up\s+to|and|-|–|—)\s*(?::\s*)?(?=\d)"
+_START_DAY = re.compile(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)" + _TO, re.I)
+_START_NAMED = re.compile(r"(\d{1,2})(?:st|nd|rd|th)?[\s./-]*([a-z]{3,9})[\s.,/'-]*(\d{4}|\d{2})(?!\d)" + _TO, re.I)
+_LENGTHS = ((r"\bnine\s+months?\b|\b9\s+months?\b", 9), (r"\bhalf\s*-?\s*year", 6), (r"\bquarter", 3), (r"\byear\b|\bf\.?\s?y\b\.?|\bannual\b", 12))
+
+
+def period_start_in(texts, end: Any) -> Any:
+    """The first day of the period that ends on ``end``: as a range names it ("01-04-2025 to 31-03-2026"), else from what the period is called
+    ("for the month of March 2026", "quarter ended", "FY 2025-26"); None when nothing says."""
+    import datetime as _dt
+    if not end:
+        return None
+    texts = [t for t in texts if re.search(r"\d", t)]
+    found = []
+    for pattern in (_START_DAY, _START_NAMED):
+        for t in texts:
+            for d, m, y in pattern.findall(t):
+                month = int(m) if m.isdigit() else _MONTHS.get(m[:3].lower())
+                try:
+                    found.append(_dt.date(int(y) + (2000 if int(y) < 100 else 0), month or 0, int(d)))
+                except ValueError:
+                    continue
+    before = [d for d in found if d < end and (end - d).days <= 731]
+    if before:
+        return min(before)
+    for t in texts:
+        named = _END_MONTH.search(t)
+        if named and _MONTHS.get(named.group(1)[:3].lower()) == end.month and int(named.group(2)) == end.year:
+            return end.replace(day=1)
+        length = next((n for pattern, n in _LENGTHS if re.search(pattern, t, re.I)), None)
+        if length and period_end_in([t]) == end:
+            after = end + _dt.timedelta(days=1)
+            months = after.year * 12 + after.month - 1 - length
+            return _dt.date(months // 12, months % 12 + 1, min(after.day, 28) if after.day > 28 else after.day)
+    return None
+
+
+def _said(grid: list[list[Any]]) -> list[str]:
+    """The first rows of a sheet, each as one line: a period whose words and dates stand in cells of their own ("From" | 01/04/2025 | "To" | 31/03/2026)."""
+    return [" ".join(f"{v:%d/%m/%Y}" if hasattr(v, "strftime") else str(v) for v in row if v not in (None, "")) for row in grid[:6]]
+
+
 def _clean(text: Any) -> str:
     """A heading without spreadsheet errors and unit notes ("INR in lakhs #REF!" -> "")."""
     text = re.sub(r"#\w+[!?/0]*|\bINR in \w+|\(?all amounts[^)]*\)?", " ", str(text or ""), flags=re.I)
@@ -652,30 +737,38 @@ class Row:
 class Inputs:
     """Every statement and table found in the input files, and every row of every sheet for searching."""
 
-    def __init__(self, folder: str | Path = "inputs"):
+    def __init__(self, folder: str | Path | None = "inputs"):
         self.statements: list[Statement] = []
         self.tables: list[Table] = []
         self.unread: list[str] = []
         self.sheets: dict[tuple[str, str], list[list[Any]]] = {}
         self.request = ""   # what the user asked for, so that a check can show only that
-        for path in sorted(Path(folder).iterdir()):
-            if path.suffix.lower() in (".csv", ".tsv"):
-                try:
-                    grid = _csv_grid(path)
-                except Exception:
-                    self.unread.append(path.name)
-                    continue
-                self.add(path.name, path.stem, grid, path.name)
-                continue
-            if path.suffix.lower() not in (".xlsx", ".xlsm"):
-                continue
-            book = load_workbook(path, data_only=True)
-            for sheet in book:
-                if sheet.sheet_state != "visible":
-                    continue
+        self.period_given: Any = None   # the period end the user states; it goes before what the files say
+        self.start_given: Any = None    # and the first day, when the message names it
+        self.everything = False         # a full review: also keep checks that found nothing to say
+        self.by_file = False            # files of different kinds together: each is held to the period it names itself
+        self.hidden: list[tuple[str, str, int]] = []   # (file, hidden sheet, rows with figures on it): not read, so it can be said
+        for path in sorted(Path(folder).iterdir()) if folder else ():
+            self.read(path)
+
+    def read(self, path: Path, called: str = "") -> None:
+        """Every visible sheet of one file among the inputs. ``called``: the client's own name for a file kept under another one."""
+        source = called or path.name
+        if path.suffix.lower() in (".csv", ".tsv"):
+            try:
+                grid = _csv_grid(path)
+            except Exception:
+                self.unread.append(source)
+                return
+            self.add(source, Path(source).stem, grid, source)
+        elif path.suffix.lower() in (".xlsx", ".xlsm"):
+            for sheet in load_workbook(path, data_only=True).worksheets:
                 grid = _grid(sheet)
+                if sheet.sheet_state != "visible":
+                    self.hidden.append((source, sheet.title, sum(any(num(v) is not None for v in row) for row in grid)))
+                    continue
                 _fill_merged(sheet, grid)
-                self.add(path.name, sheet.title, grid, f"{path.name} › {sheet.title}")
+                self.add(source, sheet.title, grid, f"{source} › {sheet.title}")
 
     def add(self, source: str, name: str, grid: list[list[Any]], called: str = "") -> Any:
         """One sheet (or one table of a document) among the inputs: read as a statement, as a table, or listed as unread."""
@@ -709,56 +802,32 @@ class Inputs:
 
     @property
     def period_end(self):
-        """The date the period ends, from the statements' headings or the titles of the sheets; None if none says."""
-        import datetime as _dt
-        found = []
-        pattern = re.compile(r"(?:to|till|upto|up to|as at|as on|ended|ending)\s*[:\-]?\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})|"
-                             r"(?:as at|as on|ended|ending)\s+(?:(\w+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(\w+),?\s+(\d{4}))",
-                             re.I)
-        months = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
-        for (source, sheet), grid in self.sheets.items():
-            for row in grid[:6]:
-                for v in row:
-                    for m in pattern.finditer(str(v or "")):
-                        try:
-                            if m.group(1):
-                                y = int(m.group(3)); y += 2000 if y < 100 else 0
-                                found.append(_dt.date(y, int(m.group(2)), int(m.group(1))))
-                            elif m.group(4):
-                                found.append(_dt.date(int(m.group(6)), months[m.group(4)[:3].lower()], int(m.group(5))))
-                            else:
-                                found.append(_dt.date(int(m.group(9)), months[m.group(8)[:3].lower()], int(m.group(7))))
-                        except (ValueError, KeyError):
-                            pass
-        if not found:  # "1-Apr-2025 to 31-Mar-2026", "upto 31 March 2026", "ended 31-Mar-26"
-            named = re.compile(r"(?:\bto|till|upto|up to|as at|as on|ended|ending)\s*[:\-]?\s*(\d{1,2})(?:st|nd|rd|th)?[\s./-]+"
-                               r"([a-z]{3,9})[\s.,/'-]+(\d{2,4})\b", re.I)
-            for (source, sheet), grid in self.sheets.items():
-                for row in grid[:6]:
-                    for v in row:
-                        for m in named.finditer(str(v or "")):
-                            try:
-                                y = int(m.group(3)); y += 2000 if y < 100 else 0
-                                found.append(_dt.date(y, months[m.group(2)[:3].lower()], int(m.group(1))))
-                            except (ValueError, KeyError):
-                                pass
-        if not found:  # "for March 2026", "for the month of March 2026": the last day of that month
-            import calendar
-            for (source, sheet), grid in self.sheets.items():
-                for row in grid[:6]:
-                    for v in row:
-                        m = re.search(r"\bfor\s+(?:the\s+month\s+of\s+)?([a-z]{3,9})[\s,'-]+(20\d\d)\b", str(v or ""), re.I)
-                        if m and m.group(1)[:3].lower() in months:
-                            y, mo = int(m.group(2)), months[m.group(1)[:3].lower()]
-                            found.append(_dt.date(y, mo, calendar.monthrange(y, mo)[1]))
-        if not found:  # "FY 2025-26", "Financial year 2025-2026": the Indian financial year ends on 31 March
-            for (source, sheet), grid in self.sheets.items():
-                for row in grid[:6]:
-                    for v in row:
-                        m = re.search(r"(?:f\.?y\.?|financial\s+year|year)\s*[:\-]?\s*(20\d\d)\s*[-–/]\s*(\d{2,4})\b", str(v or ""), re.I)
-                        if m:
-                            found.append(_dt.date(int(m.group(1)) + 1, 3, 31))
-        return max(found) if found else None
+        """The date the period ends: as the user gives it, else from the statements' headings or the titles of the sheets; None if none says."""
+        return self.period_given or period_end_in(str(v or "") for grid in self.sheets.values() for row in grid[:6] for v in row) or period_end_in(
+            line for grid in self.sheets.values() for line in _said(grid) if re.search(r"\bperiod\b|\bfrom\b|\bdated?\b", line, re.I))
+
+    def end_for(self, item) -> Any:
+        """The period end for one listing. With ``by_file`` a file that names its own period is held to that, not to the latest of all the files
+        (this year's ledger next to next month's bank statement)."""
+        if self.period_given or not self.by_file:
+            return self.period_end
+        for grids in ([self.sheets.get((item.source, item.name)) or []], [g for (source, _), g in self.sheets.items() if source == item.source]):
+            own = period_end_in(str(v or "") for grid in grids for row in grid[:6] for v in row) or period_end_in(
+                line for grid in grids for line in _said(grid) if re.search(r"\bperiod\b|\bfrom\b|\bdated?\b", line, re.I))
+            if own:
+                return own
+        return self.period_end
+
+    def start_for(self, item) -> Any:
+        """The first day of a listing's period, when its own file (or the user) says it."""
+        if self.period_given:
+            return self.start_given
+        end = self.end_for(item)
+        for grids in ([self.sheets.get((item.source, item.name)) or []], [g for (source, _), g in self.sheets.items() if source == item.source]):
+            own = period_start_in([line for grid in grids for line in _said(grid)], end)
+            if own:
+                return own
+        return None
 
     def _pick(self, items, name, kind):
         if not items:

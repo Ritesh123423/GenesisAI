@@ -27,6 +27,8 @@ A capability is not marked Done just because its code exists.
 | 6 | Standards catalogue (numbers and titles only, with issuer) | Done | `genesis/standards_catalogue.json`. It holds no standard text, so no reference is invented. |
 | 7 | Checks from law and the client's own rules, without a model: Schedule II depreciation (SLM and WDV), PF, ESI, professional tax, net pay, section 40A(3), bills paid twice, GST credit and rates | Partly done | `workpapers/audits.py`, `workpapers/checks.py`; `tests/test_checks_and_status.py`; benchmark 55 of 55. **TDS has no check yet.** |
 | 7 | Status earned, not claimed: Completed only when an engine stands behind every part of the message; what is missing is named first | Done | `agent/completion.py`, `workpapers/asked.py`; tests. On 13 unseen questions one false Completed was left (cause fixed); see `benchmark/REPORT.md` |
+| 7 | Full review: a broad request ("analyse everything and prepare the workpapers", English, Hindi, Hinglish) classifies every file and runs every check that applies, without the model, into one workbook: index, one sheet per check, source file and row beside every line, "Not done and why" | Partly done | `workpapers/full_review.py`, `workpapers/pack.py`, `agent/task_router.py`; `tests/test_full_review.py` (22). Tested on made-up files only. On 50 broad wordings never tried before, 39 were read correctly the first time; the causes behind the other 11 are fixed |
+| 7 | Analytical review: every line of the balance sheet and P&L against last year, amount and %, flagged above a limit the user can set (10% and Rs 1 lakh unless told otherwise) | Done | `workpapers/analytical.py`; tests, figures counted independently |
 | 7 | Zip uploads, each file its own evidence; .xlsm | Done | `platform/archives.py`; tests for unsafe names, limits, damaged zips |
 | 7 | Calculations on PDF statements, scanned invoices and loan agreements | Partly done | `workpapers/documents.py`, `tools/loan_review.py`; tests on generated documents only, not yet on a real client file |
 | 7 | Controlled tool creation | Not started | — |
@@ -87,14 +89,14 @@ Known weak points that remain: two workings by one model can share a misreading,
 
 | Check | Result |
 |---|---|
-| All test files | 521 passed, 0 failed, 32 files. `test_reconciliation_golden.py` cannot run: `tests/fixtures/golden/reconciliation.json` is neither in the project nor in its history. |
+| All test files | 598 passed, 0 failed, 12 skipped, 36 files. `test_reconciliation_golden.py` cannot run: `tests/fixtures/golden/reconciliation.json` is neither in the project nor in its history. |
 | Daily checks (`ci/`, see [DAILY_CHECKS.md](DAILY_CHECKS.md)) | 546 tests: 539 passed, 0 failed, 7 blocked (missing recorded values 4, LibreOffice 2, not applicable 1). Lint: 467 findings, 4 of them real errors not yet fixed (`sheet_loc` undefined in `tools/document_intelligence.py`, two lines in `workpapers/procedures.py` that need Python 3.12 while `pyproject.toml` promises 3.9, `Any` in a test). Types: 610 known errors. Dependencies: Pillow CVE-2026-137940, no fix published yet. On GitHub, first full run 28 Dec 2026 ([report issue](https://github.com/Ritesh123423/GenesisAI/issues/1)): 540 passed, 0 failed, 6 blocked; lint Failed on the same 4; practice, live server and AI review Blocked. |
-| Capability benchmark, 10 made-up client files ([report](../benchmark/REPORT.md)) | 0 of 10 questions fully answered, 4 partly, 6 not; 8 of 55 points. Worst: bank reconciliation fails on an ordinary bank CSV, and replies are marked "Completed" when the check asked for was not done |
+| Capability benchmark, 10 made-up client files ([report](../benchmark/REPORT.md)) | 10 of 10 questions fully answered, 55 of 55 points (before the fixes: 0 of 10, 8 of 55). The same 55 points are found when each file is sent with only "please check everything here", without a call to the model |
 | New agent team tests | 13/13 |
 | Template roll-forward tests | 12/12, plus 2/2 through the chat |
 | Prompt lab | 485/487 (same 2 Word/PDF misses as before) |
 | Data lab | 176/176 files, 0 new raised, 240/240 routed |
-| New-areas lab | 47/51 (the 4 law-knowledge misses) |
+| New-areas lab | 50/51 |
 | Real FS file | Full team run in about 22 s, no model needed |
 
 ## Next priorities

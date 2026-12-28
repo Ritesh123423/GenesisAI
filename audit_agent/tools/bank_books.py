@@ -93,6 +93,40 @@ def side_named(text: str) -> str | None:
 
 # ------------------------------------------------------------------------------------------ columns
 
+def role_of(filename: str, records: list[dict[str, Any]]) -> str | None:
+    """Which side of a bank reconciliation a file is, from its name first and then from its columns: "book", "bank_statement" or None."""
+    name = re.sub(r"[^a-z0-9]+", " ", str(filename or "").casefold()).strip()
+    columns = [re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_") for key in (records[0].keys() if records else [])]
+    named = side_named(name)
+    book_name = named == "book" or bool(re.search(r"\bbooks?\b", name)) and named is None
+    statement_name = named == "bank_statement"
+    book_score = (10 if book_name else 0) + sum(any(token in col for token in (
+        "voucher", "payment_reference", "deposit_slip", "type_of_transaction", "amount_in_accounting_currency",
+    )) for col in columns) * 2
+    statement_score = (10 if statement_name else 0) + sum(any(token in col for token in (
+        "withdrawal", "deposit", "balance", "description", "account_number",
+    )) for col in columns) * 2
+    if book_name and not statement_name:
+        return "book"
+    if statement_name and not book_name:
+        return "bank_statement"
+    if records and account_column(records):
+        return "book"  # every account with its vouchers: the general ledger
+    if book_score >= 4 and book_score > statement_score:
+        return "book"
+    if statement_score >= 4 and statement_score > book_score:
+        return "bank_statement"
+    return None
+
+
+def fields_look_usable(records: list[dict[str, Any]]) -> bool:
+    """Whether the entries have a date and an amount to match on."""
+    columns = [re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_") for key in (records[0] if records else {})]
+    return any("date" in col for col in columns) and any(any(token in col for token in (
+        "amount", "debit", "credit", "withdrawal", "deposit", "paid", "received", "receipt", "payment",
+    )) for col in columns)
+
+
 def _filled(records: list[dict[str, Any]], column: str) -> list[Any]:
     return [r.get(column) for r in records if r.get(column) not in (None, "")]
 
@@ -303,14 +337,15 @@ def open_items(data: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list[dict[str, Any]]] = {k: [] for k in ("cheques", "transit", "charges", "credits", "amounts")}
     for r in data.get("unmatched_left") or []:
         a = _amount(r, left)
-        out["cheques" if a < 0 else "transit"].append({"text": _show(r, left), "amount": abs(a), "effect": -a})
+        out["cheques" if a < 0 else "transit"].append({"text": _show(r, left), "amount": abs(a), "effect": -a, "book_row": r.get("__source_row__")})
     for r in data.get("unmatched_right") or []:
         a = _amount(r, right)
-        out["charges" if a < 0 else "credits"].append({"text": _show(r, right), "amount": abs(a), "effect": a})
+        out["charges" if a < 0 else "credits"].append({"text": _show(r, right), "amount": abs(a), "effect": a, "bank_row": r.get("__source_row__")})
     for m in data.get("amount_mismatches") or []:
         a, b = float(m.get("left_amount") or 0), float(m.get("right_amount") or 0)
         out["amounts"].append({"text": _show(m.get("left") or m.get("right") or {}, left), "book": abs(a), "bank": abs(b), "amount": abs(round(b - a, 2)),
-                               "effect": round(b - a, 2), "swapped": sorted(f"{abs(a):.2f}") == sorted(f"{abs(b):.2f}")})
+                               "effect": round(b - a, 2), "swapped": sorted(f"{abs(a):.2f}") == sorted(f"{abs(b):.2f}"),
+                               "book_row": (m.get("left") or {}).get("__source_row__"), "bank_row": (m.get("right") or {}).get("__source_row__")})
     return out
 
 

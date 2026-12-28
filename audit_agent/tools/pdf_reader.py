@@ -40,7 +40,7 @@ def _extract_with_pdfplumber(path: Path, pages: list[int] | None, extract_tables
         for idx in target_indices:
             page = pdf.pages[idx]
             text = page.extract_text() or ""
-            page_texts.append({"page": idx + 1, "text": text})
+            page_texts.append({"page": idx + 1, "text": text, **({} if text.strip() else {"pictures": len(page.images)})})
             if extract_tables:
                 found_tables = []
                 try:
