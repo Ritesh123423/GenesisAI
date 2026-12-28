@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from audit_agent.platform.services import EvidenceService, _parse_docx_text
+from audit_agent.platform.services import EvidenceService, document_text
+from audit_agent.tools import formats
 from audit_agent.tools.analyzer import audit_sample, detect_anomalies, detect_duplicates, profile_dataset
 from audit_agent.tools.cleaner import clean_dataset, normalize_column_name, parse_currency_or_number
 from audit_agent.tools.document_classifier import classify_document
@@ -73,8 +74,8 @@ class DeterministicProcedureRunner:
                          "parameters": {"method", "sample_size", "amount_field"}},
         "document_extraction": {"engine": "read_document", "inputs": 1, "parameters": set()},
     }
-    TABULAR_EXTENSIONS = {".csv", ".tsv", ".json", ".jsonl", ".xlsx", ".xlsm", ".xls", ".xlsb"}
-    DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+    TABULAR_EXTENSIONS = formats.of("tabular")
+    DOCUMENT_EXTENSIONS = formats.PROSE
     MAX_DETAIL_ROWS = 100
 
     def __init__(self, evidence: EvidenceService) -> None:
@@ -174,29 +175,17 @@ class DeterministicProcedureRunner:
 
     def _read_document(self, item: dict[str, Any], path: Path) -> dict[str, Any]:
         extension = path.suffix.lower()
-        if extension == ".docx":
-            text = _parse_docx_text(path)
+        if extension != ".pdf" and formats.kind(extension) != "image":   # Word, slides, text, a web page, an email
+            try:
+                text = document_text(path)
+            except (ValueError, KeyError, OSError) as exc:
+                raise ProcedureExecutionError(422, f"The file could not be read: {exc}") from exc
             if not text.strip():
-                raise ProcedureExecutionError(422, "No readable paragraph text was extracted from the DOCX.")
+                raise ProcedureExecutionError(422, f"No readable text was extracted from the {extension[1:].upper()} file.")
             classification = classify_document(text)
             confidence = float(classification.get("confidence") or 0.0)
             return {
-                "filename": item["original_filename"], "format": extension, "engine": "stdlib_docx_xml",
-                "full_text": text[:100000], "pages": [], "ocr_used": False,
-                "confidence": {"document_type": confidence, "overall": confidence},
-                "document_type": classification.get("document_type", "unknown"),
-                "extracted_fields": extract_audit_fields_from_text(text),
-                "review_required": True,
-                "review_reasons": ["Extracted content and classification require auditor review."],
-            }
-        if extension == ".txt":
-            text = path.read_text(encoding="utf-8-sig")
-            if not text.strip():
-                raise ProcedureExecutionError(422, "The text evidence contains no readable content.")
-            classification = classify_document(text)
-            confidence = float(classification.get("confidence") or 0.0)
-            return {
-                "filename": item["original_filename"], "format": extension, "engine": "utf8_text",
+                "filename": item["original_filename"], "format": extension, "engine": {".docx": "stdlib_docx_xml", ".txt": "utf8_text"}.get(extension, f"{extension[1:]}_text"),
                 "full_text": text[:100000], "pages": [], "ocr_used": False,
                 "confidence": {"document_type": confidence, "overall": confidence},
                 "document_type": classification.get("document_type", "unknown"),

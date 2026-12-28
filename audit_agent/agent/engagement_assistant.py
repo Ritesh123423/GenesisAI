@@ -26,7 +26,7 @@ from audit_agent.data import planner as data_planner
 from audit_agent.agent.loop import AuditAgent
 from audit_agent.agent.ollama_client import OllamaError
 from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
-from audit_agent.tools import bank_books, loan_review
+from audit_agent.tools import bank_books, formats, loan_review
 from audit_agent.tools.registry import AuditToolRegistry, ToolSpec
 from audit_agent.workpapers import asked
 
@@ -119,7 +119,7 @@ class EngagementAssistantService:
     })
     RECONCILIATION_TOOLS = frozenset({"reconcile_datasets", "multi_pass_reconcile"})
     # Documents read as prose get item-by-item answers verified against quotations.
-    PROSE_EXTENSIONS = frozenset({".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"})
+    PROSE_EXTENSIONS = formats.PROSE
     # Wording preferences only. They shape the answer and never choose a procedure.
     STYLE_PREFERENCES = {
         "concise": "Answer in at most six short bullet points. No preamble.",
@@ -386,9 +386,7 @@ class EngagementAssistantService:
         if processing_status == "FAILED":
             return "", "FAILED", [], {}
         extension = str(item.get("extension") or "").lower()
-        if (self._is_explicit_bank_reconciliation(prompt) or task_intent == "reconciliation") and extension in {
-            ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl",
-        }:
+        if (self._is_explicit_bank_reconciliation(prompt) or task_intent == "reconciliation") and formats.kind(extension) == "tabular":
             # Keep the established reconciliation parser as the single source
             # of transaction rows in this turn; the deterministic procedure
             # below parses and registers each dataset once.
@@ -648,28 +646,29 @@ class EngagementAssistantService:
         return result
 
     def _without_archives(self, user: dict[str, Any], engagement_id: str, evidence_ids: list[str]) -> list[str]:
-        """Attaching a zip attaches the files that were in it. Each of them passes the same access checks as any other evidence."""
-        out: list[str] = []
-        for evidence_id in evidence_ids:
+        """Attaching a zip attaches the files that were in it, attaching an email attaches the email and its attachments. Each of them
+        passes the same access checks as any other evidence."""
+        def held(evidence_id: str) -> list[str]:
             try:
                 item = self.platform.evidence.get_evidence(evidence_id, user)
             except (PermissionError, ValueError):
                 item = None  # refused with its proper message when the files are staged
-            members = [str(m["id"]) for m in ((item or {}).get("metadata") or {}).get("members") or []] if item and item.get("engagement_id") == engagement_id \
-                and item.get("extension") == ".zip" else []
+            if not item or item.get("engagement_id") != engagement_id or item.get("extension") not in formats.CONTAINERS:
+                return [evidence_id]
+            members = [str(m["id"]) for m in (item.get("metadata") or {}).get("members") or []]
             in_use = [m for m in members if (self.platform.evidence.get_evidence(m, user) or {}).get("processing_status") not in (None, "RETIRED")]
-            if len(in_use) > self.MAX_EVIDENCE_FILES:
-                raise ScopedAssistantError(400, f"{item['original_filename']} holds {len(in_use)} files and a chat can use at most {self.MAX_EVIDENCE_FILES}. "
+            itself = [evidence_id] if formats.kind(str(item["extension"])) == "email" or not in_use else []
+            found = itself + [one for m in in_use for one in held(m)]
+            if len(found) > self.MAX_EVIDENCE_FILES:
+                raise ScopedAssistantError(400, f"{item['original_filename']} holds {len(found)} files and a chat can use at most {self.MAX_EVIDENCE_FILES}. "
                                                 "They are all in the evidence list now: attach the ones this question is about.")
-            out += in_use or [evidence_id]
-        return list(dict.fromkeys(out))
+            return found
+        return list(dict.fromkeys(one for evidence_id in evidence_ids for one in held(evidence_id)))
 
     def _stage_evidence(self, user: dict[str, Any], engagement_id: str,
                         evidence_ids: list[str], workspace: Path, prompt: str,
                         optional_ids: set[str] | None = None,
                         task_intent: str = "general") -> list[dict[str, Any]]:
-        from audit_agent.platform.services import ALLOWED_EXTENSIONS
-
         if len(evidence_ids) > self.MAX_EVIDENCE_FILES:
             raise ScopedAssistantError(400, f"Attach at most {self.MAX_EVIDENCE_FILES} evidence files per session.")
         inventory: list[dict[str, Any]] = []
@@ -735,7 +734,7 @@ class EngagementAssistantService:
             }
             if (item.get("metadata") or {}).get("from_archive"):
                 row["from_archive"] = item["metadata"]["from_archive"]
-            if extension not in ALLOWED_EXTENSIONS or extension == ".zip":  # a zip is staged only when nothing in it could be used
+            if extension not in formats.UPLOAD or extension == ".zip":  # a zip is staged only when nothing in it could be used
                 row["extraction_status"] = "UNSUPPORTED"
                 row["context"] = ""
             else:
@@ -830,7 +829,7 @@ class EngagementAssistantService:
                                if name in self.SAFE_TOOLS and name in allowed_tools}
             registry._tools["read_text"] = ToolSpec(
                 name="read_text",
-                description="Read an attached plain-text .txt evidence file from this engagement.",
+                description="Read the text of an attached text file, web page, slide deck or email from this engagement.",
                 parameters={"type": "object", "properties": {
                     "path": {"type": "string", "description": "Generated tool filename from the evidence inventory."},
                 }, "required": ["path"]},
@@ -1513,15 +1512,16 @@ class EngagementAssistantService:
             prepared.work.could_not(p.unable, everywhere=p.kind == "invoice")
 
     def _left_out_of_archives(self, prepared: PreparedTurn, rows: list[dict[str, Any]]) -> list[dict[str, str]]:
-        """What the zips these files came in also held, but which cannot be used."""
+        """What the zips and emails these files came in also held, but which cannot be used."""
         out: list[dict[str, str]] = []
-        for archive_id in dict.fromkeys(str(r["from_archive"]["id"]) for r in rows if r.get("from_archive")):
+        for archive_id in dict.fromkeys([*(str(r["from_archive"]["id"]) for r in rows if r.get("from_archive")),
+                                         *(str(r["id"]) for r in rows if formats.kind(Path(str(r.get("file") or "")).suffix) == "email")]):
             try:
                 item = self.platform.evidence.get_evidence(archive_id, prepared.user)
             except (PermissionError, ValueError):
                 item = None
             if item and item.get("engagement_id") == prepared.engagement_id:
-                out += (item.get("metadata") or {}).get("left_out") or []
+                out += [{**x, "in": "email" if formats.kind(str(item.get("extension"))) == "email" else "zip"} for x in (item.get("metadata") or {}).get("left_out") or []]
         return out
 
     def _publish_workpaper(self, prepared: PreparedTurn, prompt: str, outcome: Any, stream: events.EventStream, title: str, generator: str) -> list[dict[str, Any]]:
@@ -2568,7 +2568,7 @@ class EngagementAssistantService:
                         "message": "These selected files could not be parsed for reconciliation: " + ", ".join(bad)}
             for row in selected:
                 extension = Path(str(row.get("file") or "")).suffix.lower()
-                if extension not in {".xlsx", ".xlsm", ".xls", ".xlsb", ".csv", ".tsv", ".json", ".jsonl"}:
+                if formats.kind(extension) != "tabular":
                     return {"status": "failed", "code": "invalid_dataset",
                             "message": f"{row['filename']} is not a supported tabular dataset."}
                 dataset_name = f"evidence_{row['id']}"
@@ -2885,10 +2885,12 @@ class EngagementAssistantService:
 
     @staticmethod
     def _read_text(registry: AuditToolRegistry, path: str) -> dict[str, Any]:
+        from audit_agent.platform.services import document_text
+
         resolved = Path(registry._resolve_path(path))
-        if resolved.suffix.lower() != ".txt":
-            raise ValueError("The read_text tool accepts only attached .txt evidence.")
-        text = resolved.read_text(encoding="utf-8-sig")
+        if formats.kind(resolved.suffix) not in ("document", "email", "presentation") or resolved.suffix.lower() in (".pdf", ".docx"):
+            raise ValueError("The read_text tool accepts only attached text files, web pages, slide decks and emails.")
+        text = document_text(resolved)
         return {"file": resolved.name, "text": text[:50000], "char_count": len(text),
                 "truncated": len(text) > 50000}
 

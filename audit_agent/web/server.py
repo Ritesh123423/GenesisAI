@@ -22,6 +22,7 @@ from audit_agent.agent.model_runtime import ModelRuntime
 from audit_agent.agent.ollama_client import OllamaError, extract_tool_calls
 from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
 from audit_agent.agent.sessions import ChatSessionStore
+from audit_agent.tools import formats
 from audit_agent.tools.collector import collect_evidence
 from audit_agent.web.build_info import build_info
 from audit_agent.web.platform_api import FileResponse, PlatformAPI
@@ -527,7 +528,7 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 if not html_path.exists():
                     self._send_json({"error": "index.html not found"}, HTTPStatus.NOT_FOUND)
                     return
-                data = html_path.read_bytes()
+                data = html_path.read_bytes().replace(b'"__UPLOAD_FORMATS__"', json.dumps(formats.for_page(), ensure_ascii=False).encode("utf-8"))
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))

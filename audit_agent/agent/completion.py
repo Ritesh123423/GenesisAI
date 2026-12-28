@@ -22,9 +22,9 @@ _CLAIMS = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "PARTIAL"}
 _TO_KNOW = re.compile(r"^\W*(?:(?:please|pls|can\s+you|could\s+you|hi|hello|hey)\s+)*(?:what\s+(?:is|are|does|do|was)\b|what'?s\b|explain|define|describe|meaning|"
                       r"how\s+(?:do|does|can|should|to|is|are)\b|why\b|when\s+(?:is|does|do|should|can)\b|who\s+(?:is|are|can|must|should)\b|which\s+(?:section|law|rule|standard)\b|"
                       r"is\s+it\b|tell\s+me\s+about|difference\s+between|(?:\S+\s+){1,4}kya\s+h(?:ai|ota|oti)\b|kya\s+h(?:ai|ota)\b)", re.I)
-_THESE_FILES = re.compile(r"\b(?:this|these|attached|uploaded|enclosed|above|my|our|its?|is\s+(?:file|zip|folder|bill|sheet)|is(?:me\w?|ka|ki|ke)|yeh?|client'?s?|(?:the|in|of)\s+(?:attached\s+|given\s+)?"
+_THESE_FILES = re.compile(r"\b(?:this|these|attached|uploaded|enclosed|above|my|our|its?|is\s+(?:file|zip|folder|e-?mail|mail|bill|sheet)|is(?:me\w?|ka|ki|ke)|yeh?|client'?s?|(?:the|in|of)\s+(?:attached\s+|given\s+)?"
                           r"(?:files?|sheets?|registers?|ledgers?|statements?|listings?|workbooks?|agreements?|invoices?|documents?|trial\s+balance|tb|"
-                          r"books?|returns?|exports?|data|pack|zip|folder|archive|pdfs?|scans?|images?|p\s*&\s*l|balance\s+sheet))\b", re.I)
+                          r"books?|returns?|exports?|data|pack|zip|folder|archive|e-?mails?|mails?|deck|slides?|presentation|ppt|pdfs?|scans?|images?|p\s*&\s*l|balance\s+sheet))\b", re.I)
 
 # A question for facts from the data, in whatever words: "list the suppliers over 5 lakh", "who bought the most?"
 _FACTS = re.compile(r"\b(?:list|show|which|who|whose|how\s+(?:many|much)|find|top|largest|highest|lowest|biggest|total|sum|count|average|dikhao|batao|nikalo|kitn[aei]|kaun\w*)\b", re.I)

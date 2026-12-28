@@ -66,7 +66,7 @@ def contents(read: list[dict[str, Any]], left_out: Sequence[dict[str, str]] = ()
             parts.append("columns " + ", ".join(headings[:7]) + (" …" if len(headings) > 7 else ""))
         detail = "; ".join(x for x in parts if x)
         rows.append([one["name"], kind or "not recognised", detail])
-        lines.append(f"- **{one['name']}**: " + (f"looks like a {kind}" if kind else "its kind was not recognised") + (f" ({detail})" if detail else "") + ".")
+        lines.append(f"- **{one['name']}**: " + (f"looks like {'an' if kind[0].casefold() in 'aeiou' else 'a'} {kind}" if kind else "its kind was not recognised") + (f" ({detail})" if detail else "") + ".")
     for x in left_out:
         rows.append([x["name"], "not used", x["reason"]])
         lines.append(f"- **{x['name']}**: not used, because {x['reason']}.")

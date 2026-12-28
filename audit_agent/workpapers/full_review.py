@@ -671,13 +671,13 @@ class _Places:
             if at.get("kind") == "ocr_line":
                 continue
             for n, line in enumerate(str(section.get("text") or "").splitlines(), 1):
-                place = f"Page {at['page']}, line {n}" if at.get("page") else f"Paragraph {at['paragraph']}" if at.get("paragraph") else f"line {n}"
+                place = f"{documents.page_name(at)}, line {n}" if at.get("page") else f"Paragraph {at['paragraph']}" if at.get("paragraph") else f"line {n}"
                 self.lines.append((" ".join(line.split()), place))
         for number, table in enumerate(payload.get("tables") or [], 1):
             where = table.get("source_location") or {}
             for row in table.get("rows") or []:
                 at = row.get("source_location") or {}
-                place = f"{'Page ' + str(where['page']) + ', ' if where.get('page') else ''}Table {where.get('table') or number}, row {at.get('row') or '?'}"
+                place = f"{documents.page_name(where) + ', ' if where.get('page') else ''}Table {where.get('table') or number}, row {at.get('row') or '?'}"
                 self.lines.append((" ".join(str(c.get("raw_value") or "") for c in row.get("cells") or []), place))
 
     def find(self, *values: Any, most: int = 2) -> str:
@@ -731,6 +731,10 @@ def _documents(review: Review, papers: list[tuple[str, dict[str, Any]]], data: I
             data.unread = [u for u in data.unread if not u.startswith(f"{name} › ")]
             label = {"unknown": "", "unidentified": ""}.get(kind, kind.replace("_", " "))
             part.kind = label or "document"
+            if kind == "email":   # the covering message: its attachments are files of their own
+                review.parts.append(part)
+                review.gaps.append(Gap("Review of the email's own text", name, "it holds no statement, table, invoice or agreement to test", applies=False))
+                continue
             review.gaps.append(Gap("Review of the document", name, f"there is no check for {('a document of this kind (' + label + ')') if label else 'this document: it holds no statement, table, invoice or agreement that could be recognised'}"))
         review.parts.append(part)
     return out
@@ -874,7 +878,7 @@ def perform(ask: Any, files: Sequence[tuple[Path, str]], papers: Sequence[dict[s
     paths = {source: paths[source.casefold()] for source, _ in data.sheets if source.casefold() in paths}
     results = _attempt(review, "Reading the documents", _documents, review, reader.papers, data, reader.doubtful, default=[])
     for x in left_out:
-        review.gaps.append(Gap("File in the zip", x["name"], x["reason"]))
+        review.gaps.append(Gap(f"File in the {x.get('in') or 'zip'}", x["name"], x["reason"]))
     items: list[Any] = [*data.statements, *data.tables]
     for item in items:
         part = Part(item.source, item.name, item=item)
@@ -999,7 +1003,7 @@ def _settle(review: Review, data: Inputs) -> None:
                 same = named.casefold() in SHEET[key].casefold() or key in ("leases", "analytical", "casting")
                 review.gaps.append(Gap(SHEET[key] if same else f"{SHEET[key]}, {named[:1].lower() + named[1:] if not named[:2].isupper() else named}", where, why, applies))
     for part in review.parts:
-        if part.kind == "could not be read":
+        if part.kind in ("could not be read", "email"):
             continue
         expected = _EXPECTED.get(part.kind, ())
         if expected and not set(expected) & set(part.done) and not any(g.applies and part.file in g.file for g in review.gaps):

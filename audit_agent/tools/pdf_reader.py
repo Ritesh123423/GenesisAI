@@ -17,6 +17,7 @@ import io
 from pathlib import Path
 from typing import Any
 
+from audit_agent.tools import formats
 from audit_agent.tools.document_classifier import classify_document
 
 
@@ -297,7 +298,7 @@ def extract_audit_fields_from_text(text: str) -> dict[str, Any]:
     }
 
 
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"}
+IMAGE_EXTENSIONS = formats.of("image") | {".gif"}   # a .gif can be read, but is not offered for upload
 
 
 def _tesseract_tsv_to_lines(tsv: str) -> list[dict[str, Any]]:

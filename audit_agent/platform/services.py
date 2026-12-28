@@ -12,17 +12,19 @@ from typing import Any
 from audit_agent.platform.db import PlatformDB
 from audit_agent.platform import archives
 from audit_agent.platform.auth import AuthService
+from audit_agent.tools import formats
 from audit_agent.tools.analyzer import custom_reconcile, multi_pass_reconcile
 from audit_agent.tools.cleaner import clean_dataset
+from audit_agent.tools.document_intelligence import read_document_intelligence, read_mail
+from audit_agent.tools.format_detection import detect_format
 from audit_agent.tools.parser import parse_tabular_file
-from audit_agent.tools.pdf_reader import IMAGE_EXTENSIONS, extract_audit_fields_from_text, read_document, read_pdf
+from audit_agent.tools.pdf_reader import extract_audit_fields_from_text, read_document, read_pdf
 from audit_agent.tools.document_classifier import classify_document
 from audit_agent.tools.reporter import generate_excel_workpaper, generate_pdf_report
 from audit_agent.tools.ppt_reporter import generate_reconciliation_pptx
 from audit_agent.tools.party_reconciliation import analyze_vendor_purchase_sources
 
-ALLOWED_EXTENSIONS = {".zip", ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".pdf", ".docx", ".json", ".jsonl", ".txt",
-                      ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+ALLOWED_EXTENSIONS = formats.UPLOAD
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB (aligned with the API and UI limits)
 
 
@@ -43,6 +45,16 @@ def _parse_docx_text(path: Path) -> str:
         root = ET.fromstring(zf.read("word/document.xml"))
         texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
         return "\n".join(texts)
+
+
+def document_text(path: Path) -> str:
+    """The words of a document that has no pages of its own: Word, slides, text, a web page, an email."""
+    if path.suffix.lower() == ".docx":
+        return _parse_docx_text(path)
+    result = read_document_intelligence(path)
+    if result.metadata.extraction_status in ("FAILED", "UNSUPPORTED"):
+        raise ValueError(next((w.message for w in result.warnings if w.severity == "error"), "No readable text was found in the file."))
+    return result.source_text
 
 
 class EvidenceService:
@@ -71,13 +83,15 @@ class EvidenceService:
         category: str = "General Evidence",
         request_id: str | None = None,
         archive: dict[str, str] | None = None,
+        room: archives.Room | None = None,
     ) -> dict[str, Any]:
-        """Keep one file as evidence. The files inside a zip become evidence of their own, each naming the zip it came in."""
+        """Keep one file as evidence. The files inside a zip and the attachments of an email become evidence of their own, each naming
+        the file it came in; ``room`` is what one upload may still unpack."""
         eng = self._require_engagement_access(user, engagement_id)
         safe_name = _safe_filename(filename)
         ext = Path(safe_name).suffix.lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            raise ValueError(f"Unsupported file type '{ext}'. Allowed: {sorted(ALLOWED_EXTENSIONS)}")
+        if formats.reason(ext):
+            raise ValueError(formats.refusal(ext))
         if len(raw_bytes) == 0 or len(raw_bytes) > MAX_UPLOAD_BYTES:
             raise ValueError(f"File size must be between 1 byte and {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
 
@@ -113,18 +127,31 @@ class EvidenceService:
         proc_status = "PARSED"
         val_error = ""
         try:
-            if ext == ".zip":
-                inside = archives.unpack(raw_bytes, ALLOWED_EXTENSIONS - {".zip"})
-                meta = {"source_kind": "archive", "members": [], "left_out": [{"name": n, "reason": why} for n, why in inside.left_out]}
+            if formats.kind(ext) in ("archive", "email"):
+                room = room or archives.Room()
+                if formats.kind(ext) == "archive":
+                    inside = archives.unpack(raw_bytes, ALLOWED_EXTENSIONS - {".zip"}, room)
+                    meta = {"source_kind": "archive"}
+                else:
+                    mail = read_mail(raw_bytes, ext)
+                    deepest = room.depth >= archives.MAX_DEPTH - 1   # a zip or an email in here would be opened no further
+                    inside = archives.attachments(mail.attachments, ALLOWED_EXTENSIONS - (formats.CONTAINERS if deepest else frozenset()), room)
+                    inside.left_out += [(n, "it is damaged and could not be taken out of the email") for n in mail.unreadable]
+                    meta = {"source_kind": "email", "document_type": "email", "document_label": "Email", "document_category": "correspondence",
+                            "document_type_confidence": 1.0, "char_count": len(mail.body), "email": {k.lower(): v for k, v in mail.headers.items()},
+                            "small_pictures": mail.pictures}
+                meta |= {"members": [], "left_out": [{"name": n, "reason": why} for n, why in inside.left_out]}
+                room.depth += 1
                 for name, path, content in inside.files:
                     member = self.ingest_file(user=user, engagement_id=engagement_id, filename=name, raw_bytes=content, category=category,
-                                              archive={"id": eid, "name": safe_name, "path": path})
+                                              archive={"id": eid, "name": safe_name, "path": path}, room=room)
                     meta["members"].append({"id": member["id"], "name": member["original_filename"], "path": path,
                                             "processing_status": member["processing_status"]})
-                if not meta["members"]:
+                room.depth -= 1
+                if ext == ".zip" and not meta["members"]:
                     proc_status = "FAILED"
                     val_error = "No file in the zip can be used" + (": " + "; ".join(f"{n}: {why}" for n, why in inside.left_out[:10]) if inside.left_out else "; it is empty") + "."
-            elif ext in {".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl"}:
+            elif formats.kind(ext) == "tabular":
                 parsed = parse_tabular_file(str(stored_path), max_rows=50)
                 if "error" in parsed:
                     proc_status = "FAILED"
@@ -156,7 +183,7 @@ class EvidenceService:
                 if pdf.get("error") or not str(pdf.get("full_text") or "").strip():
                     proc_status = "FAILED"
                     val_error = pdf.get("error") or "No readable text was extracted from the PDF."
-            elif ext in IMAGE_EXTENSIONS:
+            elif formats.kind(ext) == "image":
                 # A scanned image is a document too: OCR it and identify it just
                 # like a scanned PDF, so an uploaded photo of an invoice or
                 # agreement is recognised rather than left as an opaque blob.
@@ -178,8 +205,8 @@ class EvidenceService:
                 if img.get("error") or not str(img.get("full_text") or "").strip():
                     proc_status = "FAILED"
                     val_error = img.get("error") or "OCR did not extract readable text from the image."
-            elif ext == ".docx":
-                txt = _parse_docx_text(stored_path)
+            else:
+                txt = document_text(stored_path)
                 classification = classify_document(txt)
                 meta = {
                     "char_count": len(txt),
@@ -191,23 +218,17 @@ class EvidenceService:
                 }
                 if not txt.strip():
                     proc_status = "FAILED"
-                    val_error = "No readable text was extracted from the DOCX file."
-            elif ext == ".txt":
-                txt = stored_path.read_text(encoding="utf-8-sig")
-                classification = classify_document(txt)
-                meta = {
-                    "char_count": len(txt),
-                    "document_type": classification["document_type"],
-                    "document_label": classification["label"],
-                    "document_category": classification["category"],
-                    "document_type_confidence": classification["confidence"],
-                }
-                if not txt.strip():
-                    proc_status = "FAILED"
-                    val_error = "The text file contains no readable content."
+                    val_error = f"No readable text was extracted from the {ext[1:].upper()} file."
         except Exception as exc:
             proc_status = "FAILED"
             val_error = str(exc)
+        if proc_status == "FAILED":   # an old Word file named .docx, a web page named .xls: say what it is, not that a parser stumbled
+            found = detect_format(stored_path, ext)
+            really = str(found["detected"])
+            if really in formats.SAVE_AS:
+                val_error = f"The file is named {ext} but its content is {really}: {formats.reason(really)}."
+            elif not found["matches_extension"] and really in formats.UPLOAD and really != ".txt":
+                val_error = f"The file is named {ext} but its content is {really}: please save it again as a real {ext} file, or rename it to {really}, and upload it. ({val_error})"
         if archive:
             meta["from_archive"] = archive
 
@@ -276,12 +297,12 @@ class EvidenceService:
         if not item:
             raise ValueError("Evidence not found")
         ext = item["extension"]
-        if ext == ".zip":
+        if formats.kind(ext) == "archive":
             meta = item.get("metadata") or {}
             lines = [f"{m['path']}" for m in meta.get("members", [])] + [f"{m['name']} (not used: {m['reason']})" for m in meta.get("left_out", [])]
             return {"id": item["id"], "filename": item["original_filename"], "type": "archive", "text": "\n".join(lines), "members": meta.get("members", []),
                     "left_out": meta.get("left_out", [])}
-        if ext in {".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl"}:
+        if formats.kind(ext) == "tabular":
             parsed = parse_tabular_file(item["stored_path"], max_rows=max_rows)
             return {"id": item["id"], "filename": item["original_filename"], "type": "tabular", **parsed}
         if ext == ".pdf":
@@ -319,12 +340,12 @@ class EvidenceService:
                 "review_status": "REVIEW_REQUIRED" if review_required else "EXTRACTED_REVIEW_REQUIRED",
                 "processing_status": item.get("processing_status", "UNKNOWN"),
             }
-        if ext == ".docx":
-            txt = _parse_docx_text(Path(item["stored_path"]))
+        if formats.kind(ext) in ("document", "email", "presentation") and item.get("processing_status") != "FAILED":
+            txt = document_text(Path(item["stored_path"]))
             classification = classify_document(txt)
             confidence = float(classification.get("confidence") or 0.0)
             return {
-                "id": item["id"], "filename": item["original_filename"], "type": "docx",
+                "id": item["id"], "filename": item["original_filename"], "type": ext[1:],
                 "text": txt[:4000], "full_text": txt[:100000], "pages": [], "ocr_used": False,
                 "page_confidences": [],
                 "extraction_confidence": None, "document_type": classification.get("document_type", "unknown"),
@@ -332,6 +353,7 @@ class EvidenceService:
                 "extracted_fields": extract_audit_fields_from_text(txt), "review_required": True,
                 "review_status": "REVIEW_REQUIRED" if confidence < 0.80 else "EXTRACTED_REVIEW_REQUIRED",
                 "processing_status": item.get("processing_status", "UNKNOWN"),
+                **{k: (item.get("metadata") or {}).get(k) for k in ("members", "left_out") if formats.kind(ext) == "email"},
             }
         return {"id": item["id"], "filename": item["original_filename"], "type": "binary"}
 

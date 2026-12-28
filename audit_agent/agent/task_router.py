@@ -399,7 +399,7 @@ _ACTS = {"analyse", "audit", "review", "check", "examine", "verify", "scrutinise
 _MAKES = {"prepare", "make", "create", "do", "generate", "build", "draft", "produce", "give", "want", "need", "perform", "run", "conduct", "complete", "carry", "execute", "apply", "start", "finish", "provide"}
 _TOTALITY = {"all", "full", "fully", "complete", "completely", "entire", "entirely", "whole", "every", "everything", "each", "thorough", "thoroughly", "comprehensive", "comprehensively", "detailed", "detail", "proper", "properly", "overall", "both", "applicable", "possible", "relevant",
              "end-to-end", "start-to-finish", "a-to-z", "total"}
-_THINGS = {"files", "file", "data", "documents", "books", "records", "accounts", "client", "client's", "clients", "company", "company's", "attachments", "attached", "attachment", "uploaded", "pack", "folder", "zip", "set", "evidence", "information", "details", "material", "these", "everything",
+_THINGS = {"files", "file", "data", "documents", "books", "records", "accounts", "client", "client's", "clients", "company", "company's", "attachments", "attached", "attachment", "uploaded", "pack", "folder", "zip", "email", "emails", "mail", "mails", "deck", "slides", "slide", "presentation", "ppt", "set", "evidence", "information", "details", "material", "these", "everything",
            "statements", "sheets", "workbook", "workbooks", "workbook", "excel", "engagement", "assignment"}
 _PLURAL_PAPER = re.compile(r"\bwork(?:ing)?[\s-]*papers\b|\bwps\b|\baudit\s+(?:work(?:ing)?[\s-]*papers?|wps?|file|documentation|pack|papers?|workings?)\b")
 _ONE_PAPER = re.compile(r"\bwork(?:ing)?[\s-]*papers?\b|\bwps?\b|\bworkings?\b")
@@ -415,7 +415,7 @@ _DOCUMENT_KINDS = (
     ("loan agreement", r"\bloan\s+(?:agreements?|documents?|deeds?|papers?)\b|\bsanction\s+letters?\b"), ("agreement", r"\bagreements?\b|\bcontracts?\b|\bdeeds?\b"),
 )
 _NOT_BROAD = re.compile(r"\b(?:against|versus|vs|compare\w*|compar\w+|reconcil\w*|reco|summari[sz]\w*|summary|translate|convert|extract|explain|clean|list|total|top|how\s+(?:much|many|do|does|should|to|can)|what\s+(?:is|are|does|do|was)|same\s+format|"
-                        r"last\s+year'?s?\s+(?:format|working|workpaper)|py\s+(?:format|working|workpaper)|as\s+per|draft\w*|letter|memo|email|only|just|instead)\b")
+                        r"last\s+year'?s?\s+(?:format|working|workpaper)|py\s+(?:format|working|workpaper)|as\s+per|draft\w*|letter|memo|(?<!this )(?<!these )(?<!the )(?<!attached )email|only|just|instead)\b")
 _SAYS_SO = re.compile(r"\b(?:is|was|were|are|has\s+been|have\s+been)\s+(?:now\s+|already\s+)?(?:complete|completed|done|finished|over|pending|due)\b|\bshall\b|^thanks?\b")
 _ONE_STUDY = re.compile(r"\b(?:varian\w+|movements?|fluctuat\w+|trends?|ratios?|horizontal|vertical|common[\s-]size|comparative|sampl\w+)\b")
 _OUTPUT_AS = re.compile(r"\b(?:word|excel|pdf|ppt|powerpoint|docx|xlsx)\s+(?:files?|documents?|format|sheets?|workbooks?|reports?)\b")
@@ -638,7 +638,7 @@ def new_limits(prompt: str, again: bool = False) -> Any:
 # Words a broad request is made of that name no piece of work of their own.
 REVIEW_WORDS = frozenset("""full fully files complete completely thorough thoroughly comprehensive comprehensively entire entirely whole detail detailed proper properly overall applicable applies applied every each possible relevant thru whatever take together tie bring put scan point needful necessary required area areas cover covered covers off odd strange amiss fishy suspicious anything something nothing end-to-end start-to-finish everything
 workpaper workpapers working workings papers paper documentation audit audits statutory internal yearly annual final procedure procedures checks test tests substantive analytical flag flagged threshold materiality material limit above over exceed exceeding beyond
-greater least minimum changes change variance variances movement movements lakh lakhs crore thousand percent percentage rs rupees attached uploaded enclosed attachments client's company's firm engagement assignment pack folder evidence information material set
+greater least minimum changes change variance variances movement movements lakh lakhs crore thousand percent percentage rs rupees attached uploaded enclosed attachments client's company's firm engagement assignment pack folder email emails mail deck slides presentation evidence information material set
 analyse audit review examine verify scrutinise scrutinize inspect vet assess evaluate process perform run conduct carry execute apply start finish generate build produce provide send want need errors mistakes issues problems exceptions discrepancies
 abnormalities anomalies irregularities red flags findings identify detect spot highlight report into through over look going both either whichever year years previous last current comparison ended march financial statements ready quickly today asap urgent now soon just simply team manager partner senior seniors boss sir madam principal supervisor incharge colleague trainee
 excel workbook sheet file index source sources row rows reference references conclusion separately one single

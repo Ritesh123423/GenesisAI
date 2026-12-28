@@ -109,9 +109,9 @@ TOPICS: list[Topic] = [
        r"\b(?:inconsisten\w+|contradict\w+|conflict\w*|discrepanc\w+)\b|\bdo(?:es)?\s+not\s+agree\s+(?:with|within|between)\b",
        r"\b(?:agreement|sanction|deed|contract|document|letter|policy|minutes|lease|loan|facility)\b"),
     _t("contents", "what the files are",
-       r"\bwhat(?:'?s|\s+is|\s+are|\s+all)?\s+(?:is\s+)?(?:there\s+)?(?:in|inside)\s+(?:it|this|here|these|the\s+(?:zip|pack\w*|folder|files?|archive|bundle))\b|"
-       r"\b(?:what|which|kaun\s?(?:se|si|sa)?|kitni|kitne|how\s+many)\s+(?:all\s+)?(?:files|documents|papers|sheets)\b[^.?!]{0,25}\b(?:in|inside|isme\w?|is\s+(?:zip|folder|pack)|here|hai|hain)\b|"
-       r"\bkya\s+kya\s+h(?:ai|e|ain)\b[^.?!]{0,20}\b(?:is\w*|zip|folder|pack|file)\b|\bcontents?\s+of\s+(?:the|this)\s+(?:zip|pack\w*|folder|archive|bundle)|\b(?:list|name)\s+(?:all\s+)?(?:the\s+)?(?:files|documents)\s+(?:in|inside)\b|"
+       r"\bwhat(?:'?s|\s+is|\s+are|\s+all)?\s+(?:is\s+)?(?:there\s+)?(?:in|inside)\s+(?:it|this|here|these|the\s+(?:zip|pack\w*|folder|files?|archive|bundle|e-?mail|mail|deck|presentation))\b|"
+       r"\b(?:what|which|kaun\s?(?:se|si|sa)?|kitni|kitne|how\s+many)\s+(?:all\s+)?(?:files|documents|papers|sheets)\b[^.?!]{0,25}\b(?:in|inside|isme\w?|is\s+(?:zip|folder|pack|e-?mail|mail)|here|hai|hain)\b|"
+       r"\bkya\s+kya\s+h(?:ai|e|ain)\b[^.?!]{0,20}\b(?:is\w*|zip|folder|pack|file|e-?mail|mail)\b|\bcontents?\s+of\s+(?:the|this)\s+(?:zip|pack\w*|folder|archive|bundle|e-?mail|mail|deck|presentation)|\b(?:list|name)\s+(?:all\s+)?(?:the\s+)?(?:files|documents)\s+(?:in|inside)\b|"
        r"\b(?:is|isme|isme\w?)\s+(?:me\w?\s+)?kya\s+(?:kya\s+)?h(?:ai|e)\b"),
     _t("cut_off", "cut-off (entries outside the period)", r"\bcut[\s-]*off\b|\b(?:outside|after|before)\s+(?:the\s+)?(?:year|period)(?:[\s-]*end)?\b", _CHECKING),
     _t("missing_numbers", "missing numbers in the sequence",
@@ -183,7 +183,7 @@ def _stem(word: str) -> str:
 
 # Words that name records and the things listed in them: said to point at the data, not to ask for one more piece of work.
 _SOURCES = frozenset("""employee staff worker asset party person account ledger general bank cash book passbook balance trial tb profit loss sheet register salary payroll wage muster roll
-invoice bill voucher cheque purchase sale expense income debit credit agreement deed letter loan sanction document file folder zip pack scan scanned pdf image photo excel word csv export download
+invoice bill voucher cheque purchase sale expense income debit credit agreement deed letter loan sanction document file folder zip pack email mail deck slides presentation scan scanned pdf image photo excel word csv export download
 gstr gst 2b 3b 2a machinery plant equipment vehicle car computer laptop furniture fixture building land office general client company companies ltd limited pvt private india indian rule slab
 fixed slm wdv straight line written down method residual useful life deduct deducted properly cy py fy ay both same each per annum percent audit financial finance statement accounts accounting
 january february march april may june july august september october november december jan feb mar apr jun jul aug sep oct nov dec""".split())

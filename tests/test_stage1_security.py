@@ -159,7 +159,7 @@ class Stage1ServiceTests(unittest.TestCase):
         status, mislabeled = self.upload(self.acme_eng, "mislabeled.xlsx", b"not an Excel workbook")
         self.assertEqual(status, 200)
         self.assertEqual(mislabeled["evidence"]["processing_status"], "FAILED")
-        status, rejected = self.upload(self.acme_eng, "presentation.pptx", b"fake")
+        status, rejected = self.upload(self.acme_eng, "presentation.key", b"fake")
         self.assertEqual(status, 400)
         self.assertIn("not an accepted", rejected["error"])
 
@@ -354,10 +354,10 @@ class Stage1ServiceTests(unittest.TestCase):
         csv_status, csv_uploaded = self.upload(self.acme_eng, "legacy.csv", b"Date,Amount\n2026-04-01,10\n")
         self.assertEqual(csv_status, 201)
         item = self.api.evidence.get_evidence(csv_uploaded["evidence"]["id"], auditor)
-        target = Path(item["stored_path"]).with_suffix(".pptx")
+        target = Path(item["stored_path"]).with_suffix(".key")
         Path(item["stored_path"]).rename(target)
         with self.api.db.connect() as db:
-            db.execute("UPDATE evidence_items SET extension='.pptx', stored_path=? WHERE id=?",
+            db.execute("UPDATE evidence_items SET extension='.key', stored_path=? WHERE id=?",
                        (str(target), item["id"]))
         unsupported = service.prepare_turn(auditor["id"], self.acme_eng, "Read it", [item["id"]])
         try:

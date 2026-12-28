@@ -3250,9 +3250,11 @@ function DataTable(cfg) {
 }
 
 /* File uploader ----------------------------------------------------------- */
-const ACCEPTED = ['zip', 'xlsx', 'xlsm', 'xlsb', 'xls', 'csv', 'pdf', 'docx', 'json', 'jsonl', 'tsv', 'txt', 'png', 'jpg', 'jpeg', 'tiff', 'tif', 'bmp', 'webp'];
+// The server writes its own list of formats here (audit_agent/tools/formats.py), so the page never has a second one.
+const UPLOAD_FORMATS = "__UPLOAD_FORMATS__";
+const ACCEPTED = UPLOAD_FORMATS.accepted || [];
 const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
-const UPLOAD_FORMAT_HINT = `PDF (scanned OCR) · XLS/XLSX/XLSM/XLSB · CSV/TSV · ZIP · DOCX · JSON/TXT · images · ${Fmt.bytes(MAX_UPLOAD_BYTES)} max`;
+const UPLOAD_FORMAT_HINT = `${UPLOAD_FORMATS.hint} · ${Fmt.bytes(MAX_UPLOAD_BYTES)} max`;
 
 /** Drive a progress bar with a composited transform rather than its width. */
 function setProgress(bar, fraction) {
@@ -3263,6 +3265,7 @@ function setProgress(bar, fraction) {
 function validateFile(file) {
   const ext = Fmt.ext(file.name);
   if (!ext) return 'File has no extension; the type cannot be determined.';
+  if ((UPLOAD_FORMATS.refused || {})[ext]) return UPLOAD_FORMATS.refused[ext];
   if (!ACCEPTED.includes(ext)) return `.${ext} is not an accepted evidence format. ${UPLOAD_FORMAT_HINT}.`;
   if (file.size > MAX_UPLOAD_BYTES) return `File is ${Fmt.bytes(file.size)}; the limit is ${Fmt.bytes(MAX_UPLOAD_BYTES)}.`;
   if (file.size === 0) return 'File is empty.';
@@ -10108,8 +10111,9 @@ function formatSourceLoc(loc) {
   if (!loc || typeof loc !== 'object') return '';
   const bits = [];
   if (loc.sheet || loc.sheet_name) bits.push(`Sheet ${loc.sheet || loc.sheet_name}`);
-  if (loc.page != null) bits.push(`Page ${loc.page}`);
-  if (loc.section) bits.push(`Section ${loc.section}`);
+  const slide = /^Slide \d/.test(loc.section || '');
+  if (loc.page != null && !slide) bits.push(`Page ${loc.page}`);
+  if (loc.section) bits.push(slide ? loc.section : `Section ${loc.section}`);
   if (loc.table != null) bits.push(`Table ${loc.table}`);
   if (loc.row != null) bits.push(`Row ${loc.row}`);
   if (loc.cell) bits.push(`Cell ${loc.cell}`);

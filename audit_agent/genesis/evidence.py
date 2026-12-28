@@ -24,11 +24,12 @@ from typing import Any
 import pandas as pd
 from openpyxl.utils import get_column_letter
 
+from audit_agent.tools import formats
 from audit_agent.workpapers.procedures import _date
 from audit_agent.workpapers.readers import Inputs, Table, num, read_sheet, similarity
 
 SHEETS = (".xlsx", ".xlsm", ".csv", ".tsv", ".xls")
-DOCUMENTS = (".docx", ".pdf", ".txt", ".md", ".pptx", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".json", ".html", ".rtf")
+DOCUMENTS = tuple(sorted(formats.UPLOAD - formats.of("archive") - set(SHEETS)))   # everything else that can be read
 ID_WORD = re.compile(r"\b(?:no|nos|number|code|id|ref|reference|gstin|pan|voucher|invoice|bill|docket|serial|roll|folio)\b\.?", re.I)
 
 

@@ -27,6 +27,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+from audit_agent.tools import formats
 from audit_agent.tools.analyzer import (
     audit_sample,
     detect_anomalies,
@@ -62,8 +63,7 @@ from audit_agent.platform.services import (
 
 # Accepted evidence formats and the hard upload ceiling. The browser performs
 # the same checks for a fast error, but this is the control that counts.
-ACCEPTED_EXTENSIONS = {".zip", ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".pdf", ".docx", ".json", ".jsonl", ".txt",
-                       ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+ACCEPTED_EXTENSIONS = formats.UPLOAD
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024
 
 EXCEPTION_STATUSES = {"OPEN", "UNDER_REVIEW", "RESOLVED", "REJECTED", "ESCALATED"}
@@ -867,11 +867,8 @@ class PlatformAPI:
         if not name:
             raise HttpError(HTTPStatus.BAD_REQUEST, "A filename is required.")
         ext = Path(name).suffix.lower()
-        if ext not in ACCEPTED_EXTENSIONS:
-            raise HttpError(
-                HTTPStatus.BAD_REQUEST,
-                f"{ext or 'This file type'} is not an accepted evidence format.",
-            )
+        if ext not in ACCEPTED_EXTENSIONS or formats.reason(ext):
+            raise HttpError(HTTPStatus.BAD_REQUEST, formats.refusal(ext))
         if not raw:
             raise HttpError(HTTPStatus.BAD_REQUEST, "The file is empty.")
         if len(raw) > MAX_UPLOAD_BYTES:
@@ -2263,7 +2260,7 @@ class PlatformAPI:
             return 200, {"check": report}
 
         ext = (item.get("extension") or "").lower()
-        if ext == ".pdf" or ext in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}:
+        if ext == ".pdf" or formats.kind(ext) == "image":
             # Read and identify the PDF or scanned image (OCR if needed) so the
             # client is told what the audit team will see it as, and whether it
             # read cleanly.
@@ -2288,7 +2285,7 @@ class PlatformAPI:
             note_type = report["document_type"] if report["type_confidence"] >= 0.4 else "a document"
             report["note"] = f"Read as {note_type}" + (" (scanned, via OCR)." if report["scanned"] else ".")
             return 200, {"check": report}
-        if ext not in {".xlsx", ".xls", ".csv", ".tsv", ".json"}:
+        if formats.kind(ext) != "tabular":
             report["readable"] = True
             report["note"] = "This is a document rather than a table, so it is passed to the audit team as it is."
             return 200, {"check": report}

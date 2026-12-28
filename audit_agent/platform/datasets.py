@@ -13,9 +13,9 @@ from typing import Any
 from audit_agent.data import anomaly, compare, ingest, planner, quality, relationships, transform
 from audit_agent.data.profile import profile_dataset
 from audit_agent.data.store import DatasetStore
-from audit_agent.tools import workbook
+from audit_agent.tools import formats, workbook
 
-TABULAR = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt", ".json", ".jsonl"}
+TABULAR = (formats.of("tabular") - {".xlsb"}) | {".txt"}   # a .txt may hold a delimited table; the loader does not open .xlsb
 MAX_PAGE = 500
 
 

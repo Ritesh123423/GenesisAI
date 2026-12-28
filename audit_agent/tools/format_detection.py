@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from audit_agent.tools import formats
+
 SAMPLE_BYTES = 65536
 FULL_JSON_LIMIT = 20 * 1024 * 1024
-TEXT_FORMATS = frozenset({".csv", ".tsv", ".txt", ".json", ".jsonl"})
-READABLE = frozenset({".pdf", ".xlsx", ".xlsm", ".xlsb", ".xls", ".docx", ".csv", ".tsv", ".txt", ".json",
-                      ".jsonl", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"})
-_ALIASES = {".jpeg": ".jpg", ".tiff": ".tif", ".xlsm": ".xlsx"}
+TEXT_FORMATS = formats.PLAIN_TEXT
+READABLE = frozenset(ext for ext in formats.UPLOAD - formats.of("archive") if not formats.reason(ext))
+_MARKED = frozenset({".html", ".rtf"})   # text that says itself what it is
+_ALIASES = {".jpeg": ".jpg", ".tiff": ".tif", ".xlsm": ".xlsx", ".htm": ".html"}
+_HEADER_LINE = re.compile(r"(?:from|to|cc|subject|date|received|return-path|message-id|mime-version|delivered-to|content-type|x-[\w-]+)\s*:", re.I)
 _IMAGES = ((b"\x89PNG\r\n\x1a\n", ".png", "image/png"), (b"\xff\xd8\xff", ".jpg", "image/jpeg"),
            (b"II*\x00", ".tif", "image/tiff"), (b"MM\x00*", ".tif", "image/tiff"), (b"GIF8", ".gif", "image/gif"))
 _MIME = {".pdf": "application/pdf", ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".txt": "text/plain",
-         ".json": "application/json", ".jsonl": "application/x-ndjson",
+         ".json": "application/json", ".jsonl": "application/x-ndjson", ".md": "text/markdown", ".html": "text/html", ".htm": "text/html",
+         ".rtf": "application/rtf", ".eml": "message/rfc822", ".msg": "application/vnd.ms-outlook",
          ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
          ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
          ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
@@ -46,6 +51,8 @@ def _ole_format(path: Path) -> tuple[str, str]:
     with path.open("rb") as handle:
         content = handle.read(16 * 1024 * 1024)
     wide = lambda name: name.encode("utf-16-le")
+    if wide("__properties_version1.0") in content:   # before the others: a workbook attached to the email is inside it
+        return ".msg", "Outlook email"
     if wide("EncryptedPackage") in content:
         return "encrypted", "A password-protected Office document."
     if wide("Workbook") in content or wide("Book") in content:
@@ -63,6 +70,10 @@ def _text_format(path: Path, sample: bytes) -> tuple[str, str] | None:
     if text.count("�") > max(2, len(text) // 200):
         return ".txt", "Text in an unrecognised encoding"
     stripped = text.lstrip()
+    if stripped.startswith("{\\rtf"):
+        return ".rtf", "Rich text"
+    if stripped[:1] == "<" and re.search(r"<(?:!doctype\s+html|html|head|body|table)\b", stripped[:4000], re.I):
+        return ".html", "Web page"
     if stripped[:1] in "{[" and path.stat().st_size <= FULL_JSON_LIMIT:
         try:
             json.loads(path.read_text(encoding=encoding))
@@ -79,6 +90,9 @@ def _text_format(path: Path, sample: bytes) -> tuple[str, str] | None:
             return ".jsonl", "JSON lines data"
         except ValueError:
             pass
+    head = text.lstrip().replace("\r\n", "\n").split("\n\n", 1)[0].splitlines()
+    if len({m.group().rstrip(" :").casefold() for m in map(_HEADER_LINE.match, head) if m}) >= 3:
+        return ".eml", "Email"
     if len(lines) >= 2:
         for delimiter, suffix in (("\t", ".tsv"), (",", ".csv"), (";", ".csv"), ("|", ".csv")):
             try:
@@ -122,7 +136,7 @@ def detect_format(path: str | Path, declared: str | None = None) -> dict[str, An
     except OSError:
         detected, detail, method = "unreadable", "The file could not be read.", "none"
 
-    if declared in TEXT_FORMATS and detected in TEXT_FORMATS:
+    if declared in TEXT_FORMATS and detected in TEXT_FORMATS and not (detected in _MARKED and _ALIASES.get(declared, declared) != detected and declared != ".md"):
         # Text formats overlap, so a specific declared type is respected unless
         # the content is clearly structured data under a plain-text name.
         matches = True
@@ -132,5 +146,4 @@ def detect_format(path: str | Path, declared: str | None = None) -> dict[str, An
         effective = declared if matches else (detected if detected in READABLE else declared)
     return {"declared": declared, "detected": detected, "effective": effective, "matches_extension": matches,
             "readable": detected in READABLE, "method": method, "detail": detail,
-            "mime_type": _MIME.get(effective) or ("image/" + effective[1:] if effective in
-                         {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"} else "application/octet-stream")}
+            "mime_type": _MIME.get(effective) or ("image/" + effective[1:] if formats.kind(effective) == "image" else "application/octet-stream")}

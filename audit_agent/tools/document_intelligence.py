@@ -15,9 +15,11 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from audit_agent.tools import formats
 from audit_agent.tools.document_classifier import classify_document
 
 CONTRACT_VERSION = "1.0"
@@ -27,6 +29,8 @@ MAX_CELLS_PER_DOCUMENT = 100000
 MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
+MAX_TEXT_CHARS = 200_000
+SMALL_PICTURE_BYTES = 20 * 1024   # a logo or a signature inside an email
 
 
 @dataclass
@@ -669,6 +673,28 @@ def _json_tables(path: Path):
                            SourceLocation(kind="file"), 0.9, [], header_locations)], warnings, validations, "stdlib-json", "json_records", True
 
 
+def _ruled_table(matrix: list[list[Any]], table_no: int, kind: str, warnings: list[ExtractionWarning], page: int | None = None,
+                 section: str | None = None, headed: bool = False) -> ExtractedTable:
+    """A table drawn as a table (in Word, on a slide), with the place of every cell. ``headed``: its first row is known to be the headings."""
+    header_idx, headers, header_rows, confidence = (0, _normalised_header_row(matrix[0]), [1], 0.9) if headed and matrix else _word_table_header(matrix)
+    if header_idx is None:
+        header_idx, headers, header_rows, confidence = 0, _normalised_header_row(matrix[0] if matrix else []), [1], 0.35
+        warnings.append(ExtractionWarning(f"{kind}_header_ambiguous", f"Table {table_no} headers are uncertain.", SourceLocation(kind=kind, page=page, table=table_no)))
+    rows = []
+    begin = max(header_rows, default=header_idx + 1)
+    for row_no, raw_row in enumerate(matrix[begin:], start=begin + 1):
+        cells = []
+        for col_no, header in enumerate(headers, 1):
+            raw = raw_row[col_no - 1] if col_no <= len(raw_row) else None
+            loc = SourceLocation(kind=f"{kind}_cell", page=page, table=table_no, row=row_no, column=col_no)
+            cells.append(ExtractedCell(raw, raw, loc, field_candidates=_cell_candidates(raw, header, loc)))
+        rows.append(ExtractedRow(cells, SourceLocation(kind=f"{kind}_row", page=page, table=table_no, row=row_no)))
+    header_locations = [SourceLocation(kind=f"{kind}_header", page=page, table=table_no, row=header_row, column=col_no)
+                        for header_row in header_rows for col_no in range(1, len(headers) + 1)]
+    return ExtractedTable(f"table_{table_no}", headers, header_rows, rows, SourceLocation(kind=kind, page=page, table=table_no, section=section),
+                          confidence, [], header_locations)
+
+
 def _docx(path: Path):
     import zipfile
     import xml.etree.ElementTree as ET
@@ -682,7 +708,6 @@ def _docx(path: Path):
     sections: list[DocumentSection] = []
     tables: list[ExtractedTable] = []
     warnings: list[ExtractionWarning] = []
-    candidates: list[FieldCandidate] = []
     sections_titles: list[str] = []
     paragraph_no = 0
     table_matrices: list[list[list[str]]] = []
@@ -708,29 +733,387 @@ def _docx(path: Path):
             table_matrices.append(matrix)
             table_sections.append(sections_titles[-1] if sections_titles else None)
     for table_no, matrix in enumerate(table_matrices, 1):
-        header_idx, headers, header_rows, confidence = _word_table_header(matrix)
-        if header_idx is None:
-            header_idx, headers, header_rows, confidence = 0, _normalised_header_row(matrix[0] if matrix else []), [1], 0.35
-            warnings.append(ExtractionWarning("docx_table_header_ambiguous", f"Table {table_no} headers are uncertain.", SourceLocation(kind="docx_table", table=table_no)))
-        rows = []
-        for row_no, raw_row in enumerate(matrix[max(header_rows, default=header_idx + 1):], start=max(header_rows, default=header_idx + 1) + 1):
-            cells = []
-            for col_no, header in enumerate(headers, 1):
-                raw = raw_row[col_no - 1] if col_no <= len(raw_row) else None
-                loc = SourceLocation(kind="docx_table_cell", table=table_no, row=row_no, column=col_no)
-                fc = _cell_candidates(raw, header, loc)
-                candidates.extend(fc)
-                cells.append(ExtractedCell(raw, raw, loc, field_candidates=fc))
-            rows.append(ExtractedRow(cells, SourceLocation(kind="docx_table_row", table=table_no, row=row_no)))
-        header_locations = [SourceLocation(kind="docx_table_header", table=table_no, row=header_row,
-                                           column=col_no)
-                            for header_row in header_rows for col_no in range(1, len(headers) + 1)]
-        tables.append(ExtractedTable(f"table_{table_no}", headers, header_rows, rows,
-                                     SourceLocation(kind="docx_table", table=table_no, section=table_sections[table_no - 1]),
-                                     confidence, [], header_locations))
+        tables.append(_ruled_table(matrix, table_no, "docx_table", warnings, section=table_sections[table_no - 1]))
     full_text = "\n".join([*(section.text for section in sections),
                             *(" ".join(cell for row in matrix for cell in row) for matrix in table_matrices)])
     return sections, tables, warnings, [], full_text, "python-docx", "docx_paragraphs_and_tables", True
+
+
+def _chart_grid(chart: Any) -> list[list[Any]]:
+    """The figures behind a chart: one row for each category, one column for each series."""
+    grid: list[list[Any]] = []
+    for plot in chart.plots:
+        series = list(plot.series)
+        names = [str(c) for c in plot.categories] or [str(n) for n in range(1, max((len(list(s.values)) for s in series), default=0) + 1)]
+        values = [list(s.values) for s in series]
+        grid.append(["Category", *(str(s.name) for s in series)])
+        grid += [[name, *(v[n] if n < len(v) else None for v in values)] for n, name in enumerate(names)]
+    return grid
+
+
+def _pptx(path: Path):
+    """Slides: their text in reading order, tables, the figures of charts, and the speaker's notes. The slide number is the page."""
+    import zipfile
+
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    with zipfile.ZipFile(str(path), "r") as archive:
+        if sum(member.file_size for member in archive.infolist()) > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            raise ValueError("PPTX uncompressed contents exceed the extraction limit.")
+    deck = Presentation(str(path))
+    whole = (deck.slide_width or 1) * (deck.slide_height or 1)
+    sections: list[DocumentSection] = []
+    tables: list[ExtractedTable] = []
+    warnings: list[ExtractionWarning] = []
+    texts: list[str] = []
+    pictured: list[int] = []
+
+    def flat(shapes: Any) -> list[Any]:
+        found = []
+        for shape in sorted(shapes, key=lambda s: (s.top or 0, s.left or 0)):
+            found += flat(shape.shapes) if shape.shape_type == MSO_SHAPE_TYPE.GROUP else [shape]
+        return found
+
+    for number, slide in enumerate(deck.slides, 1):
+        called = f"Slide {number}"
+        title = slide.shapes.title
+        shapes = flat(slide.shapes)
+        if title is not None:
+            shapes.sort(key=lambda s: s.shape_id != title.shape_id)   # the title first, the rest from top to bottom
+        lines: list[str] = []
+        for shape in shapes:
+            grid: list[list[Any]] = []
+            charted = getattr(shape, "has_chart", False)
+            if shape.has_text_frame:
+                lines += [" ".join(p.split()) for p in shape.text_frame.text.replace("\v", "\n").splitlines() if p.strip()]
+            elif getattr(shape, "has_table", False):
+                grid = [[" ".join(cell.text.split()) for cell in row.cells] for row in shape.table.rows]
+            elif charted:
+                try:
+                    grid = _chart_grid(shape.chart)
+                except (AttributeError, KeyError, NotImplementedError, ValueError):
+                    warnings.append(ExtractionWarning("pages_not_read", f"The figures of a chart on slide {number} could not be read.", SourceLocation(kind="slide", page=number)))
+            elif shape.shape_type in (MSO_SHAPE_TYPE.PICTURE, MSO_SHAPE_TYPE.LINKED_PICTURE) and (shape.width or 0) * (shape.height or 0) * 4 >= whole:
+                pictured.append(number)
+            if grid:
+                tables.append(_ruled_table(grid, len(tables) + 1, "slide_table", warnings, page=number, section=called, headed=charted))
+                texts.append("\n".join("\t".join("" if v is None else str(v) for v in row) for row in grid))
+        if lines:
+            hidden = slide._element.get("show") in ("0", "false")
+            sections.append(DocumentSection(f"{called}{' (hidden slide)' if hidden else ''}", "\n".join(lines), SourceLocation(kind="slide", page=number, section=called), "slide"))
+            texts.append("\n".join(lines))
+        notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+        if notes is not None and notes.text.strip():
+            sections.append(DocumentSection(f"{called}, speaker's notes", notes.text.strip(), SourceLocation(kind="slide_notes", page=number, section=f"{called}, notes"), "slide_notes"))
+            texts.append(notes.text.strip())
+    if pictured:
+        shown = ", ".join(map(str, dict.fromkeys(pictured)))
+        warnings.append(ExtractionWarning("pages_not_read", f"Slide {shown} {'holds a picture' if len(set(pictured)) == 1 else 'hold pictures'} whose content was not read."))
+    return sections, tables, warnings, [], "\n".join(texts), "python-pptx", "slides_tables_and_notes", bool(texts)
+
+
+def decoded(raw: bytes, charset: str | None = None) -> str:
+    """The text of a file whatever it was saved as: Unicode when it is, else the named character set, else Windows' Western one."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    for name in (charset, "utf-8-sig", "cp1252"):
+        try:
+            if name:
+                return raw.decode(name)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("latin-1")
+
+
+class _HtmlText(HTMLParser):
+    """The words of a page as they stand on it: one line for each paragraph and for each row of a table, cells parted by tabs."""
+
+    _LINE = frozenset({"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "br", "hr", "tr", "blockquote", "section", "article", "header",
+                       "footer", "pre", "dt", "dd", "title", "caption", "address"})
+    _UNSEEN = frozenset({"script", "style", "template", "noscript"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[list[str]] = [[]]      # the text being written; a cell writes into a list of its own
+        self.rows: list[list[str] | None] = []  # the open row of each open table
+        self.cells: list[bool] = []             # whether that row has an open cell
+        self.unseen = 0
+        self.grids: list[list[list[str]]] = []  # the rows of every table that is one, in the order they end
+        self.open: list[list[list[str]]] = []
+
+    @staticmethod
+    def _tidy(text: str) -> str:
+        lines = [re.sub(r"[^\S\n\t]+", " ", line).strip(" ") for line in text.split("\n")]
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(line if line.strip() else "" for line in lines)).strip("\n")
+
+    def _end_cell(self) -> None:
+        if self.cells and self.cells[-1]:
+            text = self._tidy("".join(self.parts.pop()))
+            row = self.rows[-1]
+            if row is not None:
+                row.append(text)
+            self.cells[-1] = False
+
+    def _end_row(self) -> None:
+        self._end_cell()
+        if self.rows and self.rows[-1]:
+            row = self.rows[-1]
+            layout = sum(bool(c.strip()) for c in row) < 2 or any(c.count("\n") > 3 for c in row)   # a frame around other text, not a row of figures
+            line = "\n".join(c for c in row if c.strip()) if layout else "\t".join(" ".join(c.split()) for c in row)
+            self.parts[-1].append(f"{line}\n")
+            if not layout or self.open[-1]:
+                self.open[-1].append([" ".join(c.split()) for c in row])
+        if self.rows:
+            self.rows[-1] = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._UNSEEN:
+            self.unseen += 1
+        elif tag == "table":
+            self.parts[-1].append("\n")
+            self.rows.append(None)
+            self.cells.append(False)
+            self.open.append([])
+        elif tag == "tr" and self.rows:
+            self._end_row()
+            self.rows[-1] = []
+        elif tag in ("td", "th") and self.rows:
+            self._end_cell()
+            if self.rows[-1] is None:
+                self.rows[-1] = []
+            self.parts.append([])
+            self.cells[-1] = True
+        elif tag in self._LINE:
+            self.parts[-1].append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._UNSEEN:
+            self.unseen = max(0, self.unseen - 1)
+        elif tag == "table" and self.rows:
+            self._end_row()
+            self.rows.pop()
+            self.cells.pop()
+            grid = self.open.pop()
+            if len(grid) > 1:
+                self.grids.append(grid)
+        elif tag == "tr" and self.rows:
+            self._end_row()
+        elif tag in ("td", "th") and self.rows:
+            self._end_cell()
+        elif tag in self._LINE and tag != "br":
+            self.parts[-1].append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.unseen:
+            self.parts[-1].append(re.sub(r"\s+", " ", data))
+
+    def text(self) -> str:
+        while self.rows:
+            self.handle_endtag("table")
+        return self._tidy("".join(self.parts[0]))
+
+
+def html_text(page: str) -> tuple[str, list[list[list[str]]]]:
+    """(the words of a page, the rows of its tables)."""
+    reader = _HtmlText()
+    reader.feed(page)
+    reader.close()
+    text = reader.text()
+    return text, reader.grids
+
+
+_RTF_TOKEN = re.compile(r"\\([a-z]{1,32})(-?\d{1,10})? ?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|[\r\n]+|(.)", re.I | re.S)
+_RTF_SIGNS = {"par": "\n", "sect": "\n\n", "page": "\n\n", "line": "\n", "row": "\n", "tab": "\t", "cell": "\t", "emdash": "\u2014", "endash": "\u2013",
+              "emspace": " ", "enspace": " ", "qmspace": " ", "bullet": "\u2022", "lquote": "\u2018", "rquote": "\u2019", "ldblquote": "\u201c", "rdblquote": "\u201d"}
+_RTF_UNSEEN = frozenset({"fonttbl", "colortbl", "stylesheet", "info", "pict", "objdata", "listtable", "listoverridetable", "generator", "themedata", "colorschememapping",
+                         "latentstyles", "datastore", "rsidtbl", "fldinst", "header", "headerl", "headerr", "headerf", "footer", "footerl", "footerr", "footerf", "xmlnstbl"})
+
+
+def rtf_text(source: str) -> str:
+    """The words of an RTF file: what the program that wrote it keeps for itself (fonts, styles, pictures) is passed over."""
+    page = re.search(r"\\ansicpg(\d+)", source)
+    charset = f"cp{page.group(1)}" if page else "cp1252"
+    out: list[str] = []
+    groups: list[tuple[int, bool]] = []
+    skip_after_unicode, unseen, to_skip, pos = 1, False, 0, 0
+    while match := _RTF_TOKEN.match(source, pos):
+        pos = match.end()
+        word, number, code, sign, brace, letter = match.groups()
+        if brace == "{":
+            groups.append((skip_after_unicode, unseen))
+            to_skip = 0
+        elif brace == "}":
+            skip_after_unicode, unseen = groups.pop() if groups else (1, False)
+            to_skip = 0
+        elif sign:
+            if sign == "*":
+                unseen = True
+            elif not unseen:
+                out.append({"~": "\u00a0", "_": "\u2011", "\n": "\n", "\r": "\n"}.get(sign, sign if sign in "{}\\" else ""))
+        elif word:
+            word = word.lower()
+            to_skip = 0
+            if word == "bin":
+                pos += max(0, int(number or 0))
+            elif word in _RTF_UNSEEN:
+                unseen = True
+            elif word == "uc":
+                skip_after_unicode = int(number or 1)
+            elif unseen:
+                continue
+            elif word == "u" and number:
+                out.append(chr(int(number) % 65536))
+                to_skip = skip_after_unicode
+            elif word in _RTF_SIGNS:
+                out.append(_RTF_SIGNS[word])
+        elif code or letter:
+            if to_skip:
+                to_skip -= 1
+            elif not unseen:
+                try:
+                    out.append(bytes([int(code, 16)]).decode(charset, errors="replace") if code else letter)
+                except LookupError:
+                    out.append(bytes([int(code, 16)]).decode("cp1252", errors="replace"))
+    text = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16", "replace")   # a sign outside the basic plane is written as two
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.split("\n"))).strip()
+
+
+@dataclass
+class Mail:
+    """One email: who, when and what about, its words, and what was attached."""
+
+    headers: dict[str, str]
+    body: str
+    attachments: list[tuple[str, bytes]] = field(default_factory=list)
+    pictures: list[str] = field(default_factory=list)      # small pictures in the text itself: logos, signatures
+    unreadable: list[str] = field(default_factory=list)    # attachments that are damaged
+    tables: list[list[list[str]]] = field(default_factory=list)   # pasted into the message
+
+    def head(self) -> str:
+        lines = [f"{name}: {value}" for name, value in self.headers.items() if value]
+        names = [name for name, _ in self.attachments] + self.unreadable
+        return "\n".join([*lines, *([f"Attachments: {'; '.join(names)}"] if names else [])])
+
+
+_HEADERS = ("From", "To", "Cc", "Date", "Subject")
+
+
+def _write_body(mail: Mail, plain: str, page: str) -> None:
+    """The plain text of the message, unless a table was pasted into it, which only the HTML version keeps in rows."""
+    shown, mail.tables = html_text(page) if page and (not plain.strip() or re.search(r"<t[dh]\b", page, re.I)) else ("", [])
+    mail.body = (shown if shown.strip() else plain).replace("\r\n", "\n").strip()
+
+
+def _eml(raw: bytes) -> Mail:
+    from email import message_from_bytes, policy
+    from mimetypes import guess_extension
+    message = message_from_bytes(raw, policy=policy.default)
+    headers: dict[str, str] = {}
+    for name in _HEADERS:
+        try:
+            headers[name] = " ".join(str(message[name] or "").split())
+        except Exception:   # a header the standard library cannot take apart is kept as it was written
+            headers[name] = " ".join(next((str(v) for k, v in message.raw_items() if k.casefold() == name.casefold()), "").split())
+    if not any(headers.values()):
+        raise ValueError("This is not a readable email: it has no sender, receiver, date or subject.")
+    mail = Mail(headers, "")
+    plain: list[str] = []
+    pages: list[str] = []
+    shown: dict[int, str] = {}
+
+    def leaves(part: Any) -> list[Any]:
+        if part.get_content_type() == "message/rfc822" or not part.is_multipart():
+            return [part]
+        return [leaf for inner in part.get_payload() for leaf in leaves(inner)]
+
+    for part in leaves(message):
+        content_type, name = part.get_content_type(), part.get_filename()
+        if content_type == "message/rfc822":   # an email forwarded as an attachment
+            inner: Any = part.get_payload(0) if part.is_multipart() else None
+            called = name or f"{re.sub(r'[^A-Za-z0-9 ._-]+', '', str(inner['Subject'] or '') if inner is not None else '').strip()[:80] or 'forwarded email'}.eml"
+            try:
+                mail.attachments.append((called if called.lower().endswith(".eml") else f"{called}.eml", inner.as_bytes()))
+            except Exception:
+                mail.unreadable.append(called)
+            continue
+        content = part.get_payload(decode=True) or b""
+        if content_type in ("text/plain", "text/html") and not name and part.get_content_disposition() != "attachment":
+            (plain if content_type == "text/plain" else pages).append(decoded(content, part.get_content_charset()))
+            continue
+        if not name and content_type.startswith("multipart/"):
+            continue
+        called = Path(str(name or f"attachment {len(mail.attachments) + 1}{guess_extension(content_type) or ''}").replace("\\", "/")).name
+        mail.attachments.append((called, content))
+        if content_type.startswith("image/") and part.get("Content-ID"):
+            shown[len(mail.attachments) - 1] = str(part["Content-ID"])
+    _drop_logos(mail, shown, "\n".join(pages))
+    _write_body(mail, "\n".join(plain), "\n".join(pages))
+    return mail
+
+
+def _drop_logos(mail: Mail, shown: dict[int, str], page: str) -> None:
+    """Small pictures the message shows within its own text are no attachments. ``shown``: place among the attachments -> content id."""
+    logos = {n for n, cid in shown.items() if f"cid:{cid.strip().strip('<>')}" in page and len(mail.attachments[n][1]) < SMALL_PICTURE_BYTES}
+    mail.pictures += [mail.attachments[n][0] for n in sorted(logos)]
+    mail.attachments = [a for n, a in enumerate(mail.attachments) if n not in logos]
+
+
+def _msg(raw: bytes) -> Mail:
+    """An Outlook message, read with extract_msg when that package is installed."""
+    why = formats.reason(".msg")
+    if why:
+        raise ValueError(why[:1].upper() + why[1:] + ".")
+    import extract_msg  # type: ignore[import-not-found]
+    message = extract_msg.openMsg(raw)
+    try:
+        date = message.date
+        headers = {"From": message.sender, "To": message.to, "Cc": message.cc, "Date": f"{date:%a, %d %b %Y %H:%M:%S %z}" if isinstance(date, datetime) else date, "Subject": message.subject}
+        page = decoded(message.htmlBody) if isinstance(message.htmlBody, bytes) else str(message.htmlBody or "")
+        mail = Mail({k: " ".join(str(v or "").split()) for k, v in headers.items()}, "")
+        _write_body(mail, str(message.body or ""), page)
+        shown: dict[int, str] = {}
+        for n, attachment in enumerate(message.attachments, 1):
+            called = str(attachment.longFilename or attachment.shortFilename or attachment.name or f"attachment {n}")
+            content = attachment.data
+            if hasattr(content, "exportBytes"):   # an email inside the email
+                called, content = f"{called.removesuffix('.msg')}.msg", content.exportBytes()
+            if not isinstance(content, bytes):
+                mail.unreadable.append(called)
+            else:
+                mail.attachments.append((called, content))
+                if formats.kind(Path(called).suffix) == "image" and getattr(attachment, "cid", None):
+                    shown[len(mail.attachments) - 1] = str(attachment.cid)
+        _drop_logos(mail, shown, page)
+        return mail
+    finally:
+        message.close()
+
+
+def read_mail(raw: bytes, ext: str) -> Mail:
+    """An email as it stands in the file. ValueError with a message for the user when it cannot be read."""
+    return _msg(raw) if ext.casefold() == ".msg" else _eml(raw)
+
+
+def _mail_sections(mail: Mail) -> tuple[list[DocumentSection], list[ExtractionWarning], str]:
+    sections = [DocumentSection("Email headers", mail.head(), SourceLocation(kind="email_headers", section="Email headers"), "email_headers")]
+    if mail.body:
+        sections.append(DocumentSection("Email", mail.body[:MAX_TEXT_CHARS], SourceLocation(kind="email_body", section="Email"), "email_body"))
+    warnings = [ExtractionWarning("small_pictures_in_email", f"Small pictures in the text of the email were not read: {', '.join(mail.pictures)}.", severity="info")] if mail.pictures else []
+    return sections, warnings, "\n\n".join([mail.head(), mail.body])
+
+
+def plain_words(path: Path, ext: str) -> tuple[str, list[list[list[str]]]]:
+    """(the text of a file that is nothing but text, the rows of its tables): .txt and .md as they are, .html and .rtf without their markings."""
+    raw = path.read_bytes()
+    if ext in (".html", ".htm"):
+        charset = re.search(rb"charset\s*=\s*[\"']?\s*([\w-]+)", raw[:4096], re.I)
+        return html_text(decoded(raw, charset.group(1).decode("ascii") if charset else None))
+    if ext == ".rtf":
+        if not raw.lstrip()[:5] == b"{\\rtf":
+            raise ValueError("This is not a readable RTF file.")
+        return rtf_text(raw.decode("latin-1")), []
+    return decoded(raw), []
 
 
 def read_document_intelligence(path: str | Path, *, evidence_id: str | None = None,
@@ -836,7 +1219,14 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                 tables, warnings, validations, parser, method, ok = _json_tables(file_path)
             elif ext == ".docx":
                 sections, tables, warnings, validations, full_text, parser, method, ok = _docx(file_path)
-            elif ext == ".pdf" or ext in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}:
+            elif ext == ".pptx":
+                sections, tables, warnings, validations, full_text, parser, method, ok = _pptx(file_path)
+            elif formats.kind(ext) == "email":
+                mail = read_mail(file_path.read_bytes(), ext)
+                sections, warnings, full_text = _mail_sections(mail)
+                tables = [_ruled_table(grid, n, "email_table", warnings, section="Email") for n, grid in enumerate(mail.tables, 1)]
+                parser, method, ok = "extract_msg" if ext == ".msg" else "stdlib-email", "email_headers_and_body", True
+            elif ext == ".pdf" or formats.kind(ext) == "image":
                 from audit_agent.tools.pdf_reader import read_document
                 extracted = read_document(str(file_path), pages=list(range(1, MAX_PDF_PAGES + 1)),
                                           extract_tables=True) if ext == ".pdf" else read_document(str(file_path))
@@ -916,15 +1306,17 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                 ok = bool(full_text.strip())
                 if full_text.strip() and not tables:
                     warnings.append(ExtractionWarning("table_structure_not_found", "Readable text was extracted, but no reliable table structure was identified."))
-            elif ext == ".txt":
-                full_text = file_path.read_text(encoding="utf-8-sig")
-                if len(full_text) > 200000:
-                    warnings.append(ExtractionWarning("text_limit_reached", "Only the first 200,000 characters of the text were read."))
-                sections = [DocumentSection("Document text", full_text[:200000], SourceLocation(kind="text_file"), "text")]
-                parser, method, ok = "stdlib", "plain_text", bool(full_text.strip())
+            elif ext in {".txt", ".md", ".html", ".htm", ".rtf"}:
+                full_text, grids = plain_words(file_path, ext)
+                tables = [_ruled_table(grid, n, "html_table", warnings) for n, grid in enumerate(grids, 1)]
+                sections = [DocumentSection("Document text", full_text[:MAX_TEXT_CHARS], SourceLocation(kind="text_file"), "text")]
+                parser, method, ok = "stdlib", "plain_text" if ext in {".txt", ".md"} else f"{ext[1:]}_text", bool(full_text.strip())
             else:
-                warnings.append(ExtractionWarning("unsupported_format", f"Input format {ext or '(none)'} is unsupported.", severity="error"))
+                warnings.append(ExtractionWarning("unsupported_format", formats.refusal(ext) or f"Input format {ext or '(none)'} is unsupported.", severity="error"))
                 status = "UNSUPPORTED"
+            if len(full_text) > MAX_TEXT_CHARS and formats.kind(ext) in ("document", "email", "presentation") and ext not in {".pdf", ".docx"}:
+                warnings.append(ExtractionWarning("text_limit_reached", f"Only the first {MAX_TEXT_CHARS:,} characters of the text were read."))
+                full_text = full_text[:MAX_TEXT_CHARS]
         except Exception as exc:
             detail = str(exc).replace(str(file_path), "[document]")[:240]
             warnings.append(ExtractionWarning("extraction_failed", f"Extraction failed: {type(exc).__name__}: {detail}", severity="error"))
@@ -941,6 +1333,8 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
     all_headers = [header for table in tables for header in table.headers]
     dtype, type_conf, purpose, financial_fields, relevance, missing = _classify(
         f"{filename}\n{full_text}", all_headers)
+    if formats.kind(ext) == "email" and ok:   # what its words are about is not what it is
+        dtype, type_conf, purpose, relevance, missing = "email", 1.0, "Correspondence", "supporting_correspondence", []
     all_candidates = [candidate for table in tables for row in table.rows for cell in row.cells for candidate in cell.field_candidates]
     all_candidates.extend(_text_field_candidates(full_text))
     if any(candidate.field_name in {"amount", "debit", "credit", "tax_gst"} for candidate in all_candidates):

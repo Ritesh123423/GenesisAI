@@ -283,8 +283,8 @@ class TestDocumentIntelligencePipeline(unittest.TestCase):
         self.assertEqual(failed.metadata.extraction_status, "FAILED")
         self.assertTrue(any(w.code == "extraction_failed" for w in failed.warnings))
 
-    def test_unsupported_pptx_is_not_claimed_as_supported(self):
-        path = self.root / "input.pptx"
+    def test_unsupported_format_is_not_claimed_as_supported(self):
+        path = self.root / "input.key"
         path.write_bytes(b"not parsed")
         result = read_document_intelligence(path)
         self.assertEqual(result.metadata.extraction_status, "UNSUPPORTED")

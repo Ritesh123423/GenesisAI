@@ -56,6 +56,11 @@ def not_read(document: dict[str, Any]) -> list[str]:
     return [f"{n[:1].lower()}{n[1:]}".rstrip(".") for n in dict.fromkeys(notes)]
 
 
+def page_name(where: dict[str, Any]) -> str:
+    """"Page 3", or "Slide 3" in a presentation."""
+    return f"{'Slide' if str(where.get('kind') or '').startswith('slide') else 'Page'} {where['page']}" if where.get("page") else ""
+
+
 def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list[Any]]]], list[str]]:
     """([(page name, rows)], lines that show fewer figures than there are periods). Row numbers are the line numbers on the page."""
     grids: list[tuple[str, list[list[Any]]]] = []
@@ -65,7 +70,7 @@ def statement_grids(document: dict[str, Any]) -> tuple[list[tuple[str, list[list
         where = section.get("source_location") or {}
         if where.get("kind") == "ocr_line" or section.get("kind") in ("ocr_line", "heading"):
             continue
-        page = f"Page {where['page']}" if where.get("page") else str(section.get("title") or "Text")
+        page = page_name(where) or str(section.get("title") or "Text")
         lines = [" ".join(x.split()) for x in str(section.get("text") or "").splitlines()]
         begin = 0
         for n, line in enumerate(lines):
@@ -120,13 +125,13 @@ def add(data: Inputs, name: str, document: dict[str, Any]) -> list[str]:
     for page, rows in grids:
         data.add(name, page, rows)
     for number, table in enumerate(document.get("tables") or [], 1):
-        where = (table.get("source_location") or {}).get("page")
-        if where and f"Page {where}" in pages:
+        where = page_name(table.get("source_location") or {})
+        if where and where in pages:
             continue  # its page has been read as a statement
         rows = [[c.get("raw_value") for c in row.get("cells") or []] for row in table.get("rows") or []]
         if len(rows) >= 3:
             at = table.get("source_location") or {}
-            called = str(at.get("sheet") or "") or (f"Page {where} table {number}" if where else f"Table {number}")
+            called = str(at.get("sheet") or "") or (f"{where} table {number}" if where else f"Table {number}")
             first = next((x.get("row") for x in table.get("header_locations") or [] if x.get("row")), None)
             numbers = [(row.get("source_location") or {}).get("row") for row in table.get("rows") or []]
             place = "" if at.get("sheet") else f"{called}, "

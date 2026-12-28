@@ -16,5 +16,7 @@ full = [
     "pytest>=8.0.0",
 ]
 
+outlook = ["extract-msg"]   # reads Outlook .msg files; without it they are refused with what to do instead
+
 [project.scripts]
 audit-agent = "audit_agent.cli:main"
