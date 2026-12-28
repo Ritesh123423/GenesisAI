@@ -1,9 +1,13 @@
-"""Provider-neutral model gateway.
+"""The one door to every language model. No other module of the program opens a connection to one
+(tests/test_one_gateway.py fails when one does).
 
-* Local inference (Ollama) is the baseline and needs no permission.
+* Local inference (Ollama) is the baseline and needs no permission. One model of 7B to 9B does all the work: it is
+  a setting, it is never loaded beside another one, its window is at most 8,192 tokens, it leaves memory five
+  minutes after the last call and at once when a job is done. A larger model is refused, whoever asks for it.
 * External providers (Gemini, Grok, any OpenAI-compatible endpoint) are off by default. One is used only when
   all of these hold: it is enabled in the policy file, its API key is in the environment, the zero-spend guard
-  allows it, and — when the request carries client evidence — the engagement has been approved for it.
+  allows it, and — when the request carries client evidence — the engagement has been approved for it. Even then it
+  never receives a file: only column headings and up to five sample rows with the names masked (``Outline``).
 * Each call is timed, retried on transient faults, validated when structured output is asked for, and recorded
   in a usage log (no prompt text is logged, only sizes, model, latency and outcome).
 * When no reasoning engine is reachable the gateway says so plainly; callers fall back to deterministic work
@@ -12,20 +16,36 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import socket
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
-# Roles a task can ask for. The router picks the installed model that suits the role best.
+# Roles a task can ask for.
 ROLES = ("chat", "reason", "code", "extract")
+
+DEFAULT_MODEL = "qwen2.5-coder:7b"            # the one model, unless the settings name another
+DEFAULT_BASE_URL = "http://localhost:11434"
+LARGEST_MODEL_B = 9.9                          # billions of parameters: a larger one does not run on a 16 GB Mac
+MAX_CONTEXT = 8192
+KEEP_ALIVE_SECONDS = 300
+KEEP_ALIVE = "5m"
+SHARE_OF_RAM = float(os.environ.get("GENESIS_MODEL_SHARE_OF_RAM", "0.6"))   # the most of the Mac's memory a model may hold
+RESERVE_GB = float(os.environ.get("GENESIS_MEMORY_RESERVE_GB", "3.0"))      # left free for macOS and the user's own apps
+
+# socket.timeout only became an alias of TimeoutError in Python 3.10.
+TIMEOUTS = (TimeoutError, socket.timeout)
+HTTPError, URLError = urllib.error.HTTPError, urllib.error.URLError
 
 
 class GatewayError(RuntimeError):
@@ -33,11 +53,215 @@ class GatewayError(RuntimeError):
 
 
 class NotPermitted(GatewayError):
-    """The policy forbids this call (zero-spend guard, privacy, or provider disabled)."""
+    """The policy forbids this call (zero-spend guard, privacy, provider disabled, or a model too large for the Mac)."""
 
 
 def _now() -> str:
     return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+# ------------------------------------------------------------------------------------------ the local model
+@dataclass
+class _Local:
+    """The settings of the one local model, and what the program knows about its use."""
+
+    model: str = DEFAULT_MODEL
+    base_url: str = ""
+    used: str = ""                     # the address the model was called at since it was last unloaded
+    jobs: int = 0
+    policy: Path | None = None         # where the user's choice of an external provider is kept
+    looked: tuple[str, str, float] = ("", "", 0.0)
+    freed: float = -1000.0             # when a model last left memory
+
+
+_local = _Local()
+_one = threading.RLock()               # one call at a time: a 16 GB Mac cannot hold two models
+_count = threading.Lock()
+
+
+def configure(model: str | None = None, base_url: str | None = None, policy: Path | None = None) -> None:
+    """What the settings say. Everything that uses a model reads it from here."""
+    _local.model = model or DEFAULT_MODEL
+    _local.base_url = (base_url or "").rstrip("/")
+    _local.policy = policy
+
+
+def local_model() -> str:
+    return os.environ.get("GENESIS_MODEL") or _local.model
+
+
+def base_url(given: str | None = None) -> str:
+    return (given or _local.base_url or os.environ.get("GENESIS_OLLAMA_URL") or os.environ.get("OLLAMA_HOST")
+            or DEFAULT_BASE_URL).rstrip("/")
+
+
+def billions(name: str, parameters: str = "") -> float:
+    """A model's size in billions of parameters, from what Ollama says or else from its name (0 when neither tells)."""
+    for text in (parameters, name.rsplit("/", 1)[-1]):
+        match = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z])", str(text or ""), re.I)
+        if match:
+            return float(match.group(1))
+    return 0.0
+
+
+def too_large(name: str, parameters: str = "") -> bool:
+    return billions(name, parameters) > LARGEST_MODEL_B
+
+
+def refusal(name: str) -> str:
+    return (f"{name} is larger than this program may use: only a model of up to 9B runs on a 16 GB Mac without slowing it "
+            f"down. Choose one in the model settings (the usual one is {DEFAULT_MODEL}).")
+
+
+def seconds_of(keep_alive: Any) -> float:
+    """"5m" -> 300. A negative time means for ever."""
+    match = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(ms|s|m|h)?", str(keep_alive).strip())
+    if not match:
+        return KEEP_ALIVE_SECONDS
+    return float(match.group(1)) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600, None: 1}[match.group(2)]
+
+
+def _send(url: str, body: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout: float = 5) -> Any:
+    """The only place in the program where a request to a model leaves it."""
+    request = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None,
+                                     {"Content-Type": "application/json", **(headers or {})}, method="GET" if body is None else "POST")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read().decode("utf-8")
+
+
+def ask_ollama(path: str, base: str | None = None) -> dict[str, Any]:
+    """What Ollama says about itself (/api/tags, /api/ps). Raises OSError or ValueError when it says nothing usable."""
+    found = json.loads(_send(f"{base_url(base)}{path}"))
+    if not isinstance(found, dict):
+        raise ValueError("Ollama did not answer with an object")
+    return found
+
+
+def installed(base: str | None = None) -> list[dict[str, Any]]:
+    """The installed models as Ollama lists them, or an empty list when it cannot be reached."""
+    try:
+        listed = ask_ollama("/api/tags", base).get("models", [])
+    except Exception:  # whatever is wrong is reported by the call itself
+        return []
+    return [m for m in listed if isinstance(m, dict)] if isinstance(listed, list) else []
+
+
+def loaded(base: str | None = None) -> list[str]:
+    try:
+        return [str(m.get("name") or m.get("model")) for m in ask_ollama("/api/ps", base).get("models", [])]
+    except Exception:  # unknown is treated as nothing loaded: the call itself reports what is wrong
+        return []
+
+
+def unload(model: str, base: str | None = None) -> None:
+    """Free a model's memory now."""
+    with contextlib.suppress(OSError, ValueError):
+        _send(f"{base_url(base)}/api/generate", {"model": model, "keep_alive": 0}, timeout=30)
+        _local.freed = time.monotonic()
+
+
+def only(model: str | None, base: str | None = None) -> None:
+    """Keep at most this model in memory: on a 16 GB Mac two of them push everything else into swap, which is what
+    makes the laptop freeze and heat up. ``None`` empties the memory."""
+    for name in loaded(base):
+        if name != model:
+            unload(name, base)
+    if model is None:
+        _local.used, _local.looked = "", ("", "", 0.0)
+
+
+@contextlib.contextmanager
+def job() -> Iterator[None]:
+    """A piece of work that may call the model. When the last one that is running ends, the model leaves memory."""
+    with _count:
+        _local.jobs += 1
+    try:
+        yield
+    finally:
+        with _count:
+            _local.jobs -= 1
+            last = _local.jobs == 0
+        if last and _local.used:
+            only(None, _local.used)
+
+
+def total_gb() -> float:
+    try:
+        return int(subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
+                                  timeout=5).stdout.strip()) / 1e9
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def free_gb() -> float:
+    """Memory macOS can give a new program without swapping: its own "memory free percentage" of the total."""
+    try:
+        level = int(subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"], capture_output=True,
+                                   text=True, timeout=5).stdout.strip())
+        return total_gb() * level / 100
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def need_gb(size: float) -> float:
+    """The model's weights plus what running it takes (its window, the GPU's buffers, the program's copies of the
+    workbook). Measured on a 16 GB M4 with a 12,288-token window: a 9.0 GB model held 11 GB once loaded."""
+    return size * (1.0 + 0.22 * MAX_CONTEXT / 12288) + 0.3
+
+
+def room_for(size: float, just_freed: bool = False, measure: Callable[[], float] | None = None) -> float:
+    """The memory that is free for a model of this size. macOS takes a few seconds to hand back what the last model held,
+    so when one has just gone the answer is given once it fits, or after eight seconds."""
+    measure = measure or free_gb
+    free = measure()
+    for _ in range(16 if just_freed else 0):
+        if not free or free - need_gb(size) >= RESERVE_GB:
+            break
+        time.sleep(0.5)
+        free = max(free, measure())
+    return free
+
+
+def no_room(free: float, size: float) -> str:
+    return (f"Your Mac has about {free:.1f} GB of memory free, and the local model needs about {need_gb(size) + RESERVE_GB:.1f} GB "
+            "to run without slowing the Mac down. Close some apps or browser tabs and send the request again.")
+
+
+def _ready(body: dict[str, Any], base: str) -> dict[str, Any]:
+    """The request as it may be sent: a model the Mac can hold, alone in memory, with the limits on its window and stay."""
+    model = str(body.get("model") or local_model())
+    if too_large(model):
+        raise NotPermitted(refusal(model))
+    seen, where, when = _local.looked
+    if (seen, where) != (model, base) or time.monotonic() - when > 60:
+        there = loaded(base)
+        for other in there:
+            if other != model:
+                unload(other, base)
+        if model not in there:  # it is about to be loaded: is there room?
+            details = next((m for m in installed(base) if m.get("name") == model), {})
+            if too_large(model, str((details.get("details") or {}).get("parameter_size") or "")):
+                raise NotPermitted(refusal(model))
+            size = float(details.get("size") or 0) / 1e9
+            free = room_for(size, bool(there) or time.monotonic() - _local.freed < 20) if size > 0.5 else 0.0
+            if free and free - need_gb(size) < RESERVE_GB:
+                raise NotPermitted(no_room(free, size))
+        _local.looked = (model, base, time.monotonic())
+    options = dict(body.get("options") or {})
+    options["num_ctx"] = min(int(options.get("num_ctx") or MAX_CONTEXT), MAX_CONTEXT)
+    stay = body.get("keep_alive", KEEP_ALIVE)
+    if not 0 <= seconds_of(stay) <= KEEP_ALIVE_SECONDS:
+        stay = KEEP_ALIVE
+    _local.used = base
+    return {**body, "model": model, "stream": False, "keep_alive": stay, "options": options}
+
+
+def chat_local(body: dict[str, Any], *, base: str | None = None, timeout: float = 120) -> Any:
+    """Send one chat request to the local model and return Ollama's answer as text.
+    Raises what the connection raises (OSError and its kinds), or NotPermitted."""
+    where = base_url(base)
+    with _one:
+        return _send(f"{where}/api/chat", _ready(body, where), timeout=timeout)
 
 
 # --------------------------------------------------------------------------------------------------- policy
@@ -65,6 +289,82 @@ class Policy:
         path.write_text(json.dumps(self.__dict__, indent=2))
 
 
+# ------------------------------------------------------------------------------- what may leave the computer
+SAMPLE_ROWS = 5
+_MOST_TABLES, _MOST_COLUMNS, _MOST_REQUEST = 12, 60, 1500
+_IDS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"                       # e-mail
+                  r"|\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]\b"          # GSTIN
+                  r"|\b[A-Z]{5}\d{4}[A-Z]\b"                             # PAN
+                  r"|\b[A-Z]{4}0[A-Z\d]{6}\b"                            # IFSC
+                  r"|(?<![\d,.])\+?\d(?:[ -]?\d){8,}(?![\d,.])", re.I)    # account, phone, Aadhaar and card numbers
+_COMPANY = re.compile(r"\b(?:[A-Z][\w&.'-]*\s+){1,6}(?:(?:Pvt|Private)\.?\s+)?(?:Ltd|Limited|LLP|Inc|Corp|Corporation|Bank|& Co)\b\.?")
+_FIGURE = re.compile(r"\(?-?\s*(?:₹|rs\.?|inr)?\s*-?\d[\d,]*(?:\.\d+)?\s*%?\)?\s*(?:dr|cr)?\.?", re.I)
+_DAY = re.compile(r"\d{1,4}[-/. ](?:\d{1,2}|[a-z]{3,9})[-/. ]\d{2,4}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?", re.I)
+
+
+@dataclass
+class Outline:
+    """All an external provider may ever see of a client's files: the column headings, and up to five rows of each table
+    in which every name is replaced by "name 1", "name 2"… and every number that identifies someone by "id 1"…
+    File and sheet names stay here too."""
+
+    tables: list[dict[str, Any]] = field(default_factory=list)   # {"headings": [...], "rows": [[...], ...]}
+
+    def __post_init__(self) -> None:
+        self.tables = [{"headings": [str(h) for h in t.get("headings", [])[:_MOST_COLUMNS]],
+                        "rows": [list(r)[:_MOST_COLUMNS] for r in t.get("rows", [])[:SAMPLE_ROWS]]} for t in self.tables[:_MOST_TABLES]]
+        self._names: dict[str, str] = {}
+
+    def _mask(self, value: Any) -> str:
+        if value is None or value != value:
+            return ""
+        if isinstance(value, bool) or isinstance(value, (date, datetime)):
+            return str(value)
+        text = re.sub(r"\s+", " ", str(value)).strip()
+        if not text or _DAY.fullmatch(text):
+            return text
+        if _IDS.fullmatch(text):
+            return self._called(text, "id")
+        if isinstance(value, (int, float)) or _FIGURE.fullmatch(text):
+            return text if len(re.sub(r"\D", "", text.split(".")[0])) < 9 or "," in text or "." in text else self._called(text, "id")
+        return self._called(text, "name")
+
+    def _called(self, text: str, kind: str) -> str:
+        key = text.casefold()
+        if key not in self._names:
+            self._names[key] = f"{kind} {sum(v.startswith(kind) for v in self._names.values()) + 1}"
+        return self._names[key]
+
+    def shown(self) -> str:
+        lines = []
+        for n, table in enumerate(self.tables, 1):
+            lines.append(f"Table {n}. Columns: " + " | ".join(_IDS.sub("(id)", h) for h in table["headings"]))
+            lines += [f"  row {k}: " + " | ".join(self._mask(v) for v in row) for k, row in enumerate(table["rows"], 1)]
+        return "\n".join(lines)
+
+    def cover(self, text: str) -> str:
+        """The user's words, without a name or number that identifies someone."""
+        self.shown()  # so that every name in the rows is known
+        for name in sorted(self._names, key=len, reverse=True):
+            if len(name) > 2:
+                text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", self._names[name], text, flags=re.I)
+        return _COMPANY.sub("(name)", _IDS.sub("(id)", text))[:_MOST_REQUEST]
+
+
+def outgoing(call: "Call") -> list[dict[str, str]]:
+    """The messages of a call as an external provider gets them, or NotPermitted when they cannot be made safe.
+    With an outline they are built anew from the program's own instruction, the user's covered words and the outline.
+    Without one only a short question goes, never text that holds rows of a file."""
+    if call.outline is not None:
+        return [{"role": "system", "content": call.instruction},
+                {"role": "user", "content": f"REQUEST: {call.outline.cover(call.request)}\n\nTABLES\n{call.outline.shown()}"}]
+    said = [m.get("content") or "" for m in call.messages]
+    rows = sum(len(re.findall(r"\d[\d,.]*", line)) >= 2 or line.count("|") > 1 or "\t" in line for text in said for line in text.splitlines())
+    if sum(map(len, said)) > _MOST_REQUEST or rows:
+        raise NotPermitted("This request holds the contents of a file, and those never leave this computer.")
+    return [{**m, "content": Outline().cover(m.get("content") or "")} for m in call.messages]
+
+
 # ------------------------------------------------------------------------------------------------ providers
 class Provider:
     name = "provider"
@@ -83,10 +383,8 @@ class Provider:
 
 
 def _post(url: str, body: dict, headers: dict[str, str], timeout: float) -> dict:
-    request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.load(response)
+        return json.loads(_send(url, body, headers, timeout))
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
             raise GatewayError("rate_limited") from exc
@@ -98,28 +396,23 @@ def _post(url: str, body: dict, headers: dict[str, str], timeout: float) -> dict
 class OllamaProvider(Provider):
     name, local = "ollama", True
 
-    def __init__(self, base_url: str | None = None):
-        self.base_url = (base_url or os.environ.get("GENESIS_OLLAMA_URL") or os.environ.get("OLLAMA_HOST")
-                         or "http://127.0.0.1:11434").rstrip("/")
+    def __init__(self, base: str | None = None):
+        self._base = base
 
-    def _get(self, path: str) -> dict:
-        with urllib.request.urlopen(f"{self.base_url}{path}", timeout=5) as response:
-            return json.load(response)
+    @property
+    def base_url(self) -> str:
+        return base_url(self._base)
 
     def reachable(self) -> tuple[bool, str]:
         try:
-            self._get("/api/tags")
+            ask_ollama("/api/tags", self._base)
             return True, ""
         except (OSError, ValueError) as exc:
             return False, f"Ollama is not reachable at {self.base_url} ({type(exc).__name__})."
 
     def models(self) -> list[dict[str, Any]]:
-        try:
-            listed = self._get("/api/tags").get("models", [])
-        except (OSError, ValueError):
-            return []
         out = []
-        for m in listed:
+        for m in installed(self._base):
             details = m.get("details") or {}
             out.append({"provider": self.name, "model": m.get("name", ""), "size_gb": round(m.get("size", 0) / 1e9, 2),
                         "parameters": details.get("parameter_size", ""), "family": details.get("family", ""),
@@ -127,15 +420,18 @@ class OllamaProvider(Provider):
         return out
 
     def chat(self, model, messages, *, timeout, json_mode, options):
-        body = {"model": model, "stream": False, "messages": messages, "keep_alive": options.get("keep_alive", "3m"),
-                "options": {"num_ctx": options.get("num_ctx", 8192), "temperature": options.get("temperature", 0.1)}}
+        body: dict[str, Any] = {"model": model, "messages": messages, "truncate": False,
+                                "keep_alive": options.get("keep_alive", KEEP_ALIVE),
+                                "options": {"num_ctx": options.get("num_ctx", MAX_CONTEXT), "temperature": options.get("temperature", 0.1)}}
         if options.get("num_predict"):
             body["options"]["num_predict"] = options["num_predict"]
         if json_mode:
             body["format"] = options.get("schema") or "json"
         if model.startswith("qwen3"):
             body["think"] = False
-        data = _post(f"{self.base_url}/api/chat", body, {}, timeout)
+        where = self.base_url
+        with _one:
+            data = _post(f"{where}/api/chat", _ready(body, where), {}, timeout)
         text = (data.get("message") or {}).get("content")
         if not isinstance(text, str):
             raise GatewayError("empty_reply")
@@ -212,6 +508,30 @@ class GeminiProvider(Provider):
         return text, {"prompt_tokens": usage.get("promptTokenCount"), "output_tokens": usage.get("candidatesTokenCount")}
 
 
+SENT_OUTSIDE = (f"Only the column headings and up to {SAMPLE_ROWS} sample rows of each table are sent, with every name and identifying number "
+                "replaced, together with your request in the same way. A file never leaves this computer.")
+
+
+def external_settings(path: Path | None = None) -> dict[str, Any]:
+    """The one slot for an external provider, as the settings page shows it. Keys stay in the environment."""
+    policy = Policy.load(path or _local.policy)
+    offered = [p for p in default_providers() if not p.local]
+    active = next((p.name for p in offered if policy.external_enabled.get(p.name)), "")
+    return {"provider": active, "free_of_charge": bool(active and policy.free_tier_confirmed.get(active)),
+            "engagements": policy.approved_engagements.get(active, []) if active else [], "sends": SENT_OUTSIDE,
+            "providers": [{"name": p.name, "key_env": getattr(p, "key_env", ""), "key_present": p.reachable()[0]} for p in offered]}
+
+
+def save_external(path: Path, provider: str, free_of_charge: bool, engagements: list[str]) -> dict[str, Any]:
+    """Switch one external provider on, or all of them off (an empty name)."""
+    if provider and provider not in {p.name for p in default_providers() if not p.local}:
+        raise ValueError(f"Unknown external provider: {provider}")
+    policy = Policy() if not provider else Policy(external_enabled={provider: True}, free_tier_confirmed={provider: free_of_charge},
+                                                  approved_engagements={provider: [str(e) for e in engagements]})
+    policy.save(path)
+    return external_settings(path)
+
+
 def default_providers() -> list[Provider]:
     return [OllamaProvider(),
             GeminiProvider(),
@@ -239,10 +559,11 @@ def _size_score(model: dict[str, Any]) -> float:
 
 
 def _fits_memory(model: dict[str, Any]) -> bool:
-    """A local model is used only if it can run without pushing the Mac into swap (same rule as the maker)."""
-    from audit_agent.workpapers.maker import SHARE_OF_RAM, _total_gb
-    total = _total_gb()
-    return not total or model.get("size_gb", 0) * 1.25 + 0.3 <= SHARE_OF_RAM * total
+    """A local model is used only if it can run without pushing the Mac into swap."""
+    if too_large(model["model"], str(model.get("parameters") or "")):
+        return False
+    total = total_gb()
+    return not total or need_gb(model.get("size_gb", 0)) <= SHARE_OF_RAM * total
 
 
 @dataclass
@@ -258,6 +579,9 @@ class Call:
     prefer_local: bool = True
     schema: dict[str, Any] | None = None  # when set, the reply is held to this JSON schema (as far as the provider can)
     model: str = ""                    # one model for a whole assignment, so a small Mac never swaps between two
+    outline: Outline | None = None     # what an external provider gets in place of the messages, with the two below
+    instruction: str = ""              # the program's own words, which hold nothing of the client
+    request: str = ""                  # the user's words
 
 
 @dataclass
@@ -274,8 +598,8 @@ class Gateway:
     def __init__(self, home: Path | None = None, providers: list[Provider] | None = None):
         self.home = Path(home) if home else None
         self.providers = providers if providers is not None else default_providers()
-        self.policy = Policy.load(self.home / "model_policy.json" if self.home else None)
-        self._lock = threading.Lock()  # one model call at a time: a 16 GB Mac cannot hold two large models
+        own = self.home / "model_policy.json" if self.home else None
+        self.policy = Policy.load(own if own and own.exists() else _local.policy)
         self.benchmarks: dict[str, dict[str, float]] = {}
         if self.home and (self.home / "model_benchmarks.json").exists():
             try:
@@ -316,13 +640,18 @@ class Gateway:
         return out
 
     def candidates(self, call: Call) -> list[tuple[Provider, dict[str, Any]]]:
-        found = []
+        """The models this call may use, best first. Of the local ones that is the model in the settings; another one
+        stands in only when that one is not installed."""
+        found: list[tuple[float, Provider, dict[str, Any]]] = []
         for provider in self.providers:
             if not self.permitted(provider, call)[0] or not provider.reachable()[0]:
                 continue
-            for model in provider.models():
-                if call.model and model["model"] != call.model:
-                    continue
+            models = provider.models()
+            wanted = call.model or local_model()
+            chosen = [m for m in models if m["model"] == wanted] if provider.local or call.model else models
+            if call.model and not chosen:
+                continue
+            for model in chosen or models:
                 fit = _role_fit(model, call.role)
                 if fit <= 0 or (provider.local and not _fits_memory(model)):
                     continue
@@ -347,9 +676,8 @@ class Gateway:
             for attempt in range(call.retries + 1):
                 start = time.monotonic()
                 try:
-                    with self._lock:
-                        text, usage = provider.chat(model["model"], call.messages, timeout=call.timeout,
-                                                    json_mode=bool(call.json_keys), options=call.options)
+                    text, usage = provider.chat(model["model"], call.messages if provider.local else outgoing(call),
+                                                timeout=call.timeout, json_mode=bool(call.json_keys), options=call.options)
                     data = None
                     if call.json_keys:
                         data = parse_json(text)
@@ -359,6 +687,10 @@ class Gateway:
                     seconds = time.monotonic() - start
                     self._log(provider, model["model"], call, seconds, "ok", usage)
                     return Reply(text, data, provider.name, model["model"], seconds, usage)
+                except NotPermitted as exc:  # asking again changes nothing
+                    self._log(provider, model["model"], call, 0.0, "not_permitted", {})
+                    errors.append(str(exc))
+                    break
                 except GatewayError as exc:
                     seconds = time.monotonic() - start
                     self._log(provider, model["model"], call, seconds, str(exc), {})

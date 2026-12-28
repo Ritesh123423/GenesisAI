@@ -23,11 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError, set_runtime_options
+from audit_agent.genesis import gateway
+from audit_agent.genesis.gateway import DEFAULT_BASE_URL, DEFAULT_MODEL
 
-DEFAULT_MODEL = "qwen2.5:3b"
-DEFAULT_BASE_URL = "http://localhost:11434"
-DEFAULTS: dict[str, Any] = {"num_ctx": 4096, "timeout": 45, "keep_alive": "5m", "max_steps": 12}
-INTEGER_LIMITS = {"num_ctx": (512, 32768), "timeout": (5, 600), "max_steps": (1, 30)}
+DEFAULTS: dict[str, Any] = {"num_ctx": gateway.MAX_CONTEXT, "timeout": 120, "keep_alive": gateway.KEEP_ALIVE, "max_steps": 12}
+INTEGER_LIMITS = {"num_ctx": (512, gateway.MAX_CONTEXT), "timeout": (5, 600), "max_steps": (1, 30)}
 SETTING_KEYS = ("model", "base_url", "num_ctx", "timeout", "keep_alive", "max_steps")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -39,6 +39,7 @@ _TEST_MESSAGES = {
     "unavailable": "Could not connect to the Ollama service.",
     "model_unavailable": "The configured model is not installed in Ollama.",
     "timeout": "The model did not answer within the request timeout.",
+    "not_permitted": "The model was not loaded: it is too large for this Mac, or too little memory is free right now.",
     "inference_failed": "Ollama accepted the connection but the model did not return a usable answer.",
 }
 
@@ -68,10 +69,14 @@ def validate_setting(key: str, value: Any) -> Any:
     if key == "model":
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", text):
             raise ValueError("model is not a valid Ollama model name.")
+        if gateway.too_large(text):
+            raise ValueError(gateway.refusal(text))
         return text
     if key == "keep_alive":
         if not re.fullmatch(r"-?\d{1,6}(ms|s|m|h)?", text):
-            raise ValueError("keep_alive must look like 15m, 30s or 1h.")
+            raise ValueError("keep_alive must look like 5m or 30s.")
+        if not 0 <= gateway.seconds_of(text) <= gateway.KEEP_ALIVE_SECONDS:
+            raise ValueError("keep_alive can be at most 5m, so that the model does not stay in the Mac's memory.")
         return text
     if key == "base_url":
         parts = urllib.parse.urlsplit(text)
@@ -96,6 +101,7 @@ class ModelRuntime:
         self.config_path = Path(config_path)
         self.overrides = {key: value for key, value in
                           (("model", cli_model), ("base_url", cli_base_url)) if value}
+        self.policy_path = self.config_path.with_name("model_policy.json")
         self._write_lock = threading.Lock()
         self._test_lock = threading.Lock()
         self._last_test: dict[str, Any] | None = None
@@ -182,6 +188,7 @@ class ModelRuntime:
         active = self.active
         set_runtime_options(timeout=active["timeout"], num_ctx=active["num_ctx"],
                             keep_alive=active["keep_alive"])
+        gateway.configure(model=active["model"], base_url=active["base_url"], policy=self.policy_path)
         if state is None:
             return
         state.model = active["model"]

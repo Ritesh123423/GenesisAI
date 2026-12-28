@@ -8,6 +8,7 @@ import sys
 
 from audit_agent.agent.loop import AuditAgent, run_automated_audit
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError
+from audit_agent.genesis import gateway
 from audit_agent.web.server import serve_web
 
 
@@ -69,7 +70,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="audit-agent", description="Agentic AI Audit Assistant powered by Ollama.")
-    parser.add_argument("--model", default=None, help="Ollama model name (default: qwen2.5:3b)")
+    parser.add_argument("--model", default=None, help="Ollama model name (default: the one in the settings, else qwen2.5-coder:7b)")
     parser.add_argument("--base-url", default=None, help="Ollama server URL (default: http://localhost:11434)")
     parser.add_argument("--output", default="./audit_output", help="Directory for reports and audit trail")
 
@@ -112,5 +113,5 @@ def main(argv: list[str] | None = None) -> int:
     # The web server needs to know whether --model was given: if not, a saved
     # administrator setting applies.
     args.model_override = args.model
-    args.model = args.model or "qwen2.5:3b"
+    args.model = args.model or gateway.local_model()
     return args.func(args)

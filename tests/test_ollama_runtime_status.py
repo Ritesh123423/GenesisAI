@@ -24,13 +24,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from audit_agent.agent.model_runtime import InferenceTestBusy, ModelRuntime
+from audit_agent.agent.model_runtime import DEFAULT_MODEL, InferenceTestBusy, ModelRuntime
 from audit_agent.agent.ollama_client import (
     OllamaClient, OllamaError, model_name_matches, set_runtime_options,
 )
 from audit_agent.web.server import WebAppState, make_handler
 
-MODEL = "qwen2.5:3b"
+MODEL = DEFAULT_MODEL  # the one local model: a 7B, by the user's decision (it was a 3B before)
 DEAD_URL = "http://127.0.0.1:1"
 INDEX = Path(__file__).resolve().parents[1] / "audit_agent" / "web" / "static" / "index.html"
 HI = [{"role": "user", "content": "hi"}]

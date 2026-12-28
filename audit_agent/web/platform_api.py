@@ -43,6 +43,7 @@ from audit_agent.tools.parser import parse_tabular_file
 from audit_agent.agent.context_budget import fit_json
 from audit_agent.agent.model_runtime import InferenceTestBusy, ModelRuntime
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError
+from audit_agent.genesis import gateway
 from audit_agent.platform.auth import AuthService
 from audit_agent.platform.catalog import list_audit_procedures, list_workpaper_templates
 from audit_agent.platform.db import PlatformDB
@@ -1658,6 +1659,9 @@ class PlatformAPI:
         if path == "/api/admin/model":
             return 200, self.model_runtime.settings()
 
+        if path == "/api/admin/model/external":
+            return 200, gateway.external_settings(self.model_runtime.policy_path)
+
         if path == "/api/admin/capabilities":
             return 200, {"capabilities": [
                 {"id": k, "name": v["name"], "summary": v["summary"], "inputs": v["inputs"]}
@@ -1737,6 +1741,16 @@ class PlatformAPI:
             settings = self.model_runtime.settings()
             self._log(user, "model_config_changed", "config", "model", None, settings["saved"])
             return 200, {"ok": True, **settings}
+
+        if path == "/api/admin/model/external":
+            chosen = body.get("engagements") or []
+            known = {row["id"] for row in self._rows("SELECT id FROM engagements")}
+            if not isinstance(chosen, list) or not set(map(str, chosen)) <= known:
+                raise HttpError(HTTPStatus.BAD_REQUEST, "engagements must be a list of engagement ids.")
+            saved = gateway.save_external(self.model_runtime.policy_path, _str(body, "provider"), body.get("free_of_charge") is True, chosen)
+            self._log(user, "external_provider_changed", "config", "model", None,
+                      {k: saved[k] for k in ("provider", "free_of_charge", "engagements")})
+            return 200, {"ok": True, **saved}
 
         if path == "/api/admin/model/test":
             try:
@@ -2218,7 +2232,7 @@ class PlatformAPI:
             # Shortened as whole entries so the request always fits the model's window.
             {"role": "user", "content": f"CONTEXT:\n{fit_json(context, 1800)[0]}\n\nQUESTION: {question}"},
         ]
-        client = OllamaClient(model=self.app_state.model if self.app_state else "qwen2.5:3b",
+        client = OllamaClient(model=self.app_state.model if self.app_state else None,
                               base_url=getattr(self.app_state, "base_url", None))
         try:
             response = client.chat(messages)   # no tools: the model cannot reach anything

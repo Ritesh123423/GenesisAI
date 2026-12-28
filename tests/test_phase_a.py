@@ -296,7 +296,8 @@ class TestAssistantEvents(PhaseAServer):
         sent = next(c for c in chat.call_args_list if "Northwind" in c.args[1][-1]["content"])
         for fact in FACTS:
             self.assertIn(fact, sent.args[1][-1]["content"], fact)
-        self.assertLessEqual(context_budget.estimate_request(sent.args[1]), 4096)
+        self.assertLessEqual(sent.args[0].num_ctx, 8192)
+        self.assertLessEqual(context_budget.estimate_request(sent.args[1]), sent.args[0].num_ctx)
 
     def test_invented_quotes_are_never_shown_as_found(self):
         def inventing(client, messages, **kwargs):

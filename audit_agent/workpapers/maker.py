@@ -20,29 +20,27 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from openpyxl import load_workbook
 
+from audit_agent.agent.context_budget import estimate_tokens, fit_lines
+from audit_agent.genesis import gateway
+from audit_agent.genesis.gateway import RESERVE_GB, SHARE_OF_RAM, need_gb as _need_gb
+
 from .checker import check as verify, figures as workpaper_figures
 from .readers import Inputs, inputs, words
 
 HERE = Path(__file__).resolve().parent
-# Coding models, best first. The best one that fits in the memory free at the time is used, so the Mac never has
-# to swap (which is what freezes a 16 GB laptop). GENESIS_WORKPAPER_MODEL names one model to use instead.
-CODERS = [m.strip() for m in os.environ.get("GENESIS_WORKPAPER_MODELS", "qwen2.5-coder:14b,qwen2.5-coder:7b").split(",")]
-MODEL = os.environ.get("GENESIS_WORKPAPER_MODEL", CODERS[0])
-RESERVE_GB = float(os.environ.get("GENESIS_MEMORY_RESERVE_GB", "3.0"))  # left free for macOS, the browser and the chat model
-OLLAMA = os.environ.get("GENESIS_OLLAMA_URL", "http://127.0.0.1:11434")
 ATTEMPTS = 5
 MAX_SECONDS = int(os.environ.get("GENESIS_WORKPAPER_SECONDS", 720))
 RUN_SECONDS = 180
 ASK_SECONDS = int(os.environ.get("GENESIS_ASK_SECONDS", 420))
 DESCRIBE_CHARS = 6000
-CONTEXT = int(os.environ.get("GENESIS_WORKPAPER_CONTEXT", "12288"))  # small enough for a 14B model to stay on a 16 GB Mac's GPU
+CONTEXT = gateway.MAX_CONTEXT
+REPLY_TOKENS = 2800    # a working paper's program takes 900 to 2,300; the rest of the window holds the prompt
 SPREADSHEETS = (".xlsx", ".xlsm")
 DEBUG = Path(os.environ["GENESIS_WORKPAPER_DEBUG"]) if os.environ.get("GENESIS_WORKPAPER_DEBUG") else None
 
@@ -212,73 +210,38 @@ class Outcome:
 
 
 def _sizes() -> dict[str, float]:
-    try:
-        with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=5) as response:
-            return {m["name"]: m.get("size", 0) / 1e9 for m in json.load(response).get("models", [])}
-    except (OSError, ValueError):
-        return {}
+    return {m.get("name", ""): m.get("size", 0) / 1e9 for m in gateway.installed()}
 
 
-def _total_gb() -> float:
-    try:
-        return int(subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
-                                  timeout=5).stdout.strip()) / 1e9
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0.0
+_total_gb, _free_gb, _loaded, _only = gateway.total_gb, gateway.free_gb, gateway.loaded, gateway.only
 
 
-SHARE_OF_RAM = float(os.environ.get("GENESIS_MODEL_SHARE_OF_RAM", "0.6"))  # the most of the Mac's memory a model may hold
-
-
-def _free_gb() -> float:
-    """Memory macOS can give a new program without swapping: its own "memory free percentage" of the total."""
-    try:
-        level = int(subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"], capture_output=True,
-                                   text=True, timeout=5).stdout.strip())
-        total = int(subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
-                                   timeout=5).stdout.strip())
-        return total * level / 100 / 1e9
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0.0
-
-
-def _need_gb(size: float) -> float:
-    """The model's weights plus what running it takes (its window, the GPU's buffers, the program's copies of the
-    workbook). Measured on a 16 GB M4 with a 12,288-token window: the 9.0 GB model held 11 GB once loaded."""
-    return size * (1.0 + 0.22 * CONTEXT / 12288) + 0.3
+def _none_installed(sizes: Any) -> str:
+    """Why the one model of the settings cannot be used, or an empty string."""
+    model = gateway.local_model()
+    if gateway.too_large(model):
+        return gateway.refusal(model)
+    return "" if model in sizes else (f"The local model {model} is not installed (run: ollama pull {model}, or choose an "
+                                      "installed one of 7B to 9B in the model settings).")
 
 
 def choose_model() -> tuple[str, str]:
-    """(model, "") for the best installed coding model that fits in free memory, or ("", why none can be used now).
-    Models already loaded are released first, so their memory counts as free."""
-    sizes = _sizes()
-    candidates = [MODEL] if os.environ.get("GENESIS_WORKPAPER_MODEL") else [m for m in CODERS if m in sizes]
-    if not candidates:
-        return "", f"No coding model is installed (run: ollama pull {CODERS[-1]})."
-    total, loaded = _total_gb(), _loaded()
-    ready = next((m for m in candidates if not total or _need_gb(sizes.get(m, 9.0)) <= SHARE_OF_RAM * total), None)
-    if ready in loaded:  # already in memory from the step before: unloading and loading it again gains nothing
-        _only(ready)
+    """(model, "") when the model of the settings can be used now, or ("", why it cannot). There is one model for all
+    work: a second one in memory, or one larger than 9B, is what froze the Mac. Another model that is still loaded is
+    released first, so its memory counts as free."""
+    sizes, model = _sizes(), gateway.local_model()
+    if why := _none_installed(sizes):
+        return "", why
+    total, there, need = _total_gb(), _loaded(), _need_gb(sizes[model])
+    if total and need > SHARE_OF_RAM * total:
+        return "", gateway.refusal(model)  # it would leave macOS and your apps too little even when nothing else is open
+    if model in there:  # already in memory from the step before: unloading and loading it again gains nothing
+        _only(model)
         if _free_gb() >= RESERVE_GB:
-            return ready, ""
-    _only(None)
-    free = _free_gb()
-    for _ in range(12 if loaded else 0):  # macOS takes a few seconds to hand back what a model held
-        time.sleep(0.5)
-        again = _free_gb()
-        if again <= free + 0.1 and again - _need_gb(sizes.get(ready or candidates[-1], 9.0)) >= RESERVE_GB:
-            break
-        free = max(free, again)
-    for model in candidates:
-        need = _need_gb(sizes.get(model, 9.0))
-        if total and need > SHARE_OF_RAM * total:
-            continue  # it would leave macOS and your apps too little even when nothing else is open
-        if free - need >= RESERVE_GB:
             return model, ""
-    smallest = candidates[-1]
-    return "", (f"Your Mac has about {free:.1f} GB of memory free, and the working paper needs about "
-                f"{_need_gb(sizes.get(smallest, 9.0)) + RESERVE_GB:.1f} GB to run without slowing the Mac down. "
-                "Close some apps or browser tabs and send the request again.")
+    _only(None)
+    free = gateway.room_for(sizes[model], bool(there), _free_gb)
+    return (model, "") if not free or free - need >= RESERVE_GB else ("", gateway.no_room(free, sizes[model]))
 
 
 def available() -> str:
@@ -286,59 +249,30 @@ def available() -> str:
     if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists():
         return "Working papers written by the model need the macOS sandbox, which this computer does not have."
     try:
-        with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=5) as response:
-            names = {m.get("name") for m in json.load(response).get("models", [])}
-    except OSError:
-        return "Ollama is not running, so the local model cannot be used."
-    if not any(m in names for m in CODERS + [MODEL]):
-        return f"No coding model is installed (run: ollama pull {CODERS[-1]})."
-    return ""
-
-
-def _installed() -> set[str]:
-    try:
-        with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=5) as response:
-            return {m.get("name") for m in json.load(response).get("models", [])}
-    except OSError:
-        return set()
-
-
-def _unload(model: str) -> None:
-    """Free a model's memory, so the next one fits on a 16 GB Mac without spilling onto the CPU."""
-    try:
-        request = urllib.request.Request(f"{OLLAMA}/api/generate", json.dumps({"model": model, "keep_alive": 0}).encode(),
-                                         {"Content-Type": "application/json"})
-        urllib.request.urlopen(request, timeout=30).read()
-    except OSError:
-        pass
-
-
-def _loaded() -> list[str]:
-    try:
-        with urllib.request.urlopen(f"{OLLAMA}/api/ps", timeout=5) as response:
-            return [m["name"] for m in json.load(response).get("models", [])]
+        listed = gateway.ask_ollama("/api/tags").get("models", [])
     except (OSError, ValueError):
-        return []
-
-
-def _only(model: str | None) -> None:
-    """Keep at most one model in memory: on a 16 GB Mac two large ones push everything else into swap,
-    which is what makes the laptop freeze and heat up."""
-    for name in _loaded():
-        if name != model:
-            _unload(name)
+        return "Ollama is not running, so the local model cannot be used."
+    return _none_installed({m.get("name") for m in listed})
 
 
 def _ask(messages: list[dict[str, str]], model: str | None = None, context: int | None = None) -> str:
-    model = model or MODEL
-    body = {"model": model, "stream": False, "messages": messages, "keep_alive": "3m",
-            "options": {"num_ctx": context or CONTEXT, "temperature": 0.1, "num_predict": 4096}}
+    model = model or gateway.local_model()
+    body = {"model": model, "messages": messages, "truncate": False,
+            "options": {"num_ctx": context or CONTEXT, "temperature": 0.1, "num_predict": REPLY_TOKENS}}
     if model.startswith("qwen3"):
         body["think"] = False  # only thinking models accept this switch
-    request = urllib.request.Request(f"{OLLAMA}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    # a reply of 4,096 tokens takes about four minutes on the 7B model; much longer means the Mac is busy elsewhere
-    with urllib.request.urlopen(request, timeout=ASK_SECONDS) as response:
-        return json.load(response)["message"]["content"]
+    try:  # a reply of 2,800 tokens takes about three minutes on the 7B model; much longer means the Mac is busy elsewhere
+        return json.loads(gateway.chat_local(body, timeout=ASK_SECONDS))["message"]["content"]
+    except gateway.NotPermitted as exc:
+        raise OSError(str(exc)) from exc
+
+
+def _turns(system: str, evidence: str, task: str, *after: str) -> list[dict[str, str]]:
+    """The conversation, inside the window: the evidence is shortened, never the instructions, the request or what was wrong."""
+    room = CONTEXT - REPLY_TOKENS - 250 - sum(estimate_tokens(x) + 8 for x in (system, task, *after))
+    evidence = fit_lines(evidence, max(300, room))[0]
+    return [{"role": "system", "content": system}, {"role": "user", "content": evidence + "\n\n" + task},
+            *({"role": ("assistant", "user")[n % 2], "content": x} for n, x in enumerate(after))]
 
 
 def _step_back() -> None:
@@ -482,7 +416,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
                 unique.setdefault((x["line"], x["where"], x["period"]), x)
             outcome.crosschecks = list(unique.values())
             outcome.casting = [dict(x, statement=fs.name) for fs in data.statements[:2] for x in data.casting(fs.name)]
-        ask = f"{context}\n\nREQUEST: {request}"
+        ask = f"REQUEST: {request}"
         from .procedures import relevant
         planned = relevant(data.procedures(), data, request)
         outcome.procedures = planned
@@ -516,8 +450,8 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
                     "listings and columns INPUTS shows; do not call data.statement. A listing gives no previous year and no "
                     "figure per financial statements, so leave out the trend analysis and the comparison with the financial "
                     "statements. Do not copy every record into the working paper: show totals, splits and the largest items.")
-        messages = [{"role": "system", "content": SYSTEM.format(guide=wp.guide(bool(data.statements)))},
-                    {"role": "user", "content": ask}]
+        system = SYSTEM.format(guide=wp.guide(bool(data.statements)))
+        messages = _turns(system, context, ask)
         best, last_error = None, None
         model, why = choose_model()
         if not model:
@@ -529,8 +463,6 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
             outcome.error = why
             return outcome
         outcome.model = model
-        if model != CODERS[0]:
-            log(f"Using the smaller model {model} so that your Mac stays responsive…")
         for attempt in range(1, ATTEMPTS + 1):
             if cancelled():
                 outcome.error = "it was stopped, as you asked"
@@ -590,13 +522,12 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
             last_error = problems[0] if not ok else None
             log(f"Checker agent: found {len(problems)} problem(s); sending them back to the preparer…")
             # Only the latest attempt and what was wrong with it are kept, so the conversation stays small and fast.
-            messages = messages[:2] + [{"role": "assistant", "content": reply},
-                         {"role": "user", "content": (
+            messages = _turns(system, context, ask, reply, (
                              "The program stopped with this error:\n" + problems[0][-2500:] +
                              "\nOnly the helpers shown in the instructions exist, and only the names shown in INPUTS and "
                              "ROWS: replace every <placeholder> of the EXAMPLE with one of them." if not ok else
                              "The working paper was checked against the input files and has these problems:\n- "
-                             + "\n- ".join(problems[:15])[-3500:]) + "\nFix all of them. Reply with the whole corrected program."}]
+                             + "\n- ".join(problems[:15])[-3500:]) + "\nFix all of them. Reply with the whole corrected program.")
         if best:
             kept, outcome.faults, outcome.confirmed, outcome.figures = best
             final = Path(tempfile.mkdtemp(prefix="workpaper_")) / "workpaper.xlsx"
@@ -748,7 +679,7 @@ def analyse(request: str, path: Path, data: Inputs | None = None, model: str | N
     facts = ("\n\nTHE LARGEST MOVEMENTS, worked out from the figures above (their direction words are correct; keep "
              "them, and the figures, exactly):\n" + "\n".join(f"- {m}" for m in movements)) if movements else ""
     prompt = ("Below are the checked figures of an audit working paper: each PART, then one row per line as "
-              "'line [grouping] | column: value; …'.\n" + "\n".join(shown) + facts + f"\n\nREQUEST: {request}\n\n"
+              "'line [grouping] | column: value; …'.\n" + fit_lines("\n".join(shown), 3000)[0] + facts + f"\n\nREQUEST: {request}\n\n"
               "Write the analysis the request asks for, as an experienced auditor would: 4 to 8 short bullet points about "
               "the largest movements listed above, relating each to the lines it explains (which lines make up a total "
               "or a profit figure). Expenses and losses that rose reduce profit. Quote the figures in every point. "
@@ -757,7 +688,7 @@ def analyse(request: str, path: Path, data: Inputs | None = None, model: str | N
               "as its grouping shows; a figure of one line must not be described as another line's). Be careful with direction: say which figure is higher. "
               "No recommendations, review points or procedures. Reply with the bullet points only.")
     # The model that wrote the working paper is already in memory: loading a second one is what froze the Mac.
-    reply = _ask([{"role": "user", "content": prompt}], model=model or MODEL)
+    reply = _ask([{"role": "user", "content": prompt}], model=model)
     points = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).replace("**", "").strip() for line in reply.splitlines()]
     advice = re.compile(r"investigat|should|recommend|needs? to|further (?:review|work)|suggest|ensure|follow[- ]up", re.I)
     # Reasons the figures cannot show ("either issued new shares or …", "could indicate …") are guesses, not analysis.

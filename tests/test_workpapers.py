@@ -366,18 +366,21 @@ class AnalysisLabelTests(unittest.TestCase):
 
 
 class MemoryTests(unittest.TestCase):
-    """The largest coding model that fits in free memory is used; none at all when even the smallest would not fit."""
+    """One model of 7B to 9B is used when it fits in free memory, and none at all when it would not. A 14B model is never
+    used (the user's rule; before it, one was used on a Mac with more memory)."""
 
     def choose(self, free: float, installed: dict[str, float], total: float = 32.0) -> tuple[str, str]:
         from unittest import mock
         with mock.patch.object(maker, "_sizes", return_value=installed), mock.patch.object(maker, "_free_gb", return_value=free), \
                 mock.patch.object(maker, "_total_gb", return_value=total), \
+                mock.patch.object(maker, "_loaded", return_value=[]), \
                 mock.patch.object(maker, "_only"), mock.patch.dict("os.environ", {}, clear=False):
-            maker.os.environ.pop("GENESIS_WORKPAPER_MODEL", None)
+            maker.os.environ.pop("GENESIS_MODEL", None)
             return maker.choose_model()
 
-    def test_the_large_model_when_there_is_room(self) -> None:
-        self.assertEqual(self.choose(17.5, {"qwen2.5-coder:14b": 9.0, "qwen2.5-coder:7b": 4.7})[0], "qwen2.5-coder:14b")
+    def test_never_the_large_model_even_when_there_is_room(self) -> None:
+        self.assertEqual(self.choose(17.5, {"qwen2.5-coder:14b": 9.0, "qwen2.5-coder:7b": 4.7})[0], "qwen2.5-coder:7b")
+        self.assertEqual(self.choose(17.5, {"qwen2.5-coder:14b": 9.0})[0], "")
 
     def test_the_small_model_when_memory_is_short(self) -> None:
         self.assertEqual(self.choose(12.0, {"qwen2.5-coder:14b": 9.0, "qwen2.5-coder:7b": 4.7})[0], "qwen2.5-coder:7b")
@@ -387,7 +390,7 @@ class MemoryTests(unittest.TestCase):
                          "qwen2.5-coder:7b")
 
     def test_no_model_rather_than_freezing_the_mac(self) -> None:
-        model, why = self.choose(12.0, {"qwen2.5-coder:14b": 9.0})
+        model, why = self.choose(6.0, {"qwen2.5-coder:7b": 4.7})
         self.assertEqual(model, "")
         self.assertIn("Close some apps", why)
 

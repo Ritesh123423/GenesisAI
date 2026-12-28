@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,15 @@ def missing(need: str) -> str:
     if need.startswith("file:"):
         return "" if (ROOT / need[5:]).exists() else f"needs {need[5:]}, which is not in the project"
     raise ValueError(f"Unknown need: {need}")
+
+
+@pytest.fixture(autouse=True)
+def fresh_model_settings():
+    """The model settings of the program are one per process: what a test saves must not reach the next one."""
+    yield
+    gateway = sys.modules.get("audit_agent.genesis.gateway")
+    if gateway:
+        gateway.configure()
 
 
 def pytest_configure(config):

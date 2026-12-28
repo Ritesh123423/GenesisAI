@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -22,6 +23,7 @@ from typing import Any, Callable
 from audit_agent.agent import answering, completion, context_budget, data_tools, events, orchestrator, retrieval, task_router
 from audit_agent.agent import capabilities, chat_inputs, learning, paper_corrections
 from audit_agent.finance import chat as finance_chat
+from audit_agent.genesis import gateway
 from audit_agent.data import planner as data_planner
 from audit_agent.agent.loop import AuditAgent
 from audit_agent.agent.ollama_client import OllamaError
@@ -906,8 +908,11 @@ class EngagementAssistantService:
         stream = events.EventStream(emit, prepared.session_id, persist=prepared.add_event, before_final=settle)
         running = self._running.setdefault(self._scope_key(str(prepared.user.get("id") or ""), prepared.engagement_id), [])
         running.append(prepared)
+        # Work on files is a job: the model leaves the Mac's memory when it is done. A plain conversation keeps it five minutes.
+        work = gateway.job() if prepared.turn_evidence_ids else contextlib.nullcontext()
         try:
-            self._dispatch_turn(prepared, prompt, stream)
+            with work:
+                self._dispatch_turn(prepared, prompt, stream)
         finally:
             running.remove(prepared)
             if stream.terminal is None:
@@ -2401,6 +2406,8 @@ class EngagementAssistantService:
     def _ollama_failure_message(category: str, error: Exception) -> str:
         if category == "context_exceeded":
             return "The request was too large for the local model. Choose fewer files or ask a narrower question."
+        if category == "not_permitted":  # the model is too large, or too little memory is free: the reason is written for the user
+            return str(error)
         if category == "unavailable":
             return "Could not connect to local Ollama. Check that `ollama serve` is running, then retry."
         if category == "timeout":

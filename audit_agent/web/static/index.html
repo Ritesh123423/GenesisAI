@@ -2600,6 +2600,8 @@ const API = {
   modelConfig()            { return this.get('/api/admin/model'); },
   saveModelConfig(b)       { return this.post('/api/admin/model', b); },
   testModel()              { return this.post('/api/admin/model/test'); },
+  externalModel()          { return this.get('/api/admin/model/external'); },
+  saveExternalModel(b)     { return this.post('/api/admin/model/external', b); },
   modelStatus()            { return this.get('/api/model/status'); },
   templates()              { return this.get('/api/admin/templates'); },
   methodology()            { return this.get('/api/admin/methodology'); },
@@ -8921,7 +8923,8 @@ route({
   crumbs: () => [{ label: 'Administration' }, { label: 'Local model' }],
   async render() {
     const frag = h('<div></div>');
-    const [health, cfg] = await Promise.all([API.health(), API.modelConfig()]);
+    const [health, cfg, ext, engs] = await Promise.all([API.health(), API.modelConfig(), API.externalModel(), API.engagements()]);
+    const outside = (ext.ok && ext.data) || {};
     Store.setHealthFrom(health);
     renderTopbarRight();   // drawn before this fetch; keep it in step with the page
     const hd = Store.health || {};
@@ -8934,7 +8937,7 @@ route({
 
     frag.appendChild(pageHead({
       title: 'Local model configuration',
-      sub: ['Runs entirely on this machine', 'No external AI service is contacted'],
+      sub: ['Runs entirely on this machine', outside.provider ? `External provider switched on: ${outside.provider}` : 'No external AI service is contacted'],
       actions: [{ label: 'Re-check', icon: I.refresh, onClick: () => Router.reload() }],
     }));
 
@@ -9024,6 +9027,30 @@ route({
       Router.reload();
     };
     frag.appendChild(form);
+
+    const list = (engs.ok && (engs.data.engagements || engs.data)) || [];
+    const external = h(`<div class="panel" style="margin-top:20px"><div class="panel-head"><h3>External provider</h3>
+        <span class="u-xs u-faint">${outside.provider ? 'On' : 'Off'}</span></div><div class="panel-body">
+          <div class="u-small u-muted" style="margin-bottom:12px">Off unless you choose one here. ${esc(outside.sends || '')}</div>
+          <div class="field"><label for="ext-provider">Provider</label><select class="input" id="ext-provider">
+            <option value="">None (local model only)</option>${(outside.providers || []).map(p =>
+              `<option value="${esc(p.name)}" ${p.name === outside.provider ? 'selected' : ''}>${esc(p.name)}${p.key_present ? '' : ` (no key in ${esc(p.key_env)})`}</option>`).join('')}</select></div>
+          <label class="u-row-tight u-small" style="cursor:pointer;margin:10px 0"><input class="checkbox" type="checkbox" id="ext-free" ${outside.free_of_charge ? 'checked' : ''} />
+            My key is on a free plan that can never charge me (required)</label>
+          <div class="u-label" style="margin:10px 0 6px">Engagements it may be used for</div>
+          ${(Array.isArray(list) ? list : []).map(e => `<label class="u-row-tight u-small" style="cursor:pointer;margin-bottom:6px"><input class="checkbox" type="checkbox"
+            data-eng="${esc(e.id)}" ${(outside.engagements || []).includes(e.id) ? 'checked' : ''} /> ${esc(e.name)}</label>`).join('') || '<div class="u-small u-faint">No engagements yet.</div>'}
+          <button class="btn btn-primary" style="margin-top:12px" data-save-external ${ext.ok ? '' : 'disabled'}>Save provider choice</button>
+        </div></div>`);
+    external.querySelector('[data-save-external]').onclick = async () => {
+      const res = await API.saveExternalModel({ provider: external.querySelector('#ext-provider').value,
+        free_of_charge: external.querySelector('#ext-free').checked,
+        engagements: [...external.querySelectorAll('[data-eng]:checked')].map(x => x.dataset.eng) });
+      if (!res.ok) { fail('Not saved', res.error); return; }
+      ok(res.data.provider ? `${res.data.provider} switched on` : 'External provider switched off');
+      Router.reload();
+    };
+    frag.appendChild(external);
 
     frag.appendChild(h(`<div class="panel" style="margin-top:20px"><div class="panel-head"><h3>Processing boundary</h3></div>
         <div class="panel-body"><div class="grid grid-2" style="gap:16px">

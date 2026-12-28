@@ -25,14 +25,15 @@ from typing import Any, Callable
 
 import pandas as pd
 
+from audit_agent.agent.context_budget import estimate_request, estimate_tokens, fit_lines
 from audit_agent.genesis import desk as desk_module
 from audit_agent.genesis import knowledge
 from audit_agent.genesis.contracts import AgentResult, Status, TaskContract
 from audit_agent.genesis.engine import History
 from audit_agent.genesis.evidence import ID_WORD, Evidence, binding, idkey, naming_column, plain_numbers
-from audit_agent.genesis.gateway import Call, Gateway, GatewayError
+from audit_agent.genesis.gateway import MAX_CONTEXT, Call, Gateway, GatewayError
 
-CONTEXT = 12288
+CONTEXT = MAX_CONTEXT
 BUDGET_SECONDS = 900      # after this no new step is started; what was not done is said
 REPAIRS = 2               # times a program is given back with what is wrong with it
 MOST_STEPS = 12
@@ -345,7 +346,9 @@ class Mind:
     def _ask(self, user: str | list[dict[str, str]], schema: dict[str, Any] | None = None, *, temperature: float = 0.1, most: int = 900) -> Any:
         turns = [{"role": "user", "content": user}] if isinstance(user, str) else user
         self.calls += 1
-        reply = self.gateway.ask(Call(role="code", messages=[{"role": "system", "content": self.system}, *turns], schema=schema,
+        room = CONTEXT - most - 250 - estimate_request(turns)  # what the evidence may take of the window
+        system = self.system if estimate_tokens(self.system) <= room else fit_lines(self.system, max(600, room))[0]
+        reply = self.gateway.ask(Call(role="code", messages=[{"role": "system", "content": system}, *turns], schema=schema,
                                       engagement_id=self.engagement_id, model=self.model, timeout=300, retries=1,
                                       options={"num_ctx": CONTEXT, "temperature": temperature, "num_predict": most, "keep_alive": "5m"}))
         return reply.data if schema else reply.text

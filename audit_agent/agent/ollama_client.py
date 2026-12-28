@@ -1,16 +1,16 @@
-"""Zero-dependency Ollama HTTP client with tool-calling & JSON fallback for Qwen 2.5 3B."""
+"""The chat assistant's way to the local model: tool calls, usage and plain error categories.
+
+The connection itself, and the limits on what may be loaded, are the gateway's (``genesis/gateway.py``).
+"""
 
 from __future__ import annotations
 
 import json
-import os
 import re
-import socket
-import urllib.error
-import urllib.request
 from typing import Any
 
 from audit_agent.agent.context_budget import RESERVED_OUTPUT_TOKENS, estimate_request, overflow_counts
+from audit_agent.genesis import gateway
 
 # The oldest Ollama release on which refusal of oversized prompts was verified.
 MINIMUM_VERIFIED_OLLAMA = "0.40.19"
@@ -27,13 +27,10 @@ class OllamaError(RuntimeError):
         self.window = window
 
 
-# socket.timeout only became an alias of TimeoutError in Python 3.10.
-_TIMEOUTS = (TimeoutError, socket.timeout)
-
 # Request options applied to every client that does not pass its own. The web
 # server sets these from the saved administrator settings, so components that
 # build their own client pick them up too.
-_BUILT_IN_OPTIONS: dict[str, Any] = {"timeout": 45, "num_ctx": 4096, "keep_alive": "5m"}
+_BUILT_IN_OPTIONS: dict[str, Any] = {"timeout": 120, "num_ctx": gateway.MAX_CONTEXT, "keep_alive": gateway.KEEP_ALIVE}
 _runtime_options: dict[str, Any] = dict(_BUILT_IN_OPTIONS)
 
 
@@ -63,14 +60,14 @@ class OllamaClient:
 
     def __init__(
         self,
-        model: str = "qwen2.5:3b",
+        model: str | None = None,
         base_url: str | None = None,
         timeout_seconds: int | None = None,
         num_ctx: int | None = None,
         keep_alive: str | None = None,
     ) -> None:
-        self.model = model
-        self.base_url = (base_url or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+        self.model = model or gateway.local_model()
+        self.base_url = gateway.base_url(base_url)
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else _runtime_options["timeout"]
         self.num_ctx = num_ctx if num_ctx is not None else _runtime_options["num_ctx"]
         self.keep_alive = keep_alive if keep_alive is not None else _runtime_options["keep_alive"]
@@ -78,11 +75,8 @@ class OllamaClient:
 
     def check_health(self) -> dict[str, Any]:
         """Check if Ollama server is running and whether the configured model is available."""
-        url = f"{self.base_url}/api/tags"
-        req = urllib.request.Request(url, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            data = gateway.ask_ollama("/api/tags", self.base_url)
         except Exception as exc:
             return {"running": False, "base_url": self.base_url, "error": str(exc), "models": []}
 
@@ -102,11 +96,8 @@ class OllamaClient:
         ``loaded`` is ``None`` when Ollama cannot say, which is not the same as
         ``False``.
         """
-        req = urllib.request.Request(f"{self.base_url}/api/ps", method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            running = data["models"]
+            running = gateway.ask_ollama("/api/ps", self.base_url)["models"]
             if not isinstance(running, list):
                 raise ValueError("`models` was not a list")
             loaded = any(
@@ -166,16 +157,8 @@ class OllamaClient:
         if tools:
             payload["tools"] = tools
 
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            f"{self.base_url}/api/chat",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=wait) as resp:
-                raw = resp.read().decode("utf-8")
+            raw = gateway.chat_local(payload, base=self.base_url, timeout=wait)
             try:
                 data = json.loads(raw)
             except (TypeError, ValueError) as exc:
@@ -204,7 +187,9 @@ class OllamaClient:
                 raise OllamaError("Ollama returned neither assistant text nor a tool selection.", "invalid_response")
             self.last_usage = self._check_window(data, payload)
             return data
-        except urllib.error.HTTPError as exc:
+        except gateway.NotPermitted as exc:
+            raise OllamaError(str(exc), "not_permitted") from exc
+        except gateway.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
             counts = overflow_counts(err_body)
             if exc.code == 400 and (counts or "context length" in err_body):
@@ -215,11 +200,11 @@ class OllamaClient:
             category = "model_unavailable" if exc.code == 404 else "ollama_http_error"
             safe_body = err_body[:500] or exc.reason or "No error detail returned."
             raise OllamaError(f"Ollama HTTP {exc.code}: {safe_body}", category) from exc
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, _TIMEOUTS):
+        except gateway.URLError as exc:
+            if isinstance(exc.reason, gateway.TIMEOUTS):
                 raise OllamaError(f"Ollama request timed out after {wait} seconds.", "timeout") from exc
             raise OllamaError(f"Ollama is unavailable at {self.base_url}: {exc.reason}", "unavailable") from exc
-        except _TIMEOUTS as exc:
+        except gateway.TIMEOUTS as exc:
             raise OllamaError(f"Ollama request timed out after {wait} seconds.", "timeout") from exc
         except OllamaError:
             raise

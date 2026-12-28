@@ -18,7 +18,7 @@ class AuditAgent:
 
     def __init__(
         self,
-        model: str = "qwen2.5:3b",
+        model: str | None = None,
         base_url: str | None = None,
         workspace_dir: str | Path = "./sample_audit_data",
         trail_path: str | Path = "./audit_output/audit_trail.jsonl",
