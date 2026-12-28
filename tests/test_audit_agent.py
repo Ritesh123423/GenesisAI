@@ -11,6 +11,8 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from audit_agent.agent.harness2_clarity import Harness2ClarityEngine
 from audit_agent.agent.knowledge import KnowledgeStore
 from audit_agent.agent.loop import run_automated_audit
@@ -203,6 +205,7 @@ class TestAuditAgent(unittest.TestCase):
         kv = parse_unstructured_text("Vendor: Apex Consulting\nAmount: $1,800.00", "key_value")
         self.assertEqual(kv["extracted"]["vendor"], "Apex Consulting")
 
+    @pytest.mark.needs("ocr")
     def test_scanned_pdf_ocr_fallback_is_used_when_text_is_empty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pdf_path = Path(tmp) / "scanned.pdf"

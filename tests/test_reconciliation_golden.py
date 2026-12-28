@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook
 
 from audit_agent.agent.engagement_assistant import EngagementAssistantService
@@ -22,6 +23,8 @@ from audit_agent.tools.analyzer import custom_reconcile, multi_pass_reconcile, r
 from audit_agent.web.platform_api import PlatformAPI
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "golden" / "reconciliation.json"
+if not os.environ.get("GENESIS_WRITE_GOLDEN"):   # without the recorded values there is nothing to compare with
+    pytestmark = pytest.mark.needs("file:tests/fixtures/golden/reconciliation.json")
 VOLATILE = re.compile(r"path|url|file_?name|generated|timestamp|execution_id|created|_at$|^id$|run_id|workpaper|report$|_report", re.I)
 
 

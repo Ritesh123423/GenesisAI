@@ -63,3 +63,8 @@ node_modules/
 *.sqlite3-*
 *.log
 /output/
+
+# Daily checks, when run on this computer
+/check-results/
+/check-report/
+/check-history/

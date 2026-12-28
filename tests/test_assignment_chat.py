@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 import test_phase_a as base  # noqa: E402
 import test_phase_b as pb  # noqa: E402
+import pytest  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
 
 import test_genesis_mind as gm  # noqa: E402
@@ -44,6 +45,7 @@ class AssignmentChatTests(base.PhaseAServer):
             self.assertEqual(base.events.validate_event(name, payload), [], (name, payload))
         return found[-1][1], [p for n, p in found if n == "tool_start"]
 
+    @pytest.mark.needs("sandbox")
     def test_the_work_is_done_and_the_workbook_comes_back(self):
         final, tools = self.ask("Please check the trips against the policy and tell me what is not ok", [RIGHT, SECOND])
         self.assertEqual([t["tool"] for t in tools][:1], ["assignment"])

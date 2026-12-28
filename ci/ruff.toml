@@ -1,0 +1,6 @@
+# Errors only: imports, statements, syntax and names. Not a style guide.
+extend = "../pyproject.toml"
+extend-exclude = ["vendor"]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

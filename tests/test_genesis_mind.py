@@ -114,6 +114,7 @@ def test_a_figure_needs_two_workings_that_agree() -> None:
     assert not s.answers and s.disputed[0]["values"] == [100.0, 250.0] and s.status == Status.REQUIRES_REVIEW
 
 
+@pytest.mark.needs("sandbox")
 def test_programs_run_without_network_or_the_users_files(folder: Path) -> None:
     mind = m.Mind(gateway=None, model="")
     mind.tables = {n: f.df for n, f in Evidence(folder).frames.items()}
@@ -135,6 +136,7 @@ def test_linked_tables_are_joined_before_the_model_writes_anything(folder: Path)
     assert rates.df[f"{trips.name}: total of Diesel (L)"].iloc[0] == trips.df["Diesel (L)"].iloc[[0, 4, 8]].sum()
 
 
+@pytest.mark.needs("sandbox")
 def test_amounts_are_compared_with_room_for_rounding(folder: Path) -> None:
     code = m.tidy('fails = (rows["a"] != rows["b"] * 0.4) | (rows["a"] > rows["b"] / 3)\nx = rows["s"] == "Yes"')
     assert "differs(" in code and "above(" in code and "== 'Yes'" in code
@@ -171,6 +173,7 @@ def test_the_engine_names_repeats_and_unmatched_rows(tmp_path: Path) -> None:
     assert sorted(found["Is any entry in vouchers recorded twice?"]) == ["PV/15", "PV/4"]
 
 
+@pytest.mark.needs("sandbox")
 def test_a_figure_for_each_party_is_confirmed_party_by_party() -> None:
     mind = m.Mind(gateway=None, model="")
     mind.tables = {"t": pd.DataFrame({"who": ["A", "B", "A"], "sale": [100.0, 50.0, 20.0], "_row": [2, 3, 4]})}
@@ -184,6 +187,7 @@ def test_a_figure_for_each_party_is_confirmed_party_by_party() -> None:
     assert step.status == Status.REQUIRES_REVIEW
 
 
+@pytest.mark.needs("sandbox")
 def test_the_working_of_a_figure_is_kept_line_by_line() -> None:
     mind = m.Mind(gateway=None, model="")
     mind.tables = {"t": pd.DataFrame({"a": [100.0, 50.0], "_row": [2, 3]})}
@@ -192,6 +196,7 @@ def test_the_working_of_a_figure_is_kept_line_by_line() -> None:
     assert result["schedules"][0]["rows"] == [["Base", "t['a'].sum()", 150.0], ["Fee", "base * 0.1", 15.0]], faults
 
 
+@pytest.mark.needs("sandbox")
 def test_what_both_workings_pass_through_is_shown_and_a_value_overwritten_later_is_kept() -> None:
     mind = _mind_with({"a": [100.0, 50.0]})
     step = m.Step("F1", "figure", "q", figures=["Fee"])
@@ -249,6 +254,7 @@ class Scripted:
         return Reply("", data, "x", "x", 0, {})
 
 
+@pytest.mark.needs("sandbox")
 def test_an_assignment_end_to_end_with_a_scripted_model(folder: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(maker, "choose_model", lambda: ("scripted", ""))
     right = 'def check(row):\n    return "above 300 km with one driver" if row["Km"] > 300 else None'
@@ -316,6 +322,7 @@ def test_records_in_order_by_the_words_of_the_rule_are_not_called_exceptions() -
         assert len(step.exceptions) == left and len(step.disputed) == 3 - left
 
 
+@pytest.mark.needs("sandbox")
 def test_figures_are_worked_out_in_order_and_each_builds_on_the_confirmed_ones(tmp_path: Path) -> None:
     write_files(tmp_path)
     mind = _mind_with({"id": ["A", "B"], "Sales": [150.0, 50.0]})
@@ -340,6 +347,7 @@ def test_figures_are_worked_out_in_order_and_each_builds_on_the_confirmed_ones(t
     assert "confirmed as 200" in mind._doubts(steps[1], against, False)[0], "a program may not change what is confirmed"
 
 
+@pytest.mark.needs("sandbox")
 def test_a_row_without_its_record_in_the_other_table_is_left_to_the_matching_test() -> None:
     rows = {"id": ["A", "B", "C"], "paid": [5.0, 5.0, 5.0], "staff: Grade": ["W1", None, "M1"], "staff: found": [True, False, True]}
     mind = _mind_with(rows)
@@ -516,6 +524,7 @@ def test_one_rule_in_two_sentences_is_reported_once() -> None:
     assert first.exceptions and not again.exceptions and "reported there" in again.note and other.exceptions
 
 
+@pytest.mark.needs("sandbox")
 def test_rates_by_slab_are_worked_out_by_the_engine_and_a_figure_outside_them_is_questioned() -> None:
     from types import SimpleNamespace
     from audit_agent.genesis.evidence import Rule
@@ -546,6 +555,7 @@ def test_rates_by_slab_are_worked_out_by_the_engine_and_a_figure_outside_them_is
     assert not m.slab_rates("House rent allowance is 40% of basic, provident fund 12%."), "two rates are not yet slabs"
 
 
+@pytest.mark.needs("sandbox")
 def test_a_table_that_cannot_be_kept_never_costs_the_result() -> None:
     mind = _mind_with({"id": ["A", "B"], "Sales": [150.0, 50.0]})
     code = ('schedule("Net Sales calculation")\nschedule([["a", 1], ["b"]], 5, "x", total=1)\nschedule(t, "Sales")\nschedule({"a": [1], "b": [1, 2]}, "uneven")\n'
@@ -554,6 +564,7 @@ def test_a_table_that_cannot_be_kept_never_costs_the_result() -> None:
     assert result and result["answers"][0]["value"] == 200.0 and "Sales" in [x["title"] for x in result["schedules"]], faults
 
 
+@pytest.mark.needs("sandbox")
 def test_a_slip_in_the_amount_does_not_cost_the_test() -> None:
     mind = _mind_with({"id": ["A", "B"], "Rate": [3000.0, 7000.0]})
     step = m.Step("T", "test", "q", table="t", item="id")
@@ -677,6 +688,7 @@ def test_the_part_over_a_limit_is_known_as_the_money_at_stake() -> None:
         assert any("not the whole amount" in n.text for n in knowledge.search(request)), request
 
 
+@pytest.mark.needs("sandbox")
 def test_a_value_of_one_row_is_no_step_and_durations_read_as_days() -> None:
     mind = _mind_with({"rate": [7000.0, 5000.0]})
     code = 'over = 0\nfor r in records(t):\n    nightly = r["rate"]\n    if nightly > 6000:\n        over += nightly - 6000\nanswer("Over", over)'

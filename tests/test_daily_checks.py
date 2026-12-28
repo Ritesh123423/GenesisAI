@@ -1,0 +1,144 @@
+"""The daily report must be honest: what did not run is Blocked, what left no result failed, and neither is ever a pass."""
+
+import json
+import re
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ci"))
+import ai_review  # noqa: E402
+import checks  # noqa: E402
+import report  # noqa: E402
+
+WORKFLOW = ".github/workflows/daily-checks.yml"
+
+
+def results(folder: Path, **changed) -> Path:
+    folder.mkdir(exist_ok=True)
+    for name in report.EXPECTED:
+        r = changed.get(name.replace("-", "_"), {"status": "Passed", "summary": "fine"})
+        if r is not None:
+            (folder / f"{name}.json").write_text(json.dumps(r))
+    return folder
+
+
+def build(tmp_path, monkeypatch, run="1", **changed) -> tuple[str, dict]:
+    monkeypatch.setenv("GITHUB_RUN_ID", run)
+    report.build(results(tmp_path / f"r{run}", **changed), tmp_path / "history" / "runs.json", tmp_path / "out")
+    return (tmp_path / "out" / "report.md").read_text(), json.loads((tmp_path / "out" / "report.json").read_text())
+
+
+def test_a_check_without_a_result_failed_and_a_blocked_one_is_no_pass(tmp_path, monkeypatch):
+    text, data = build(tmp_path, monkeypatch, types=None, ai_review={"status": "Blocked", "summary": "no secret"})
+    assert data["results"]["types"]["status"] == "Failed" and "left no result" in text
+    assert data["headline"] == "Failed: 1 failed, 1 blocked, 7 passed"
+    _, data = build(tmp_path, monkeypatch, run="2", ai_review={"status": "Blocked", "summary": "no secret"})
+    assert data["headline"].startswith("Incomplete: 1 blocked")
+    _, data = build(tmp_path, monkeypatch, run="3", lint={"status": "All good", "summary": "x"})
+    assert data["results"]["lint"]["status"] == "Failed"
+    assert build(tmp_path, monkeypatch, run="4")[1]["headline"] == "Passed: 9 passed"
+
+
+def test_the_history_shows_what_changed_and_a_second_try_of_one_run_is_not_counted_twice(tmp_path, monkeypatch):
+    build(tmp_path, monkeypatch)
+    broken = {"status": "Failed", "summary": "1 failed", "failed": ["tests/a.py::test_x"], "details": ["tests/a.py::test_x: 1 != 2"]}
+    text, _ = build(tmp_path, monkeypatch, run="2", tests=broken)
+    assert "Tests: Passed → Failed" in text and "Newly failing: `tests/a.py::test_x`" in text
+    build(tmp_path, monkeypatch, run="2", tests=broken)
+    assert [r["run"] for r in json.loads((tmp_path / "history" / "runs.json").read_text())] == ["1", "2"]
+    assert "No longer failing: `tests/a.py::test_x`" in build(tmp_path, monkeypatch, run="3")[0]
+
+
+def test_nothing_private_and_no_mention_reaches_the_public_page(tmp_path, monkeypatch):
+    key = "sk-ant-" + "a1B2" * 8
+    text, data = build(tmp_path, monkeypatch, tests={"status": "Failed", "summary": f"@someone <b>{key}</b>", "details": [f"``` {key}"], "failed": []})
+    assert key not in text and key not in json.dumps(data) and "@someone" not in text and "<b>" not in text and "``` " not in text
+
+
+def test_one_issue_a_day_and_only_the_newest_stays_open(tmp_path, monkeypatch):
+    _, data = build(tmp_path, monkeypatch)
+    calls, mark = [], "<!-- daily-checks:%s -->"
+    issues = [{"number": 1, "body": mark % "2020-01-01", "state": "OPEN", "author": {"is_bot": True}, "url": "u1"},
+              {"number": 2, "body": mark % "2020-01-01", "state": "OPEN", "author": {"is_bot": False}, "url": "u2"}]   # a person's copy is left alone
+
+    def gh(*args):
+        calls.append(args)
+        return json.dumps(issues) if args[:2] == ("issue", "list") else "u9"
+    monkeypatch.setattr(report, "gh", gh)
+    report.publish(tmp_path / "out", "")
+    assert [c[:3] for c in calls if c[1] in ("create", "edit", "close") and c[0] == "issue"] == [("issue", "create", "--title"), ("issue", "close", "1")]
+    calls.clear()
+    issues[:] = [{"number": 3, "body": mark % data["date"], "state": "OPEN", "author": {"is_bot": True}, "url": "u3"}]
+    report.publish(tmp_path / "out", "")
+    assert [c[:3] for c in calls if c[1] in ("create", "edit", "close") and c[0] == "issue"] == [("issue", "edit", "3")]
+
+
+def ai(tmp_path, monkeypatch, event="schedule", token="", answer=None) -> dict:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv(ai_review.SECRET, token)
+    asked = tmp_path / "asked"
+    tool = tmp_path / "claude"
+    tool.write_text(f"#!/bin/sh\necho asked >> '{asked}'\ncat <<'END'\n{json.dumps(answer) if isinstance(answer, dict) else answer}\nEND\n")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setattr(ai_review, "files_to_review", lambda today: (["ci/checks.py"], "for the test"))
+    monkeypatch.setattr(sys, "argv", ["ai_review.py", "--out", str(tmp_path / "ai")])
+    ai_review.main()
+    return {**json.loads((tmp_path / "ai" / "ai-review.json").read_text()), "asked": asked.exists()}
+
+
+def test_without_the_secret_or_on_another_event_the_ai_review_is_blocked_and_nothing_is_sent(tmp_path, monkeypatch):
+    done = ai(tmp_path, monkeypatch, answer={"structured_output": {"findings": []}})
+    assert (done["status"], done["asked"]) == ("Blocked", False) and ai_review.SECRET in done["summary"]
+    for event in ("issues", "issue_comment", "pull_request", "push", ""):
+        done = ai(tmp_path, monkeypatch, event=event, token="t", answer={"structured_output": {"findings": []}})
+        assert (done["status"], done["asked"]) == ("Blocked", False), event
+
+
+@pytest.mark.parametrize("answer", ["not json", {"is_error": True, "result": "usage limit reached", "structured_output": {"findings": []}}, {"result": "all fine"}])
+def test_a_review_that_was_not_finished_is_blocked(tmp_path, monkeypatch, answer):
+    assert ai(tmp_path, monkeypatch, token="t", answer=answer)["status"] == "Blocked"
+
+
+def test_a_finding_must_point_to_a_real_line(tmp_path, monkeypatch):
+    f = {"severity": "high", "problem": "p"}
+    found = [{**f, "file": "ci/checks.py", "line": 3}, {**f, "file": "ci/checks.py", "line": 99999}, {**f, "file": "../../etc/passwd", "line": 1}, {**f, "file": "no.py", "line": 1}]
+    done = ai(tmp_path, monkeypatch, token="t", answer={"structured_output": {"findings": found}})
+    assert (done["status"], len(done["details"])) == ("Warning", 1) and "3 dropped" in done["summary"]
+
+
+@pytest.mark.needs(f"file:{WORKFLOW}")
+def test_only_the_schedule_and_a_start_by_hand_run_the_workflow():
+    text = (ROOT / WORKFLOW).read_text()
+    events = text.split("\non:\n")[1].split("\npermissions:")[0]
+    assert re.findall(r"^  (\w+):", events, re.M) == ["schedule", "workflow_dispatch"] and '"15 23 * * *"' in events
+    assert all(re.search(r"@[0-9a-f]{40} # v", line) for line in text.splitlines() if "uses:" in line), "an action is not pinned to a commit"
+    assert text.count("secrets.") == 2 and "ANTHROPIC_API_KEY" not in text
+
+
+def test_known_findings_warn_and_new_or_serious_ones_fail(monkeypatch):
+    monkeypatch.setitem(checks.BASELINE, "lint", 5)
+    of = lambda n, serious=(): checks._against("lint", n, list(serious), ["x"] * n, "findings")["status"]  # noqa: E731
+    assert (of(0), of(5), of(6), of(5, ["E9"])) == ("Passed", "Warning", "Failed", "Failed")
+
+
+def test_client_and_key_files_are_recognised_by_their_path():
+    bad = ["sample_audit_data/a.json", "audit_output/x.json", ".env", "a/.env.local", "x/Bank Book.XLSX", "b.pdf", "k.pem", "talk.jsonl", ".venv/lib/a.py"]
+    good = [".env.example", "audit_agent/output/writer.py", "tests/fixtures/routing_cases.json", "docs/TRACKER.md", "runs.json"]
+    assert [p for p in bad if not checks.CLIENT_FILES.search(p)] == [] and [p for p in good if checks.CLIENT_FILES.search(p)] == []
+
+
+def test_a_test_file_that_crashes_or_cannot_be_loaded_is_a_failure(tmp_path, monkeypatch):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "conftest.py").write_text((ROOT / "tests" / "conftest.py").read_text())
+    (tmp_path / "tests" / "test_ok.py").write_text("import pytest\ndef test_a(): pass\n@pytest.mark.needs('file:none.json')\ndef test_b(): assert 0\n")
+    (tmp_path / "tests" / "test_crash.py").write_text("import os\ndef test_a(): os._exit(3)\n")
+    (tmp_path / "tests" / "test_load.py").write_text("import does_not_exist\n")
+    monkeypatch.setattr(checks, "ROOT", tmp_path)
+    done = checks.tests(2)
+    assert done["status"] == "Failed" and done["counts"] == {"passed": 1, "failed": 2, "blocked": 1, "files": 3}, done
+    assert done["blocked"] == [{"test": "tests/test_ok.py::test_b", "reason": "needs none.json, which is not in the project"}]
