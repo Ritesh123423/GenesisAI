@@ -1,0 +1,185 @@
+name: Daily checks
+
+# When it runs: every day at 23:15 UTC, which is 5:00 in the morning in Nepal (UTC+5:45), and when started by hand.
+# To change the time: Nepal time minus 5 hours 45 minutes, written as "minute hour * * *" in UTC. See docs/DAILY_CHECKS.md.
+# Only these two events, so nobody can start it, or the AI review, with an issue, a comment or a pull request.
+on:
+  schedule:
+    - cron: "15 23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-checks
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Choose a free runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.pick.outputs.tests }}
+    steps:
+      # The tests need the macOS sandbox. Mac runners cost nothing in a public repository, but ten times as much as Linux in a
+      # private one. So a private repository gets Linux, where the tests that need the sandbox are reported as Blocked.
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          seen=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          echo "Repository is $seen"
+          if [ "$seen" = public ]; then echo "tests=macos-latest"; else echo "tests=ubuntu-latest"; fi >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Tests
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.tests }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Without these programs the tests that need them are Blocked, so a failed download does not stop the rest.
+      - name: Programs for scanned pages and office files
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install --quiet tesseract poppler
+            brew install --quiet --cask libreoffice
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils libreoffice-calc libreoffice-writer libreoffice-impress
+          fi
+      - run: |
+          python -m pip install --quiet --disable-pip-version-check --only-binary :all: -r ci/requirements.txt
+      - run: python ci/checks.py tests practice live-server --workers 3 --out check-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: result-tests
+          path: check-results
+          retention-days: 7
+
+  static:
+    name: Lint, types, dependencies, secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # every branch and commit on GitHub, for the secret and client-file checks
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: |
+          python -m pip install --quiet --disable-pip-version-check --only-binary :all: -r ci/requirements.txt -r ci/requirements-tools.txt
+      - name: Secret scanner, checked against its published checksum
+        continue-on-error: true
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --proto '=https' -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  gitleaks.tar.gz" | sha256sum --check
+          mkdir bin && tar -xzf gitleaks.tar.gz -C bin gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: python ci/checks.py lint types dependencies secrets client-data --out check-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: result-static
+          path: check-results
+          retention-days: 7
+
+  ai-review:
+    name: AI review
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.HAS_TOKEN == 'true'
+        with:
+          node-version: "24"
+      - name: Install Claude Code
+        if: env.HAS_TOKEN == 'true'
+        continue-on-error: true
+        run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.352
+      # Without the secret this reports Blocked and sends nothing.
+      - run: python3 ci/ai_review.py --out check-results
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: result-ai-review
+          path: check-results
+          retention-days: 7
+
+  report:
+    name: Report
+    needs: [plan, tests, static, ai-review]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the history, on its own branch "check-history"
+      issues: write # the daily issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-*
+          path: check-results
+          merge-multiple: true
+      - name: Get the history of earlier runs
+        run: |
+          if git ls-remote --exit-code origin refs/heads/check-history > /dev/null; then
+            git fetch --quiet origin check-history
+            git worktree add -B check-history "$RUNNER_TEMP/history" FETCH_HEAD
+          else
+            git worktree add --orphan -B check-history "$RUNNER_TEMP/history"
+          fi
+      - run: python3 ci/report.py build --results check-results --history "$RUNNER_TEMP/history/runs.json" --out check-report
+      - run: cat check-report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep this run in the history
+        run: |
+          cd "$RUNNER_TEMP/history"
+          git add runs.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet -m "Run $GITHUB_RUN_ID"
+          git push --quiet origin check-history
+      - id: file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daily-report
+          path: check-report
+          retention-days: 90
+      - run: python3 ci/report.py publish --out check-report --artifact "$ARTIFACT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.file.outputs.artifact-url }}
+      - name: Show the run as failed when a check failed
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          line = json.load(open("check-report/report.json"))["headline"]
+          print(line)
+          sys.exit(line.startswith("Failed"))
+          PY
