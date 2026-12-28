@@ -426,6 +426,36 @@ def _detect_header(rows: list[list[Any]], scan_rows: int = 40) -> tuple[int | No
     return idx, labels, header_rows, confidence
 
 
+_HEADING_WORD = re.compile(r"^\W*(?:details?|values?|terms?|descriptions?|particulars|amounts?|remarks?|conditions?|requirements?|limits?|items?|clauses?|s(?:l|r|\.)?\.?\s*no\.?|no\.?|name|date|"
+                           r"status|rate|ratio|covenants?|parameters?|heads?)\b[^\d]{0,25}$", re.I)
+
+
+def _word_table_header(matrix: list[list[Any]]) -> tuple[int | None, list[str], list[int], float]:
+    """The heading row of a table in a Word document, which is at its top or missing altogether.
+
+    A list of terms ("Loan amount | Rs 4,50,00,000") has no headings: a row further down that happens to hold a known word
+    ("Processing fee") must not be taken for one, because every row above it would be lost.
+    """
+    if not matrix:
+        return None, [], [], 0.0
+    index, headers, header_rows, confidence = _detect_header(matrix)
+
+    def filled(row: list[Any]) -> list[str]:
+        return [str(v).strip() for v in row if v is not None and str(v).strip()]
+    pair = max((len(row) for row in matrix), default=0) == 2
+    if pair and index is not None and re.search(r"\d", " ".join(filled(matrix[index])[1:])) and not re.search(r"\b(?:19|20)\d{2}\b", str(matrix[index][-1])):
+        index = None  # "Loan amount | Rs 10,00,000" is the first term, not a heading
+    if index is not None and all(len(filled(row)) < 2 for row in matrix[:index]) and len(matrix) > max(header_rows):
+        return index, headers, header_rows, confidence
+    top = next((i for i, row in enumerate(matrix) if len(filled(row)) >= 2), 0)
+    first = filled(matrix[top])
+    if len(first) > 2 and not any(re.search(r"\d", v) for v in first) or first and all(_HEADING_WORD.match(v) for v in first):
+        return top, _normalised_header_row(matrix[top]), [top + 1], 0.6
+    if pair:
+        return -1, ["Item", "Details"], [], 0.5   # a list of terms: every row is kept
+    return None, [], [], 0.0
+
+
 def _column_letter(column: int) -> str:
     from openpyxl.utils import get_column_letter
     return get_column_letter(column)
@@ -460,6 +490,7 @@ def _excel(path: Path, evidence_id: str | None, sha256: str | None, version: int
                                         min_col=1, max_col=max_columns))
         cached_rows = list(cached_wb[ws.title].iter_rows(
             min_row=1, max_row=bounded_rows, min_col=1, max_col=max_columns))
+        sheet_loc = SourceLocation(kind="sheet", sheet=ws.title)
         rows = [[cell.value for cell in row] for row in source_rows]
         if not any(any(v not in (None, "") for v in row) for row in rows):
             continue
@@ -471,7 +502,6 @@ def _excel(path: Path, evidence_id: str | None, sha256: str | None, version: int
                        for raw, cached in zip(row_values, [c for c in cached_row])]
                       for row_values, cached_row in zip(rows, cached_rows)]
         header_idx, headers, header_rows, confidence = _detect_header(shown_rows)
-        sheet_loc = SourceLocation(kind="sheet", sheet=ws.title)
         if header_idx is not None:
             preamble_rows = rows[:header_idx]
             summary_rows = [row for row in rows[max(header_rows):]
@@ -656,6 +686,7 @@ def _docx(path: Path):
     sections_titles: list[str] = []
     paragraph_no = 0
     table_matrices: list[list[list[str]]] = []
+    table_sections: list[str | None] = []   # the heading each table stands under
     for child in list(body):
         if child.tag.endswith("}p"):
             paragraph_no += 1
@@ -675,8 +706,9 @@ def _docx(path: Path):
                 matrix.append(["".join(text_node.text or "" for text_node in cell.iter() if text_node.tag.endswith("}t")).strip()
                                for cell in list(row) if cell.tag.endswith("}tc")])
             table_matrices.append(matrix)
+            table_sections.append(sections_titles[-1] if sections_titles else None)
     for table_no, matrix in enumerate(table_matrices, 1):
-        header_idx, headers, header_rows, confidence = _detect_header(matrix)
+        header_idx, headers, header_rows, confidence = _word_table_header(matrix)
         if header_idx is None:
             header_idx, headers, header_rows, confidence = 0, _normalised_header_row(matrix[0] if matrix else []), [1], 0.35
             warnings.append(ExtractionWarning("docx_table_header_ambiguous", f"Table {table_no} headers are uncertain.", SourceLocation(kind="docx_table", table=table_no)))
@@ -694,7 +726,7 @@ def _docx(path: Path):
                                            column=col_no)
                             for header_row in header_rows for col_no in range(1, len(headers) + 1)]
         tables.append(ExtractedTable(f"table_{table_no}", headers, header_rows, rows,
-                                     SourceLocation(kind="docx_table", table=table_no, section=" / ".join(sections_titles) or None),
+                                     SourceLocation(kind="docx_table", table=table_no, section=table_sections[table_no - 1]),
                                      confidence, [], header_locations))
     full_text = "\n".join([*(section.text for section in sections),
                             *(" ".join(cell for row in matrix for cell in row) for matrix in table_matrices)])

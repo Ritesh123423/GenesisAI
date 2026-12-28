@@ -50,6 +50,15 @@ _NEGATION = r"(?:do\s+not|don['’]?t|does\s+not|never|without|not\s+to|no\s+nee
 _NEGATED_RECONCILIATION = re.compile(
     rf"\b{_NEGATION}\b(?:\W+\w+){{0,6}}?\W+reconcil\w*|\bno\s+(?:bank\s+)?reconciliations?\b")
 
+# "list the items that do not match", "which entries don't agree": this describes what to look for; nothing is declined.
+_DESCRIBED = re.compile(r"\b(?:that|which|who|what|it|they|these|those|\w+s|entry|item|cheque|amount|balance|total|bank|book)\s+"
+                        r"(?:do|does|did|is|are|were|was)\s*(?:\s+not|n['’]?t)\b", re.I)
+
+
+def declines_reconciliation(text: str) -> bool:
+    return bool(_NEGATED_RECONCILIATION.search(_DESCRIBED.sub(" ", text)))
+
+
 _RECONCILE = (
     # "reconcile ...", at the start of a request or after a connecting word
     re.compile(r"(?:^|\b(?:and|then|also|to)\s+)" + _POLITE + r"(?:reconcile|reconciling)\b"),
@@ -271,8 +280,8 @@ def plan(prompt: str, capability: str = "auto", has_evidence: bool = True) -> Ta
             return made("question", "document_inspection", reason)
         return made("inspect", "document_inspection", reason)
 
-    negated = bool(_NEGATED_RECONCILIATION.search(lowered))
-    affirmative = [c for c in clauses if not _NEGATED_RECONCILIATION.search(c) and not re.search(rf"\b{_NEGATION}\b", c)]
+    negated = declines_reconciliation(lowered)
+    affirmative = [c for c in clauses if not declines_reconciliation(c) and not re.search(rf"\b{_NEGATION}\b", _DESCRIBED.sub(" ", c))]
     is_read = bool("?" in text or any(_READ_VERB.search(c) or _QUESTION_START.search(c) for c in affirmative))
 
     if not negated:

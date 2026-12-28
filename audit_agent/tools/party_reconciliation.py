@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 from typing import Any
 import re
 
-from audit_agent.tools.cleaner import parse_currency_or_number, parse_date_iso
+from audit_agent.tools.cleaner import parse_currency_or_number, iso_date
 
 
 _ALIASES = {
@@ -72,7 +72,7 @@ def _display(value: Any) -> str:
 
 
 def _date(value: Any) -> str:
-    return parse_date_iso(value) or ""
+    return iso_date(value)
 
 
 def _signed(row: dict[str, Any], side: str, result: dict[str, Any]) -> float | None:

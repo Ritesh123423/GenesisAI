@@ -203,6 +203,7 @@ class Outcome:
     crosschecks: list[dict] = field(default_factory=list)
     procedures: list = field(default_factory=list)   # what the engine performed itself, with what each found
     casting: list[dict] = field(default_factory=list)
+    unused: list[str] = field(default_factory=list)  # attached files that none of the checks could use
     attempts: int = 0
     seconds: float = 0.0
     error: str = ""
@@ -444,6 +445,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
             shutil.copyfile(path, folder / "inputs" / safe)
         log("Reading the statements and listings in your files…")
         data = inputs(folder / "inputs")
+        data.request = request
         if not data.statements and not data.tables:
             outcome.error = "No statement or table could be read from the attached spreadsheets."
             return outcome
@@ -482,6 +484,12 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
             from .procedures import team_summary
             for line in team_summary(planned):
                 log(line + ".")
+        from .checks import complete
+        if planned and complete(request, planned, [name for _, name in files]):  # nothing is left for the model to write
+            outcome.path = _add_procedures(None, planned, data)
+            outcome.sheets, outcome.sections = _layout(outcome.path)
+            outcome.seconds = time.time() - started_all
+            return outcome
         if planned:
             ask += ("\n\nALREADY DONE: the engine performs these procedures itself and puts them on a sheet of their own, "
                     "so do not write them again: " + "; ".join(p.title for p in planned) + ". What they found:\n"
@@ -492,7 +500,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
             ask += "\n\nTHE REQUEST ASKS FOR (include every one):\n" + "\n".join(f"{n}. {p}" for n, p in enumerate(asked, 1))
         if house_format:
             ask += f"\n\nFORMAT TO FOLLOW (use only the parts relevant to the request):\n{house_format}"
-        for helper in ("wp.py", "readers.py", "procedures.py"):
+        for helper in ("wp.py", "readers.py", "procedures.py", "asked.py", "audits.py"):
             shutil.copyfile(HERE / helper, folder / helper)
         if not data.statements:
             ask += ("\n\nTHESE FILES HAVE NO BALANCE SHEET OR P&L: they are listings. Work from data.table(...) with the "
@@ -549,7 +557,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
                 problems = [output.strip() or "The program stopped with an error."]
                 missing = re.search(r"'(Table|Statement|Inputs|Book|Row|Line)' object has no attribute '(\w+)'", problems[0])
                 if missing:  # name what does exist, so the next attempt can use it
-                    from . import procedures as _p, readers as _r, wp as _w
+                    from . import readers as _r, wp as _w
                     kind = {"Table": _r.Table, "Statement": _r.Statement, "Inputs": _r.Inputs, "Book": _w.Book,
                             "Row": _r.Row, "Line": _r.Line}[missing.group(1)]
                     names = sorted(n for n in dir(kind) if not n.startswith("_"))

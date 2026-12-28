@@ -456,8 +456,9 @@ class Stage1ServiceTests(unittest.TestCase):
         tool_names = [data.get("tool") for event, data in events if event == "tool_start"]
         self.assertEqual(tool_names, ["read_document_intelligence"])
         final = next(data for event, data in events if event == "final")
-        self.assertEqual(final["status"], "COMPLETED")
-        self.assertEqual(final["content"], "Grounded answer from retrieved evidence.")
+        self.assertEqual(final["status"], "PARTIAL")  # the model's own words, which nothing checked: never Completed
+        self.assertIn("local model's own words", final["content"].split("\n\n")[0])
+        self.assertTrue(final["content"].endswith("Grounded answer from retrieved evidence."))
         model_prompt = synthesis.call_args.args[0]
         self.assertIn("estatement", model_prompt)
         self.assertIn("Account Number", model_prompt)
@@ -477,8 +478,8 @@ class Stage1ServiceTests(unittest.TestCase):
                                                "Summarize this bank statement.")
         self.assertEqual(synthesis.call_count, 1)
         final = next(data for event, data in events if event == "final")
-        self.assertEqual(final["status"], "COMPLETED")
-        self.assertEqual(final["status"], "COMPLETED")
+        self.assertEqual(final["status"], "PARTIAL")  # an unchecked summary
+        self.assertIn("local model's own words", final["content"].split("\n\n")[0])
         self.assertNotIn("multi_pass_reconcile", [data.get("tool") for event, data in events])
 
     def test_single_bank_statement_financial_extraction_does_not_reconcile(self):
@@ -587,7 +588,8 @@ class Stage1ServiceTests(unittest.TestCase):
             task_mode="reconciliation")
         self.assertEqual(synthesis.call_count, 1)
         final = next(data for event, data in events if event == "final")
-        self.assertEqual(final["status"], "COMPLETED")
+        self.assertEqual(final["status"], "PARTIAL")  # an unchecked description
+        self.assertIn("local model's own words", final["content"].split("\n\n")[0])
         self.assertNotIn("reconciliation", final)
         self.assertNotIn("multi_pass_reconcile", [data.get("tool") for event, data in events])
 
@@ -828,7 +830,8 @@ class Stage1HttpFallbackTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn("event: tool_start", stream)
                 self.assertIn('"tool": "read_document_intelligence"', stream)
-                self.assertIn('"status": "COMPLETED"', stream)
+                self.assertIn('"status": "PARTIAL"', stream)  # the reply is the model's own, unchecked
+                self.assertNotIn('"status": "COMPLETED"', stream)
                 self.assertIn("estatement", stream)
                 self.assertNotIn("multi_pass_reconcile", stream)
                 ollama.assert_not_called()

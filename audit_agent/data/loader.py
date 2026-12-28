@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterator
 
 from audit_agent.data.values import classify, shape
 from audit_agent.tools.format_detection import detect_format
+from audit_agent.workpapers.readers import second_heading_row
 
 LOADER_VERSION = "1"
 MAX_ROWS_PER_TABLE = 500_000
@@ -101,7 +102,8 @@ def detect_header(buffer: list[tuple[int, list[Any]]]) -> tuple[int | None, list
     # A group header row above a sub-header row: combine the two, and say so.
     if blanks >= max(2, int(width * 0.25)) and below and \
             all(classify(v)[0] == "text" for v in below[:width] if not _blank(v)) and \
-            sum(not _blank(v) for v in below[:width]) >= int(width * 0.6):
+            sum(not _blank(v) for v in below[:width]) >= int(width * 0.6) or \
+            second_heading_row([[None if _blank(v) else v for v in r] for _, r in buffer], position):
         header_rows.append(position + 1)
         notes.append("Two header rows were combined into one name per column.")
     confidence = round(min(0.98, 0.4 + score * 0.6), 2)

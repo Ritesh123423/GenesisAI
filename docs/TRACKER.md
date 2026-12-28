@@ -25,7 +25,10 @@ A capability is not marked Done just because its code exists.
 | 5 | Word and PDF output from the team | Not started | Existing writers in `output/` can be connected |
 | 6 | Lessons with approval (existing); workpaper preferences applied in later tasks | Partly done | `agent/learning.py`; preferences not yet applied to the team's workpaper |
 | 6 | Standards catalogue (numbers and titles only, with issuer) | Done | `genesis/standards_catalogue.json`. It holds no standard text, so no reference is invented. |
-| 7 | Tax-law checks (TDS rates, 40A(3), Schedule II) | Not started | 4 planted errors in the new-areas lab still missed |
+| 7 | Checks from law and the client's own rules, without a model: Schedule II depreciation (SLM and WDV), PF, ESI, professional tax, net pay, section 40A(3), bills paid twice, GST credit and rates | Partly done | `workpapers/audits.py`, `workpapers/checks.py`; `tests/test_checks_and_status.py`; benchmark 55 of 55. **TDS has no check yet.** |
+| 7 | Status earned, not claimed: Completed only when an engine stands behind every part of the message; what is missing is named first | Done | `agent/completion.py`, `workpapers/asked.py`; tests. On 13 unseen questions one false Completed was left (cause fixed); see `benchmark/REPORT.md` |
+| 7 | Zip uploads, each file its own evidence; .xlsm | Done | `platform/archives.py`; tests for unsafe names, limits, damaged zips |
+| 7 | Calculations on PDF statements, scanned invoices and loan agreements | Partly done | `workpapers/documents.py`, `tools/loan_review.py`; tests on generated documents only, not yet on a real client file |
 | 7 | Controlled tool creation | Not started | — |
 | 8 | End-to-end acceptance tests 1–8 | Partly done | Tests 1, 2, 5, 7 and 8 are covered by automated tests on generated data. Tests 3 and 6 rely on existing workspace tests. Test 4 is covered by generated templates, through the team and through the chat. |
 

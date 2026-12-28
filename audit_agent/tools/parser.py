@@ -164,6 +164,24 @@ def _load_xlsb_workbook(path: str):
     return _XlsbWorkbookView(sheets)
 
 
+def _headings_misread(columns: list[str], records: list[dict[str, Any]]) -> bool:
+    """Whether the row taken for the headings cannot be them: no rows under it, unnamed columns that hold data, a row of
+    values, or a second line of headings under it."""
+    if not records or not columns:
+        return True
+    if any(None in r for r in records[:200]):
+        return True  # rows wider than the heading line: a title was taken for the headings
+    names = [str(c or "").strip() for c in columns]
+    if any(re.fullmatch(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|-?[\d,]+\.\d+", n) for n in names):
+        return True
+    unnamed = [c for c, n in zip(columns, names) if not n or re.fullmatch(r"blank_\d+|unnamed.*", n, re.I)]
+    if any(sum(r.get(c) not in (None, "") for r in records) >= 0.3 * len(records) for c in unnamed):
+        return True
+    first = [v for k, v in records[0].items() if not str(k).startswith("__") and v not in (None, "")]
+    return len(first) >= 3 and all(isinstance(v, str) and not re.search(r"\d", v) and len(v) <= 40 for v in first) \
+        and len(records) > 2 and any(re.search(r"\d", str(v)) for v in records[1].values() if v is not None)
+
+
 def parse_tabular_file(
     path: str,
     sheet_name: str | None = None,
@@ -413,6 +431,17 @@ def parse_tabular_file(
                     records.append(record)
     else:
         return {"error": f"Unsupported tabular format: {ext}", "records": [], "row_count": 0}
+
+    if ext in {".csv", ".tsv", ".xlsx", ".xlsm"} and max_rows is None and (not delimiter or ext == ".csv") and _headings_misread(columns, records):
+        # The headings are not on the first line, are written over two lines, or name no date: read it as any client's sheet is read.
+        from audit_agent.tools.bank_books import read_any_layout
+        try:
+            other = read_any_layout(file_path, sheet_name)
+        except Exception:
+            other = None
+        if other:
+            columns, records = other["columns"], other["records"]
+            selected_sheet, selected_header_row = other["sheet_name"], other["header_row"]
 
     return {
         "file": str(file_path),

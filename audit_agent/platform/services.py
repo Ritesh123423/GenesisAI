@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.platform.db import PlatformDB
+from audit_agent.platform import archives
 from audit_agent.platform.auth import AuthService
 from audit_agent.tools.analyzer import custom_reconcile, multi_pass_reconcile
 from audit_agent.tools.cleaner import clean_dataset
@@ -20,7 +21,7 @@ from audit_agent.tools.reporter import generate_excel_workpaper, generate_pdf_re
 from audit_agent.tools.ppt_reporter import generate_reconciliation_pptx
 from audit_agent.tools.party_reconciliation import analyze_vendor_purchase_sources
 
-ALLOWED_EXTENSIONS = {".xlsx", ".xlsb", ".xls", ".csv", ".tsv", ".pdf", ".docx", ".json", ".jsonl", ".txt",
+ALLOWED_EXTENSIONS = {".zip", ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".pdf", ".docx", ".json", ".jsonl", ".txt",
                       ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB (aligned with the API and UI limits)
 
@@ -69,7 +70,9 @@ class EvidenceService:
         raw_bytes: bytes,
         category: str = "General Evidence",
         request_id: str | None = None,
+        archive: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        """Keep one file as evidence. The files inside a zip become evidence of their own, each naming the zip it came in."""
         eng = self._require_engagement_access(user, engagement_id)
         safe_name = _safe_filename(filename)
         ext = Path(safe_name).suffix.lower()
@@ -86,7 +89,7 @@ class EvidenceService:
         with self.db.connect() as db:  # the same bytes already kept for this engagement: keep one copy
             same = db.execute("SELECT stored_path FROM evidence_items WHERE engagement_id=? AND sha256=?",
                               (engagement_id, sha256)).fetchall()
-        kept = next((Path(r["stored_path"]) for r in same if Path(r["stored_path"]).is_file()
+        kept = next((Path(r["stored_path"]) for r in same if Path(r["stored_path"]).is_file() and Path(r["stored_path"]).suffix.lower() == ext
                      and Path(r["stored_path"]).resolve().is_relative_to(dest_dir.resolve())
                      and hashlib.sha256(Path(r["stored_path"]).read_bytes()).hexdigest() == sha256), None)
         if kept:
@@ -110,7 +113,18 @@ class EvidenceService:
         proc_status = "PARSED"
         val_error = ""
         try:
-            if ext in {".xlsx", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl"}:
+            if ext == ".zip":
+                inside = archives.unpack(raw_bytes, ALLOWED_EXTENSIONS - {".zip"})
+                meta = {"source_kind": "archive", "members": [], "left_out": [{"name": n, "reason": why} for n, why in inside.left_out]}
+                for name, path, content in inside.files:
+                    member = self.ingest_file(user=user, engagement_id=engagement_id, filename=name, raw_bytes=content, category=category,
+                                              archive={"id": eid, "name": safe_name, "path": path})
+                    meta["members"].append({"id": member["id"], "name": member["original_filename"], "path": path,
+                                            "processing_status": member["processing_status"]})
+                if not meta["members"]:
+                    proc_status = "FAILED"
+                    val_error = "No file in the zip can be used" + (": " + "; ".join(f"{n}: {why}" for n, why in inside.left_out[:10]) if inside.left_out else "; it is empty") + "."
+            elif ext in {".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl"}:
                 parsed = parse_tabular_file(str(stored_path), max_rows=50)
                 if "error" in parsed:
                     proc_status = "FAILED"
@@ -194,6 +208,8 @@ class EvidenceService:
         except Exception as exc:
             proc_status = "FAILED"
             val_error = str(exc)
+        if archive:
+            meta["from_archive"] = archive
 
         now = self.db.now()
         with self.db.connect() as db:
@@ -260,7 +276,12 @@ class EvidenceService:
         if not item:
             raise ValueError("Evidence not found")
         ext = item["extension"]
-        if ext in {".xlsx", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl"}:
+        if ext == ".zip":
+            meta = item.get("metadata") or {}
+            lines = [f"{m['path']}" for m in meta.get("members", [])] + [f"{m['name']} (not used: {m['reason']})" for m in meta.get("left_out", [])]
+            return {"id": item["id"], "filename": item["original_filename"], "type": "archive", "text": "\n".join(lines), "members": meta.get("members", []),
+                    "left_out": meta.get("left_out", [])}
+        if ext in {".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".json", ".jsonl"}:
             parsed = parse_tabular_file(item["stored_path"], max_rows=max_rows)
             return {"id": item["id"], "filename": item["original_filename"], "type": "tabular", **parsed}
         if ext == ".pdf":

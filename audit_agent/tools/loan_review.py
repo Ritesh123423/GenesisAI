@@ -109,6 +109,172 @@ def _security_value(document: dict[str, Any]) -> float | None:
     return None
 
 
+# ---------------------------------------------------------------- what the document says, statement by statement
+
+_QUALIFIED = re.compile(r"\b(?:default|penal|overdue|additional|spread|margin|prepay\w*|pre-?closure|foreclos\w*|commitment|processing|delay\w*|concession\w*|subsid\w*)\b", re.I)
+_SAME = [("extra", r"default|penal|overdue|additional|delay"), ("spread", r"spread|margin"), ("prepay", r"prepay|pre-?closure|foreclos")]
+
+
+def _qualifiers(text: str) -> set[str]:
+    """What sets a figure apart from the plain one: penal and default interest are one kind, a prepayment charge another."""
+    return {next((name for name, words in _SAME if re.match(words, w, re.I)), w.casefold()) for w in _QUALIFIED.findall(text)}
+
+
+_PERIODS = {"month": "months", "day": "days", "year": "years", "week": "weeks"}
+
+
+def _figures(text: str) -> dict[str, list[float]]:
+    """The figures in a statement by what they measure: percent, money, months, days, years, instalments, times."""
+    out: dict[str, list[float]] = {}
+    rest = text
+
+    def take(kind: str, pattern: str) -> None:
+        nonlocal rest
+        for m in re.finditer(pattern, rest, re.I):
+            value = _number(m.group(1))
+            if value is not None:
+                out.setdefault(kind, []).append(value)
+        rest = re.sub(pattern, " ", rest, flags=re.I)
+
+    take("percent", r"(\d+(?:\.\d+)?)\s?(?:%|per\s?cent)")
+    take("money", _AMT)
+    take("instalments", r"\b(\d{1,3})\s+(?:equal\s+|equated\s+|consecutive\s+|structured\s+|ballooning\s+){0,3}(?:monthly|quarterly|half[- ]yearly|yearly|annual|instal?ments?|emis?\b)")
+    for word, kind in _PERIODS.items():
+        take(kind, rf"\b(\d{{1,4}})(?:\s*\([a-z -]+\))?[\s-]+(?:calendar\s+|business\s+|working\s+)?{word}s?\b")
+    take("times", r"(?<![\d.,/-])(\d{1,2}\.\d{1,2})(?:\s*(?::\s*1(?:\.0+)?|times|x)\b)?(?![\d.]*\d)")
+    return out
+
+
+_KIND = {"percent": "%", "instalments": " instalments", "times": "", "months": " months", "days": " days", "years": " years", "weeks": " weeks"}
+
+
+def _say(value: float, kind: str) -> str:
+    return f"{value:,.2f}" if kind == "money" else f"{value:.2f}" if kind == "times" else f"{value:g}{_KIND[kind]}"
+
+
+_SMALL = frozenset("of the and or a an in on for to per number no rate amount total annum p.a pa term item details value minimum maximum min max is be shall by with any".split())
+
+
+def _stems(text: str) -> set[str]:
+    return {re.sub(r"(?:ies|s|ing|ed)$", "", w) for w in re.findall(r"[a-z]{3,}", text.casefold()) if w not in _SMALL}
+
+
+def _sentences(clauses: list[dict[str, Any]], whole: bool = False) -> list[dict[str, Any]]:
+    """Every sentence with its place; ``whole`` keeps "(a) …; (b) …" in one piece."""
+    out = []
+    for clause in clauses:
+        for sentence in re.split(r"(?<=[.])\s+(?=[A-Z(])" if whole else r"(?<=[.;])\s+(?=[A-Z(])", clause["text"]):
+            if sentence.strip():
+                out.append({"text": sentence.strip(), "ref": _ref(clause), "heading": clause["heading"] or ""})
+    return out
+
+
+def _listed_terms(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rows of a schedule of terms ("Rate of interest | 9.75% per annum"): label, value and where they stand."""
+    out = []
+    for number, table in enumerate(document.get("tables") or [], 1):
+        rows = [[str(cell.get("raw_value") or "").strip() for cell in row.get("cells") or []] for row in table.get("rows") or []]
+        rows = [[c for c in row if c] for row in rows]
+        if not rows or sum(len(row) == 2 for row in rows) < 0.7 * len(rows):
+            continue
+        name = str((table.get("source_location") or {}).get("section") or "").split(" / ")[-1] or f"Table {number}"
+        out += [{"label": row[0], "value": row[1], "ref": name.split(":")[0].strip()} for row in rows
+                if len(row) == 2 and re.search(r"[A-Za-z]{3,}", row[0]) and _date(row[0]) is None]
+    return out
+
+
+def conflicts(document: dict[str, Any], clauses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same matter stated with two figures: a schedule of terms against the clauses, and one clause against another."""
+    sentences, found, compared = _sentences(clauses), [], 0
+    for row in _listed_terms(document):
+        label, figures = _stems(row["label"]), _figures(row["value"])
+        special = _qualifiers(row["label"])
+        if not label:
+            continue
+        for kind, values in figures.items():
+            near = []
+            for order, line in enumerate(sentences):
+                shared = len(label & _stems(f"{line['heading']} {line['text']}"))
+                theirs = _figures(line["text"]).get(kind)
+                if theirs and shared * 2 >= len(label) and special <= _qualifiers(line["text"]):
+                    other = _qualifiers(line["text"]) - special
+                    near.append(((not (label & _stems(line["heading"])), len(other), -shared, order), line, theirs))
+            if not near:
+                continue
+            compared += 1
+            if any(abs(v - t) < 1e-6 for v in values[:1] for _, _, theirs in near for t in theirs):
+                continue
+            _, line, theirs = min(near, key=lambda x: x[0])
+            found.append({"about": row["label"], "one": _say(theirs[0], kind), "where_one": line["ref"], "other": _say(values[0], kind), "where_other": row["ref"],
+                          "quote": line["text"]})
+    for about, wanted, kind, skip in (("Interest rate", r"\binterest\b[^.]{0,60}?\b(?:at|of|is|be)\b|rate\s+of\s+interest", "percent", True), ("Default interest", r"\b(?:default|penal|overdue)\s+interest", "percent", False),
+                                      ("Moratorium", r"\bmoratorium\b", "months", False), ("Number of instalments", r"\binstal?ments?\b", "instalments", False)):
+        stated = [(line, _figures(line["text"])[kind][0]) for line in sentences if re.search(wanted, line["text"], re.I) and not (skip and re.search(r"default|penal|overdue", line["text"], re.I))
+                  and _figures(line["text"]).get(kind)]
+        for line, value in stated[1:]:
+            compared += 1
+            if abs(value - stated[0][1]) > 1e-6 and line["ref"] != stated[0][0]["ref"]:
+                found.append({"about": about, "one": _say(stated[0][1], kind), "where_one": stated[0][0]["ref"], "other": _say(value, kind), "where_other": line["ref"], "quote": line["text"]})
+    for row in found:
+        row["compared"] = compared
+    return found
+
+
+_LIMIT = re.compile(r"not\s+(?:be\s+)?(?:less|more|lower|higher|exceed\w*|fall)|at\s+least|at\s+most|minimum|maximum|not\s+exceed|(?:less|more|higher|lower|greater)\s+than|below|above", re.I)
+_MEASURE = re.compile(r"\bratio\b|coverage|\bcover\b|net\s*worth|\bdscr\b|\bfacr\b|\biscr\b|leverage|gearing|ebitda|debt[\s/:-]+(?:to[\s-]+)?equity|\btol\b", re.I)
+
+
+def _limbs(text: str) -> list[str]:
+    """(a), (b), (c) of a clause as sentences of their own."""
+    parts = re.split(r"\s*\((?:[a-h]|i{1,3}|iv|v|vi)\)\s+", text)
+    return [re.sub(r"[;,]?\s*(?:and|or)?\s*$", "", x).strip(" ;,.") for x in parts[1:]] if len(parts) > 2 else [text.strip()]
+
+
+def covenants(clauses: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Financial covenants in the document's own words: a measure with its limit."""
+    out = []
+    for line in _sentences(clauses, whole=True):
+        if re.search(r"\bdefault\b", line["heading"], re.I) or not (_MEASURE.search(line["text"]) and _LIMIT.search(line["text"])):
+            continue
+        out += [(limb[:1].upper() + limb[1:], line["ref"]) for limb in _limbs(line["text"]) if _MEASURE.search(limb) and re.search(r"\d", limb)]
+    return list(dict.fromkeys(out))
+
+
+def on_default(clauses: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
+    """{"events": what counts as default, "consequences": what the lender may then do}, quoted."""
+    out: dict[str, list[tuple[str, str]]] = {"events": [], "consequences": []}
+    power = re.compile(r"\b(?:lender|bank|financier|agent|trustee)s?\b.{0,60}\b(?:may|shall\s+(?:be\s+entitled|have\s+the\s+right)|is\s+entitled|can)\b|\brecall|accelerat|"
+                       r"\b(?:becomes?|shall\s+become|declared?)\b.{0,30}\bdue\b|\b(?:default|penal)\s+interest\b|\benforce", re.I)
+    for line in _sentences(clauses):
+        about = re.search(r"\bdefaults?\b", f"{line['heading']} {line['text']}", re.I) or re.search(r"\b(?:penal|overdue)\s+interest", line["text"], re.I)
+        if not about:
+            continue
+        side = "consequences" if power.search(line["text"]) else "events" if re.search(r"events?\s+of\s+default|\bdefault\b", line["heading"] + " " + line["text"], re.I) else ""
+        if side:
+            out[side].append((line["text"], line["ref"]))
+    return out
+
+
+def _quoted_terms(clauses: list[dict[str, Any]]) -> list[list[Any]]:
+    """Terms that are words rather than one figure, quoted: the parties, the security, the repayment, what must be reported."""
+    out: list[list[Any]] = []
+    lines = _sentences(clauses, whole=True)
+    everything = " ".join(line["text"] for line in lines)
+    for role in ("Lender", "Borrower", "Guarantor"):
+        m = re.search(rf"([A-Z][\w&.,'’() -]{{3,90}}?)\s*(?:,[^(]{{0,120}})?\(\s*(?:hereinafter[^\"“']{{0,60}})?(?:the\s+)?[\"“”'‘’]*(?:the\s+)?{role}s?\b", everything)
+        if m:
+            name = re.split(r"\b(?:between|and|among|by)\s+(?=[A-Z])", m.group(1))[-1].strip(" ,")
+            out.append([role, name, next((line["ref"] for line in lines if name in line["text"]), "")])
+    for name, wanted, without in (("Security", r"\bsecured\s+by\b|hypothecat|\bmortgage\b|\bpledge\b|\bpersonal\s+guarantee|corporate\s+guarantee|first\s+charge", r"\bdefault\b"),
+                                  ("Drawdown", r"\b(?:drawn|draw-?down|disbursed|availed)\b.{0,80}\b(?:on\s+or\s+before|tranche|within|against)\b", r"\bmoratorium\b|default"),
+                                  ("Repayment", r"\brepa(?:id|y|yable)\b.{0,80}\binstal?ments?\b|\bmoratorium\b", r"\bdefault\b"),
+                                  ("Prepayment", r"\bpre-?pay(?:ment)?\b|\bpre-?clos", r"\bdefault\b"),
+                                  ("Information to be given", r"\b(?:submit|furnish|provide|deliver)\b.{0,120}\b(?:statements?|certificates?|returns?|reports?)\b", r"\bdefault\b")):
+        hits = [line for line in lines if re.search(wanted, line["text"], re.I) and not re.search(without, line["text"], re.I)]
+        out += [[name, line["text"], line["ref"]] for line in hits[:2]]
+    return out
+
+
 _EXPECTED = [("Confidentiality", r"confidential"), ("Assignment or transfer", r"\bassign(?:ment|ed)?\b|novat"),
              ("Force majeure", r"force majeure"), ("Indemnity", r"indemnif|indemnity"),
              ("Cross-default", r"cross[- ]default"), ("Financial covenant ratios", r"ratio\b|DSCR|debt service|gearing"),
@@ -148,7 +314,7 @@ def review(document: dict[str, Any]) -> dict[str, Any]:
     first = term("First instalment date", rf"first instal?ment\W+(?:\w+\s+){{0,3}}?{_DAY}", _date)
     final = term("Final instalment date", rf"final instal?ment\W+(?:\w+\s+){{0,3}}?{_DAY}", _date)
     fee = term("Arrangement fee", rf"(?:arrangement|processing|origination)\s+fee\b[^.]{{0,30}}?{_AMT}", money)
-    term("Default interest above contract rate (points)", r"default interest[^.]{0,30}?(\d+(?:\.\d+)?)", _number)
+    term("Default interest above contract rate (points)", r"(?:default|penal|overdue) interest[^.]{0,30}?(\d+(?:\.\d+)?)", _number)
 
     def check(name: str, expected: Any, found: Any, ok: bool | None) -> None:
         checks.append([name, expected, found, "Not checked" if ok is None else ("Agrees" if ok else "DOES NOT AGREE")])
@@ -240,7 +406,17 @@ def review(document: dict[str, Any]) -> dict[str, Any]:
         if not re.search(pattern, everything, re.I):
             point("Possible gap", f"No wording found for: {name}. Confirm whether it is needed.", "Whole document")
 
-    return {"terms": terms, "checks": checks, "interest": interest, "interest_total": total_interest, "points": points}
+    known = [(name, value) for name, value, _ in terms if value != "Not found"]
+    for row in _listed_terms(document):  # a term only the schedule gives ("Processing fee")
+        figures = [v for values in _figures(row["value"]).values() for v in values]
+        if not any(_stems(row["label"]) & _stems(name) or isinstance(value, (int, float)) and float(value) in figures for name, value in known):
+            terms.append([row["label"], row["value"], row["ref"]])
+            terms[:] = [t for t in terms if t[1] != "Not found" or not re.findall(r"\w+", t[0])[-1:] == re.findall(r"\w+", row["label"])[-1:]]  # "arrangement fee" is there as "Processing fee"
+    disagree = conflicts(document, clauses)
+    for row in disagree:
+        point("Conflict", f"{row['about']}: {row['where_one']} says {row['one']}, {row['where_other']} says {row['other']}.", f"{row['where_one']}; {row['where_other']}")
+    return {"terms": terms, "checks": checks, "interest": interest, "interest_total": total_interest, "points": points,
+            "quoted": _quoted_terms(clauses), "covenants": covenants(clauses), "default": on_default(clauses), "conflicts": disagree}
 
 
 TERM_COLUMNS = ["Term", "Value", "Source"]
@@ -251,9 +427,59 @@ INTEREST_NOTE = ("Interest on opening principal from the previous due date (firs
                  "excluding the payment date. Assumes payment on each due date; business-day shifts are not applied.")
 
 
-def chat_summary(filename: str, result: dict[str, Any]) -> str:
-    lines = [f"**Loan review: {filename}**", "", "**Key terms**"]
-    lines += [f"- {name}: {value}" + (f" ({where})" if where else "") for name, value, where in result["terms"]]
+# What the review speaks about, in words: a message that asks for anything else is told so.
+SUBJECTS = ("loan facility term agreement clause lender borrower bank interest rate default penal repayment repay instalment installment emi schedule moratorium security prepayment fee "
+            "drawdown tenure maturity principal covenant ratio financial calculation arithmetic risk red flag gap point attention audit file")
+PIECES = ("key_terms", "covenants", "on_default", "inconsistencies")
+
+
+def performed(result: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
+    """(pieces the review carried out, pieces it could not with the reason)."""
+    done, unable = [], {}
+    if any(value != "Not found" for _, value, _ in result["terms"]) or result["quoted"]:
+        done.append("key_terms")
+    else:
+        unable["key_terms"] = "none of the usual terms could be read in this document"
+    for piece, found, why in (("covenants", result["covenants"], "no clause with a financial ratio or limit was found"),
+                              ("on_default", result["default"]["events"] or result["default"]["consequences"], "no clause on default was found")):
+        if found:
+            done.append(piece)
+        else:
+            unable[piece] = f"{why}, so please look for it yourself"
+    return done + ["inconsistencies"], unable
+
+
+def chat_summary(filename: str, result: dict[str, Any], wanted: tuple[str, ...] | list[str] = ()) -> str:
+    """The review for the chat. ``wanted`` names the pieces asked for; without it the whole review is shown."""
+    def show(piece: str) -> bool:
+        return not wanted or piece in wanted
+    lines = [f"**Loan review: {filename}**"]
+    if show("key_terms"):
+        lines += ["", "**Key terms**"]
+        named = [row for row in result["quoted"] if row[0] in ("Lender", "Borrower", "Guarantor")]
+        rest = [row for row in result["quoted"] if row not in named]
+        lines += [f"- {name}: {value}" + (f" ({where})" if where else "") for name, value, where in
+                  [*named, *(row for row in result["terms"] if row[1] != "Not found"), *([a, f"“{b}”", c] for a, b, c in rest)]]
+        absent = [name for name, value, _ in result["terms"] if value == "Not found"]
+        if absent:
+            lines.append(f"- Not found in the document: {', '.join(name[:1].lower() + name[1:] for name in absent)}")
+    if show("covenants"):
+        lines += ["", "**Financial covenants**"]
+        lines += [f"- {text} ({where})" for text, where in result["covenants"]] or ["None was found."]
+    if show("on_default"):
+        lines += ["", "**What happens on default**"]
+        lines += [f"- What counts as default: “{text}” ({where})" for text, where in result["default"]["events"]]
+        lines += [f"- What the lender may do: “{text}” ({where})" for text, where in result["default"]["consequences"]]
+        if not result["default"]["events"] and not result["default"]["consequences"]:
+            lines.append("No clause on default was found.")
+    if show("inconsistencies"):
+        lines += ["", "**What does not agree inside the document**"]
+        wrong = [f"- {row['about']}: {row['where_one']} says **{row['one']}**, but {row['where_other']} says **{row['other']}**." for row in result["conflicts"]]
+        wrong += [f"- {name}: expected {expected}, found {found}." for name, expected, found, outcome in result["checks"] if outcome == "DOES NOT AGREE"]
+        lines += wrong or ["No figure is stated in two different ways."]
+        lines.append("This compares the figures, dates and periods that are stated more than once; differences of wording need a reader.")
+    if wanted:
+        return "\n".join(lines)
     lines += ["", "**Arithmetic checks**"]
     lines += [f"- {name}: **{outcome}** (expected {expected}; found {found})" for name, expected, found, outcome in result["checks"]]
     if result["interest_total"] is not None:

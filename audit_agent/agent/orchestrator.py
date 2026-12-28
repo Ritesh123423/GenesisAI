@@ -484,6 +484,14 @@ def run_plan(service: Any, prepared: Any, plan: Any, references: list[dict[str, 
     finish(service, prepared, plan, references, stream, run, steps, outcome, waiting)
 
 
+_STEP_WORDS = {
+    "compare": "compare comparison two both side files sheets differences changes",
+    "reconcile": "reconcile reconciliation match matched matching transactions entries items bank book cash ledger statement brs",
+    "explain": "explain explanation exceptions unmatched unreconciled open pending differences variances discrepancies mismatches reasons causes items entries",
+    "generate": "prepare generate create reconciliation comparison workpaper report summary word pdf excel csv docx xlsx powerpoint memo file",
+}
+
+
 def finish(service: Any, prepared: Any, plan: Any, references: list[dict[str, Any]], stream: Any, run: Run, steps: list[Step],
            outcome: str, waiting: Step | None) -> None:
     parts = []
@@ -495,6 +503,16 @@ def finish(service: Any, prepared: Any, plan: Any, references: list[dict[str, An
         if step.status == "needs_input" and step.needs_input:
             detail = step.needs_input["question"]
         parts.append(line + (f". {detail}" if detail else "."))
+    done = {s.capability for s in steps if s.status == "completed"}
+    service_work: tuple[str, ...]
+    if "reconcile" in done:
+        service_work = ("bank_reconciliation", "unmatched")
+    else:
+        service_work = ("unmatched",) if "compare" in done else ()
+    prepared.work.did(service_work, "carried out as a step of the plan")
+    prepared.work.vouched = "every step of the plan reports its own outcome"
+    # The words each finished step stands for. Not its whole clause: "reconcile the bank and check gratuity" is one clause, and only half of it was done.
+    prepared.work.known += " " + " ".join([*(_STEP_WORDS.get(name, "") for name in done), *(s.clause for s in steps if s.status == "completed" and s.capability == "analyze")])
     explanation = run.results.get("explain")
     body = "\n\n".join(parts)
     if explanation and len(explanation["lines"]) > 1:

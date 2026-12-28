@@ -86,9 +86,11 @@ class EventStream:
     """Stamp every event of one turn, and let only one terminal event through."""
 
     def __init__(self, emit: Callable[[str, dict[str, Any]], None], session_id: str | None = None,
-                 persist: Callable[[str, dict[str, Any]], None] | None = None) -> None:
+                 persist: Callable[[str, dict[str, Any]], None] | None = None,
+                 before_final: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> None:
         self._emit = emit
         self._persist = persist
+        self._before_final = before_final  # settles the status of the answer; no route can go around it
         self._lock = threading.Lock()
         self.session_id = session_id
         self.turn_id = uuid.uuid4().hex[:16]
@@ -115,6 +117,8 @@ class EventStream:
                                    body.get("call_id") or call_id, body.get("duration_ms"))
             elif name == "error":
                 body.setdefault("retryable", body.get("code") in RETRYABLE_ERRORS)
+            elif name == "final" and self._before_final:
+                body = self._before_final(body)
             if name in TERMINAL_EVENTS:
                 self.terminal = name
             self.seq += 1

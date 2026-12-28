@@ -62,7 +62,7 @@ from audit_agent.platform.services import (
 
 # Accepted evidence formats and the hard upload ceiling. The browser performs
 # the same checks for a fast error, but this is the control that counts.
-ACCEPTED_EXTENSIONS = {".xlsx", ".xlsb", ".xls", ".csv", ".tsv", ".pdf", ".docx", ".json", ".jsonl", ".txt",
+ACCEPTED_EXTENSIONS = {".zip", ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".pdf", ".docx", ".json", ".jsonl", ".txt",
                        ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024
 

@@ -10,8 +10,9 @@ DATE_FORMATS = (
     "%Y-%m-%d",
     "%Y/%m/%d",
     "%d-%m-%Y",
+    "%d/%m/%Y",  # day first, as in Indian books; "01/31/2026" still falls through to the next form
     "%m/%d/%Y",
-    "%d/%m/%Y",
+    "%d.%m.%Y",
     "%Y-%m-%dT%H:%M:%S",
     "%Y-%m-%d %H:%M:%S",
     "%b %d, %Y",
@@ -54,6 +55,9 @@ def parse_currency_or_number(value: Any) -> float | None:
         return None
 
 
+SHORT_YEAR_FORMATS = ("%d-%m-%y", "%d/%m/%y", "%d.%m.%y", "%d-%b-%y", "%d/%b/%y", "%d %b %y", "%d %B %y", "%d-%b, %y")
+
+
 def parse_date_iso(value: Any) -> str | None:
     """Parse common date string formats into ISO YYYY-MM-DD."""
     if value is None:
@@ -70,7 +74,42 @@ def parse_date_iso(value: Any) -> str | None:
             return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
+    # a time after the date ("14/03/2026 10:22:05", "2026-03-14T00:00:00"), a full stop or comma in a month's name ("14 Mar., 2026")
+    bare = re.sub(r"[ T]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*(?:[ap]m)?$", "", text, flags=re.I)
+    bare = re.sub(r"\s+", " ", re.sub(r"[.,](?=\s|$)", "", bare)).strip()
+    # two-digit years, day first as in Indian books: "14-03-26", "14/3/26", "14-Mar-26"
+    for fmt in SHORT_YEAR_FORMATS + (DATE_FORMATS if bare != text else ()):
+        try:
+            return datetime.strptime(bare, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
     return text
+
+
+def iso_date(value: Any) -> str:
+    """The date as YYYY-MM-DD, or nothing when the value is not a date (``parse_date_iso`` hands such text back unchanged)."""
+    found = parse_date_iso(value) or ""
+    return found if re.fullmatch(r"\d{4}-\d{2}-\d{2}", found) else ""
+
+
+def month_first(values: Any) -> bool:
+    """Whether a column of dates is written month first ("03/31/2026"): some value can only be read so and none only the other way."""
+    seen = {False: 0, True: 0}
+    for value in values:
+        m = re.match(r"\s*(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}\b", value) if isinstance(value, str) else None
+        if m and (int(m.group(1)) > 12) != (int(m.group(2)) > 12):
+            seen[int(m.group(2)) > 12] += 1
+    return seen[True] > 0 and seen[False] == 0
+
+
+def month_first_iso(value: Any) -> str:
+    m = re.match(r"\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})\b", value) if isinstance(value, str) else None
+    if not m:
+        return iso_date(value)
+    try:
+        return datetime(int(m.group(3)) + (2000 if len(m.group(3)) == 2 else 0), int(m.group(1)), int(m.group(2))).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
 
 
 def clean_dataset(
@@ -149,7 +188,7 @@ def clean_dataset(
             continue
 
         if deduplicate:
-            sig = repr(sorted((k, str(v)) for k, v in row.items()))
+            sig = repr(sorted((str(k), str(v)) for k, v in row.items()))
             if sig in seen:
                 dupes_removed += 1
                 continue

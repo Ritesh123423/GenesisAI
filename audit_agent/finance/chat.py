@@ -184,6 +184,7 @@ def _finish(service: Any, prepared: Any, plan: Any, references: list[dict[str, A
     content += f"\n\n_{CAUTION}_"
     status = "FAILED_OUTPUT" if made and not ready else "COMPLETED_WITH_WARNINGS" if failed or finance.get("warnings") else "COMPLETED"
     prepared.session.pop("pending_plan", None)
+    prepared.work.vouched = "worked out by the finance engine, with its own checks in the report"
     service._finish_assistant_turn(prepared, content, status, references, stream, extra={"finance": finance, "artifacts": made})
 
 

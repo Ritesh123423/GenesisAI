@@ -155,6 +155,7 @@ class Statement:
                 seen.add(period)
                 self.columns.append((column, period))
         self.periods = [p for _, p in self.columns]
+        self.headings = {period: grid[header][column] for column, period in self.columns}
         widths = [b[0] - a[0] for a, b in zip(self.columns, self.columns[1:])] or [1]
         width = sorted(widths)[len(widths) // 2]
         spans = []
@@ -272,6 +273,62 @@ class Statement:
         return "\n".join(out)
 
 
+# A column that identifies something (a ledger code, a cheque number) is never added up, however numeric it looks.
+_IDENTIFIER = re.compile(r"\bcodes?\b|\b(?:no|nos|number|num|id|ref|reference|cheque|chq|voucher|vch|folio|serial|sr|utr|hsn|sac|pin|"
+                         r"pincode|phone|mobile|account|a/c|gstin|pan|uan|ifsc)\b", re.I)
+_QUANTIFIED = re.compile(r"\b(?:no|nos|number)\.?\s+of\b|amount|value|\bamt\b|total|qty|quantity|shares|units|₹|\brs\b|\binr\b|tax|balance|"
+                         r"debit|credit|\bdr\b|\bcr\b|days|months|years", re.I)
+# Rates, lives and prices: numbers that mean something on their own row but not when added together.
+_NOT_ADDED = re.compile(r"%|\brates?\b|percent|per\s+(?:unit|share|month|day|annum)|\bnav\b|\blife\b|\bratio\b|\b(?:in\s+)?years?\)?\s*$|\bprice\b", re.I)
+_PAGE_LINE = re.compile(r"^\W*(?:(?:balance\s+)?(?:carried|brought)\s+(?:forward|over)|c/?f(?:wd)?|b/?f(?:wd)?|(?:sub[\s-]*)?total\s+c/?f|page\s+totals?|"
+                        r"totals?\s+(?:of|for)\s+(?:this\s+)?page|continued(?:\s+on\s+next\s+page)?)\W*$", re.I)
+_PRINT_LINE = re.compile(r"\bprinted\s+(?:on|by)\b|^\W*page\s*(?:no\.?)?\s*\d+(?:\s*(?:of|/)\s*\d+)?\W*$|\bcontinued\s+(?:on|from)\b", re.I)
+_DATE_TEXT = re.compile(r"\s*(?:\d{1,4}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\d{2,4}|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})(?:[ T]\d{1,2}:\d{2}.*)?\s*")
+
+
+def is_date(value: Any) -> bool:
+    return hasattr(value, "year") or isinstance(value, str) and bool(_DATE_TEXT.fullmatch(value))
+
+
+def is_code_column(name: str, values: list[Any]) -> bool:
+    """Whether a column of numbers identifies things rather than measures them: its heading names a code or a number,
+    and its values are whole numbers without a sign, not amounts."""
+    if not _IDENTIFIER.search(name) or _QUANTIFIED.search(name):
+        return False
+    numbers = [n for v in values if (n := num(v)) is not None]
+    return bool(numbers) and all(n >= 0 and float(n).is_integer() for n in numbers)
+
+
+def second_heading_row(grid: list[list[Any]], header: int) -> bool:
+    """Whether the row under the headings completes them ("Amount (Rs.)" over "Dr.", "Invoice Details" over "Invoice
+    number"): only short words, over columns that hold figures or dates further down, or under a heading that repeats."""
+    if header + 1 >= len(grid):
+        return False
+    top, low = grid[header], grid[header + 1]
+    filled = [(c, v) for c, v in enumerate(low) if v not in (None, "")]
+    if len(filled) < 2 or any(not isinstance(v, str) or num(v) is not None or is_date(v) or len(v.strip()) > 40 for _, v in filled):
+        return False
+    heading = lambda c: str(top[c] or "").strip().casefold() if c < len(top) else ""
+    body = [row for row in grid[header + 2: header + 26] if any(v not in (None, "") for v in row)]
+    typed = under = 0
+    for c, _ in filled:
+        cells = [row[c] for row in body if c < len(row) and row[c] not in (None, "")]
+        typed += bool(cells) and sum(num(v) is not None or is_date(v) for v in cells) >= 0.6 * len(cells)
+        under += not heading(c) or sum(heading(k) == heading(c) for k in range(len(top))) > 1
+    return typed >= 1 and typed + under >= 2
+
+
+def _joined_heading(top: Any, low: Any, lows: list[str]) -> Any:
+    """One heading from two lines. A second line that says it all by itself ("Invoice number") stands alone."""
+    if not isinstance(low, str) or not low.strip():
+        return top
+    if not isinstance(top, str) or not top.strip() or top.strip().casefold() == low.strip().casefold():
+        return low
+    if len(re.findall(r"[A-Za-z/]{2,}", low)) >= 2 and lows.count(low.strip().casefold()) == 1:
+        return low
+    return f"{top.strip()} {low.strip()}"
+
+
 class Table:
     """Rows of records under a row of column headings, such as a debtor listing or a fixed asset register."""
 
@@ -290,7 +347,14 @@ class Table:
                    for a, b in zip(list(above) + [None] * (len(raw) - len(above)), raw + [None] * max(0, len(above) - len(raw)))]
             self.titles = [str(v).strip() for row in grid[:header - 1] for v in row if isinstance(v, str) and v.strip()]
             self.title = self.titles[0] if self.titles else ""
-        body = [row for row in grid[header + 1:]]
+        first = header + 1
+        if above is None and second_heading_row(grid, header):
+            low = list(grid[header + 1]) + [None] * max(0, len(raw) - len(grid[header + 1]))
+            lows = [str(v).strip().casefold() for v in low if isinstance(v, str)]
+            raw = [_joined_heading(a, b, lows) for a, b in zip(raw + [None] * max(0, len(low) - len(raw)), low)]
+            first += 1
+        self.header_rows = (header + 1, first)  # the first and last row of the headings, as numbered in Excel
+        body = [row for row in grid[first:]]
         width = max((len(r) for r in [raw] + body), default=0)
         names, used = [], {}
         for c in range(width):
@@ -308,8 +372,10 @@ class Table:
         kinds = {}
         for name, c in self.positions.items():
             values = [r[c] for r in body if c < len(r) and r[c] not in (None, "")]
-            numbers = sum(num(v) is not None for v in values)
-            kinds[name] = "number" if values and numbers >= 0.6 * len(values) else "text"
+            counted = sum(num(v) is not None for v in values)
+            kinds[name] = "number" if values and counted >= 0.6 * len(values) else "text"
+            if kinds[name] == "number" and is_code_column(name, values):
+                kinds[name] = "code"
         self.kinds = kinds
         text_columns = [n for n in self.columns if kinds[n] == "text"]
         number_columns = [n for n in self.columns if kinds[n] == "number"]
@@ -317,18 +383,34 @@ class Table:
         self.notes: list[str] = []
         self.total_rows: list[dict[str, Any]] = []  # the table's own total and closing rows, as found
         self.unlabelled: list[dict[str, Any]] = []  # rows with amounts but no description (net lines, workings)
+        self.page_rows: list[int] = []              # totals at the foot or head of a printed page
         running = {n: 0.0 for n in number_columns}
+
+        def plain(row: list[Any]) -> list[str]:
+            return [str(v).strip().casefold() for v in row if v not in (None, "")]
+        headings = [plain(grid[n]) for n in range(header, first)]
         for offset, row in enumerate(body):
-            r = header + 1 + offset
+            r = first + offset
+            if plain(row) in headings:
+                continue  # the headings printed again at the top of a page
             get = lambda n: row[self.positions[n]] if self.positions[n] < len(row) else None
             texts = [str(get(n)).strip() for n in text_columns if isinstance(get(n), str) and str(get(n)).strip()]
             numbers = {n: num(get(n)) for n in number_columns if num(get(n)) is not None}
             if not texts and not any(numbers.values()):
                 continue
+            if not any(numbers.values()) and len(texts) == 1 and _PRINT_LINE.search(texts[0]):
+                continue  # "Printed on ... Page 2"
+            page_line = next((t for t in texts if _PAGE_LINE.match(t)), "")
+            if page_line and re.search(r"brought|b/?f", page_line, re.I) and not (self.page_rows and r + 1 - self.page_rows[-1] <= 8):
+                page_line = ""  # an opening balance, not the head of a new page
+            if self.records and page_line and not any(is_date(v) for v in row):
+                self.page_rows.append(r + 1)  # the entries above added up at a page break: not an entry
+                self.notes.append(f"Row {r + 1} is a page total ({page_line}), left out of the records")
+                continue
             sums_above = [n for n, v in numbers.items() if v and abs(v - running[n]) <= max(1.0, abs(v) * 1e-6)]
             # A total row is labelled as one ("Total", "Grand total", "Sub-total …"); a narration that merely
             # mentions a total is an ordinary entry.
-            labelled = any(re.match(r"\s*((grand\s+|sub[\s-]*)?totals?|closing(\s+balance)?)\b", t, re.I) and len(t) <= 50
+            labelled = any(re.match(r"\s*((grand\s+|sub[\s-]*)?totals?|closing(?!\s+(?:stock|inventor|work|wip|raw|finished|goods|material|entr))(\s+balance)?)\b", t, re.I) and len(t) <= 50
                            for t in texts)
             if labelled or (not texts and len(sums_above) >= 1):
                 self.total_rows.append({**{n: get(n) for n in self.columns}, "_row": r + 1})
@@ -373,10 +455,20 @@ class Table:
     def total(self, column: str) -> Fig:
         """The sum of a column over the records (total rows and undescribed rows are not included)."""
         name = self.col(column)
+        self._must_be_amounts(name)
         letter = get_column_letter(self.positions[name] + 1)
         rows = [r["_row"] for r in self.records]
         span = f"{letter}{min(rows)}:{letter}{max(rows)}" if rows else letter
         return Fig(sum(self.values(name)), f"{self.source} › {self.name}!SUM({span}) over {len(rows)} records", name)
+
+    def _must_be_amounts(self, name: str) -> None:
+        if self.kinds.get(name) == "code":
+            raise ValueError(f'"{name}" in {self.name} is a code, not an amount, so it is not added up. Amount columns: '
+                             f'{[c for c in self.columns if self.added_up(c)]}')
+
+    def added_up(self, name: str) -> bool:
+        """Whether adding this column up means something: amounts and quantities, not codes, rates or lives."""
+        return self.kinds.get(name) == "number" and not _NOT_ADDED.search(re.sub(r"\(₹\)|\(rs\.?\)", "", name, flags=re.I))
 
     def largest(self, column: str, n: int = 10) -> list[dict[str, Any]]:
         name = self.col(column)
@@ -385,6 +477,7 @@ class Table:
     def group(self, by: str, column: str) -> dict[str, float]:
         """Sum of ``column`` for each distinct value of ``by``."""
         key, name = self.col(by), self.col(column)
+        self._must_be_amounts(name)
         out: dict[str, float] = {}
         for r in self.records:
             if num(r[name]) is not None:
@@ -396,7 +489,7 @@ class Table:
         out = [f'TABLE "{self.name}" ({self.source}) headings in row {self.header_row}; {len(self.records)} records; '
                f'key column: {self.key!r}', "  columns (type, total over records):"]
         for name in self.columns:
-            total = f", total {self.total(name):,.2f}" if self.kinds[name] == "number" else ""
+            total = f", total {self.total(name):,.2f}" if self.added_up(name) else ", not to be added up" if self.kinds[name] != "text" else ""
             out.append(f"    {name!r} ({self.kinds[name]}{total})")
         out += [f"  note: {n}" for n in self.notes[:8]]
         for r in self.records[:sample]:
@@ -458,12 +551,14 @@ def _csv_grid(path: Path) -> list[list[Any]]:
             break
         except UnicodeDecodeError:
             continue
-    sample = text[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
-    return [[(v.strip() if v.strip() else None) for v in row] for row in csv.reader(text.splitlines(), dialect)]
+    # the separator that splits the most lines into the same number of columns (a bank's file starts with lines of its own)
+    lines = [x for x in text.splitlines()[:200] if x.strip()]
+    def consistent(mark: str) -> tuple[int, int]:
+        widths = [len(row) for row in csv.reader(lines, delimiter=mark)]
+        common = max(set(widths), key=lambda w: (widths.count(w) if w > 1 else 0, w), default=1)
+        return (widths.count(common) if common > 1 else 0, common)
+    delimiter = max(",;\t|", key=consistent)
+    return [[(v.strip() if v.strip() else None) for v in row] for row in csv.reader(text.splitlines(), delimiter=delimiter)]
 
 
 def _grid(sheet) -> list[list[Any]]:
@@ -562,6 +657,7 @@ class Inputs:
         self.tables: list[Table] = []
         self.unread: list[str] = []
         self.sheets: dict[tuple[str, str], list[list[Any]]] = {}
+        self.request = ""   # what the user asked for, so that a check can show only that
         for path in sorted(Path(folder).iterdir()):
             if path.suffix.lower() in (".csv", ".tsv"):
                 try:
@@ -569,13 +665,7 @@ class Inputs:
                 except Exception:
                     self.unread.append(path.name)
                     continue
-                name = path.stem
-                self.sheets[(path.name, name)] = grid
-                found = read_sheet(name, grid, path.name)
-                if found is None:
-                    self.unread.append(path.name)
-                else:
-                    (self.statements if found.kind == "statement" else self.tables).append(found)
+                self.add(path.name, path.stem, grid, path.name)
                 continue
             if path.suffix.lower() not in (".xlsx", ".xlsm"):
                 continue
@@ -585,12 +675,19 @@ class Inputs:
                     continue
                 grid = _grid(sheet)
                 _fill_merged(sheet, grid)
-                self.sheets[(path.name, sheet.title)] = grid
-                found = read_sheet(sheet.title, grid, path.name)
-                if found is None:
-                    self.unread.append(f"{path.name} › {sheet.title}")
-                else:
-                    (self.statements if found.kind == "statement" else self.tables).append(found)
+                self.add(path.name, sheet.title, grid, f"{path.name} › {sheet.title}")
+
+    def add(self, source: str, name: str, grid: list[list[Any]], called: str = "") -> Any:
+        """One sheet (or one table of a document) among the inputs: read as a statement, as a table, or listed as unread."""
+        self.sheets[(source, name)] = grid
+        found = read_sheet(name, grid, source)
+        if found is None:
+            self.unread.append(called or f"{source} › {name}")
+        elif isinstance(found, Statement):
+            self.statements.append(found)
+        else:
+            self.tables.append(found)
+        return found
 
     @property
     def client(self) -> str:
@@ -854,9 +951,9 @@ class Inputs:
             x["discrepancy"] = not x["agrees"] and (x["period"] not in supported or same_row in rows_ok)
         return out
 
-    def casting(self, statement: str) -> list[dict]:
+    def casting(self, statement: "str | Statement") -> list[dict]:
         """Every "Total …" line of a statement added up again from the lines of its group."""
-        fs = self.statement(statement)
+        fs = statement if isinstance(statement, Statement) else self.statement(statement)
         out = []
         for i, line in enumerate(fs.lines):
             closed = re.sub(r"^\W*total\s*", "", line.label, flags=re.I)

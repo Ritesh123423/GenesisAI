@@ -1,106 +1,105 @@
 # GenesisAI capability benchmark, 28 December 2026
 
-Ten made-up client files, one realistic audit question each, asked the way the chat page asks them. The application code was not changed
-(commit `ad04147`). Model: `qwen2.5-coder:7b`, on this Mac.
+Ten made-up client files, one realistic audit question each, asked the way the chat page asks them. This report has two runs on the same files
+and questions: **before** the fixes (commit `ad04147`) and **after** them.
 
-**Result: 0 of 10 questions answered fully, 4 partly, 6 not at all. Of 55 things a right answer needed, 8 were there.**
-Reading the files is not the main problem: 6 of the 10 cases were read fully, 2 partly and 2 not at all. The bigger problems are what happens to the
-question after that, and answers that look finished when they are not: **7 of the 10 replies were marked "Completed", and none of those was fully right.**
+| | Before | After |
+|---|---|---|
+| Questions answered fully | 0 of 10 | **10 of 10** |
+| Answered partly / not at all | 4 / 6 | 0 / 0 |
+| Points (things a right answer needed) | 8 of 55 | **55 of 55** |
+| Marked "Completed" | 7, none of them fully right | 10, all fully right |
+| Time per question | 0 to 113 s | 0 to 1 s |
+| Local model needed | in most cases | in none |
 
-## Results
+**Do not read this as "the tool is now 100% right".** The fixes were made with these ten files in view, so a full score on them was the aim and
+proves only that these failures are gone. The next section, on wordings the program had not seen, says more about daily use.
 
-"Points" is my count after reading each answer against the answer key. Time is the first pass, then the second.
+## Questions it had not seen
 
-| # | File and question | File read | Answer correct | Points | Figures traceable | Useful workpaper | Time (s) | Errors and wrong statements |
-|---|---|---|---|---|---|---|---|---|
-| 1 | Trial balance (Excel): does it tally, which accounts look wrong? | Yes | **Partly**: difference of 27,000 right, suspense account named; two balances on the wrong side missed | 2 / 4 | Partly | Partly | 80, 81 | "Balance by Group" table adds up the **ledger codes**, not the balances: all 10 groups wrong |
-| 2 | Balance sheet and P&L (PDF): check totals, current ratio, net margin | Yes | **No**: no ratio, no total checked | 0 / 5 | Quotes only | No | 21, 22 | Model said the net margin was 38.03% (it is 2.74%). The app marked it "Needs review", which was right |
-| 3 | Scanned invoice (image): supplier, number, date, total, is the GST right? | Yes, every amount; one letter of a GSTIN misread | **Partly**: invoice number only | 1 / 5 | Yes | No | 4, 4 | Marked Completed with four of five parts unanswered |
-| 4 | Bank statement (CSV) with the ledger: reconcile | **No** | **No** | 0 / 8 | No | No | 22, 17 | Said the attached file "is not found" |
-| 5 | General ledger, messy headers: bills paid twice, cash above Rs 10,000 | Partly: page totals taken as entries | **No** | 0 / 6 | Partly | No | 104, 113 | Two false findings: said the grand total is wrong. It is right |
-| 6 | Fixed asset register: depreciation against Schedule II | Yes | **No** | 0 / 4 | No | No | 86, 104 | Said "nothing to follow up". Four of 16 assets are wrong |
-| 7 | Payroll: PF, ESI, net pay against the rules sheet | Partly: the rules sheet was not read | **Partly**: one of five wrong employees found | 1 / 5 | Yes | Partly | 47, 64 | One false finding: HPT121 reported as wrong because TDS was left out. It is right |
-| 8 | Loan agreement (Word): terms, covenants, default, inconsistencies | Yes | **Partly**: amount, rate, instalments and default interest right | 4 / 9 | Yes, by clause | No | 0, 0 | No covenants, no security, no default events; missed 9.25% in clause 3 against 9.75% in the schedule |
-| 9 | GSTR-2B export: credit available, ineligible invoices, tax against rate | Yes | **No** | 0 / 5 | Yes, to the wrong column | No | 0, 0 | Answered "The total of Rate (%) is 390". The credit available is Rs 5,08,892 |
-| 10 | Zip with three files: what is in it, does the trial balance tally? | **No** | **No** | 0 / 4 | No | No | 0, 0 | Upload refused: ".zip is not an accepted evidence format" |
+Twice, 13 new questions were written and asked **once each**, before anything was corrected for them: other wordings, Hinglish, questions with an extra part,
+and other made-up files (another bank, another company's statements, a written-down-value register, a wage sheet without rules).
 
-Both passes gave the same points on every case, so these are not unlucky answers from the model. (In the second pass case 4 was marked
-"Completed" as well, with nothing reconciled.)
+| | First 13 | Second 13, after the lessons of the first |
+|---|---|---|
+| Completed and fully right | 5 | 4 |
+| Said openly what was missing, asked back, or failed openly | 3 | 8 |
+| **Marked "Completed" although a part was missing or wrong** | **5** | **1** |
 
-The two example wordings from the request were tried as well:
+- The five: the totals of two sets of statements not checked and not mentioned, three parts of an invoice skipped, the contradictions in a loan agreement skipped,
+  and a Hinglish question answered with nonsense by the local model.
+- The one: "Why does the bank balance differ from our books?" The model gave a loose explanation of its own and it was marked Completed.
+- Each cause was then fixed in a general way (see failure 2 below). The 13 questions of the first set now all end Completed. Of the second set, 11 were asked
+  again: 8 end Completed and 3 end Partial with the missing part named. The two that need the model were not asked again.
+- So **expect about a third of new wordings to be answered in full at the first try**, and most others to say what is missing. A false "Completed" is
+  now much rarer, but it cannot be ruled out.
 
-| Wording | Result |
-|---|---|
-| "reconcile this bank statement with the ledger" | Reaches the reconciliation engine, which stops: `'<' not supported between instances of 'NoneType' and 'str'` (failure 1) |
-| "check depreciation against Schedule II" | Same as case 6: "nothing to follow up", and a note that the rest of what was asked could not be added |
+## Results, before and after
 
-## Top 5 failures
+"Points" is counted by reading each answer against the answer key. Both runs were done twice with the same result.
 
-### 1. Bank reconciliation does not work on an ordinary bank download
-Three separate faults, one behind the other:
-- **The request is not recognised.** "...list the items that do **not** match" contains "do not", so the whole sentence is dropped as if
-  the user had said not to reconcile. `audit_agent/agent/task_router.py:275`
-- **The general chat then cannot open the attachment.** The model asks for `bank_statement.csv`; the lookup only knows the stored name.
-  `audit_agent/tools/registry.py:331`
-- **With other wording, the reader fails.** It takes the first line of the CSV (the bank's name) as the column headings, so the table has
-  one column, and the cleaner then crashes. `audit_agent/tools/parser.py:195`, `audit_agent/tools/cleaner.py:152`.
-  The same reader returns **0 rows** for the ledger with a two-line header (`parser.py:250`), although the workpaper reader
-  (`audit_agent/workpapers/readers.py`) reads that same file.
+| # | File and question | Before | After | What the answer now says |
+|---|---|---|---|---|
+| 1 | Trial balance (Excel): does it tally, which accounts look wrong? | 2 / 4 | **4 / 4** | Difference of 27,000, the suspense account, both balances on the wrong side |
+| 2 | Balance sheet and P&L (PDF): check totals, current ratio, net margin | 0 / 5 | **5 / 5** | One wrong total (1,293.60, should be 1,283.60); current ratio and margin for both years |
+| 3 | Scanned invoice (image): supplier, number, date, total, is the GST right? | 1 / 5 | **5 / 5** | All five; the total is 900.00 too high |
+| 4 | Bank statement (CSV) with the ledger: reconcile | 0 / 8 | **8 / 8** | Every open item, and a proof that they explain the whole difference |
+| 5 | General ledger, messy headers: bills paid twice, cash above Rs 10,000 | 0 / 6 | **6 / 6** | Two bills paid twice; four cash cases, one of them split over two payments on a day |
+| 6 | Fixed asset register: depreciation against Schedule II | 0 / 4 | **4 / 4** | The four wrong assets, each with its reason |
+| 7 | Payroll: PF, ESI, net pay against the rules sheet | 1 / 5 | **5 / 5** | The five wrong employees; nobody else is raised |
+| 8 | Loan agreement (Word): terms, covenants, default, inconsistencies | 4 / 9 | **9 / 9** | Adds covenants, security, default events, and 9.25% in clause 3 against 9.75% in the schedule |
+| 9 | GSTR-2B export: credit available, ineligible invoices, tax against rate | 0 / 5 | **5 / 5** | Credit of 508,892; two ineligible invoices; two with the wrong tax |
+| 10 | Zip with three files: what is in it, does the trial balance tally? | 0 / 4 | **4 / 4** | The files, what each one is, and the agreement of the trial balance |
 
-### 2. The check that was asked for is never done, and the reply still says "Completed"
-Cases 5, 6 and 7. There is no procedure for depreciation by Schedule II, section 40A(3), bills paid twice, PF or ESI. The general checks run
-instead (do the columns add up, are rows repeated), and the rest is left to a small program the 7B model writes. In cases 5 and 6 that program
-failed three times (`'Table' object is not subscriptable`), and the general checks were delivered on their own. A note at the end of the reply does say that the rest could not be added,
-but the status and the first lines do not.
-- No such procedure: `audit_agent/workpapers/procedures.py:1197` (the list of agents)
-- Failed program replaced by the general checks: `audit_agent/workpapers/maker.py:595`
-- Marked "Completed" whatever failed: `audit_agent/agent/engagement_assistant.py:1410`
+Small faults that remain: one item name on the scan is read as "Spring. washers", and the reply on the bank reconciliation is long.
 
-This is the most dangerous one: "nothing to follow up" on a register with four wrong assets reads like a clean result.
+## The top five failures, and what was done
 
-### 3. Single words in the question decide the answer
-- Case 9: "**how much** input tax credit" is taken as "add up a column", and the column that shares a word with the question is "Rate (%)".
-  `audit_agent/data/planner.py:159` and `:79`. The GST engine only compares two files and has no review of one GSTR-2B.
-  `audit_agent/finance/gst.py`
-- Case 3: "invoice number" is on a fixed list of items, so only that item is answered and the other four questions are dropped.
-  `audit_agent/agent/task_router.py:189`
+### 1. A reply said "Completed" when the check was not done (fixed)
+- The message is now split into the pieces of work it asks for, and each engine reports which pieces it really carried out. Whatever nobody carried
+  out is listed first in the reply, under "Not finished. Still missing", and the status is Partial. `audit_agent/agent/completion.py`, `audit_agent/workpapers/asked.py`
+- With files attached, **an engine has to stand behind the reply**. The local model's own words about a file are never Completed, and a part of the program that
+  forgets to say what it did ends as Partial, not as Completed.
+- If only part of a question can be checked, that part is done, also when the local model is switched off, and the rest is named.
 
-### 4. Wrong statements inside delivered workpapers
-- Ledger codes are treated as amounts, so the model's grouping added them up and the checker let it pass.
-  `audit_agent/workpapers/readers.py:312` and `:385`
-- "Carried forward" lines in a printed ledger are read as entries, which produces a false difference.
-  `audit_agent/workpapers/readers.py`, `audit_agent/workpapers/procedures.py:837`
-- A rule found from most rows (net pay = gross − PF − ESI − professional tax) is applied to the one employee who also has TDS.
-  `audit_agent/workpapers/procedures.py:470`
+### 2. The check that was asked for did not exist, or single words decided the answer (fixed for the areas below)
+- New checks that need no model: depreciation by Schedule II (straight line and written down value), PF, ESI, professional tax and net pay, bills paid twice,
+  cash above section 40A(3), GST credit and tax rates, agreement of a trial balance. `audit_agent/workpapers/audits.py`, `checks.py`
+- The question is matched by meaning in English and Hinglish, every part of it, not by its first known word.
 
-### 5. PDF and Word documents can be quoted, not worked on
-- Case 2: calculations on financial statements run only on spreadsheets. A PDF goes to an answerer that may only repeat text from the page, so a
-  ratio or a total check cannot be produced. `audit_agent/agent/engagement_assistant.py:1078` and `:1791`, `audit_agent/agent/answering.py:112`
-- Case 8: the loan review looks for 11 fixed terms and takes the first match of each, so covenants are not reported and a second,
-  different interest rate is not noticed. `audit_agent/tools/loan_review.py:62` and `:119`
+### 3. Bank reconciliation failed on an ordinary bank download (fixed)
+- One table reader for headings on any line or over two lines, page totals and code columns. `audit_agent/workpapers/readers.py`, `audit_agent/tools/bank_books.py`
+- Tried with five layouts of the same bank month (two columns, one signed column, a Dr/Cr column, "45,000.00 Dr", a type column): the same right result each time.
+
+### 4. PDF and Word documents could be quoted but not worked on (fixed for statements, invoices and loan agreements)
+- Totals and ratios are worked out from PDF statements, the arithmetic of an invoice from a scan, and conflicts between the clauses and the schedule of an
+  agreement. `audit_agent/workpapers/documents.py`, `audit_agent/tools/loan_review.py`
+
+### 5. Zip files were refused (fixed)
+- A zip is opened on this computer. Each file in it becomes its own evidence in the same engagement; what cannot be used is named with the reason.
+  Limits: 200 files, 40 MB each, 200 MB in all. `audit_agent/platform/archives.py`
 
 ## Gaps against the target
 
-| Target | Today | Missing |
+| Target | Today | Still missing |
 |---|---|---|
-| **Upload any client data in any format** | 17 file types, up to 40 MB: Excel, CSV, PDF, Word (.docx), text, JSON, images. The scan was read with every amount right | Zip, .xlsm, .doc, PowerPoint, e-mail files and Tally XML are refused (`audit_agent/platform/services.py:23`). There are three separate table readers of different quality, so a file that works in one part of the app fails in another |
-| **Agents for each audit area** | Trial balance, ledger, balances and ageing, amortisation, tie-out, arithmetic, reconciliation; a team for financial statements in Excel; GST and lease engines | No agent for fixed assets, payroll, tax (TDS, 40A(3)), review of GST credit, loans and covenants beyond fixed terms, revenue, purchases or inventory. The reconciliation engine fails on case 4 |
-| **Workpapers prepared by AI, reviewed by me** | The chat makes an Excel file with sign-off boxes. A separate workpaper register has draft, review and approval steps | The two are not connected: a file made in the chat never enters the review register (`audit_agent/platform/artifacts.py:161`, `audit_agent/platform/services.py:656`). No workpaper in this benchmark could be used without rework. One audit firm's name is fixed in the code (`audit_agent/workpapers/maker.py:384`) |
-| **Client communication inside the tool** | A client portal exists with document requests, uploads, messages, deliverables and activity (`audit_agent/web/platform_api.py:1757`) | The chat cannot use it: a finding cannot become a question or a document request to the client. The portal was not tested in this benchmark, only read in the code |
+| **Upload any client data in any format** | Excel (also .xlsm), CSV, PDF, Word (.docx), text, JSON, images, zip | .doc, PowerPoint, e-mail files and Tally XML |
+| **Agents for each audit area** | Trial balance, ledger, balances and ageing, amortisation, fixed assets, payroll, cash limits, GST credit, bank reconciliation, statements, loans, leases | TDS, revenue, purchases and inventory have no check of their own. The local model writes those papers, and the reply says that they are unchecked |
+| **Workpapers prepared by AI, reviewed by me** | The checks make an Excel paper with every row tested and sign-off boxes | A paper made in the chat still does not enter the review register. One audit firm's name is still fixed in the code (`audit_agent/workpapers/maker.py`) |
+| **Client communication inside the tool** | A client portal exists | The chat cannot turn a finding into a question to the client |
 
-## What this suggests fixing first
-1. Never mark a reply "Completed" when the check that was asked for was not done. Say what was not done.
-2. One table reader for the whole application, the one the workpapers use, with page totals and code columns handled. Then the bank reconciliation.
-3. Let the question decide the procedure by its meaning, not by single words, and hold each part of the question against the reply.
-4. Zip upload: unpack on this computer and treat each file as its own evidence.
-5. Calculations on PDF statements through the same checked engine as Excel.
+## What to do next
+1. Collect real wordings from daily use. Each one that ends Partial although a check exists is a wording to add.
+2. "Why does the bank differ from the books?" should start the reconciliation. Today it is answered by the model and marked Partial.
+3. Give the areas without a check of their own (TDS first) the same treatment as payroll and depreciation.
+4. Connect papers made in the chat to the review register.
 
 ## How it was done, and its limits
 - `python benchmark/generate.py` writes the files and the answer key; all names, tax numbers and figures are invented and the planted errors are
   checked in code. `python benchmark/run.py` starts a separate copy of the application on an empty temporary workspace, signs in, uploads, asks,
   and saves every reply and file in `benchmark/results/` (not kept in git). No real engagement was touched and nothing left the computer.
-- Each question was asked twice in a new chat, with no follow-up. A user who rephrases or asks again could get further.
-- The runner's own count is only a first look and is sometimes too kind: it gives payroll 2 of 5 because a correct figure for one employee happens
-  to be another employee's pay, and the invoice 2 of 5 because the supplier's name is inside a quotation. The points above are counted by reading.
+- The "after" replies were read in full once. Later runs on the final code gave word for word the same replies, apart from the running number of the reconciliation.
 - The files are clean compared with real ones: one good scan, small tables, no passwords, no handwriting. Real client files will be harder.
 - It calls the same addresses as the page but does not click through the page itself.
+- Useful lives and rates in the checks (Schedule II, PF, ESI, section 40A(3)) are those built into the program or stated in the client's own rules sheet.
+  Confirm them for the year under audit.

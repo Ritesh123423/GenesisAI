@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -18,14 +19,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from audit_agent.agent import answering, context_budget, data_tools, events, orchestrator, retrieval, task_router
+from audit_agent.agent import answering, completion, context_budget, data_tools, events, orchestrator, retrieval, task_router
 from audit_agent.agent import capabilities, chat_inputs, learning
 from audit_agent.finance import chat as finance_chat
 from audit_agent.data import planner as data_planner
 from audit_agent.agent.loop import AuditAgent
 from audit_agent.agent.ollama_client import OllamaError
 from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
+from audit_agent.tools import bank_books, loan_review
 from audit_agent.tools.registry import AuditToolRegistry, ToolSpec
+from audit_agent.workpapers import asked
 
 
 class ScopedAssistantError(Exception):
@@ -73,6 +76,7 @@ class PreparedTurn:
     preferences: str = ""
     closed: bool = False
     stop: threading.Event = field(default_factory=threading.Event)   # set when the user presses Stop
+    work: completion.Work = field(default_factory=completion.Work)   # what was asked and what was really done
 
     def save(self) -> None:
         self.service._save(self.session_path, self.session)
@@ -643,6 +647,23 @@ class EngagementAssistantService:
             result["content_truncated"] = True
         return result
 
+    def _without_archives(self, user: dict[str, Any], engagement_id: str, evidence_ids: list[str]) -> list[str]:
+        """Attaching a zip attaches the files that were in it. Each of them passes the same access checks as any other evidence."""
+        out: list[str] = []
+        for evidence_id in evidence_ids:
+            try:
+                item = self.platform.evidence.get_evidence(evidence_id, user)
+            except (PermissionError, ValueError):
+                item = None  # refused with its proper message when the files are staged
+            members = [str(m["id"]) for m in ((item or {}).get("metadata") or {}).get("members") or []] if item and item.get("engagement_id") == engagement_id \
+                and item.get("extension") == ".zip" else []
+            in_use = [m for m in members if (self.platform.evidence.get_evidence(m, user) or {}).get("processing_status") not in (None, "RETIRED")]
+            if len(in_use) > self.MAX_EVIDENCE_FILES:
+                raise ScopedAssistantError(400, f"{item['original_filename']} holds {len(in_use)} files and a chat can use at most {self.MAX_EVIDENCE_FILES}. "
+                                                "They are all in the evidence list now: attach the ones this question is about.")
+            out += in_use or [evidence_id]
+        return list(dict.fromkeys(out))
+
     def _stage_evidence(self, user: dict[str, Any], engagement_id: str,
                         evidence_ids: list[str], workspace: Path, prompt: str,
                         optional_ids: set[str] | None = None,
@@ -712,7 +733,9 @@ class EngagementAssistantService:
                 "document_type": str((item.get("metadata") or {}).get("document_type") or extension.lstrip(".").upper()),
                 "source_locations": [],
             }
-            if extension not in ALLOWED_EXTENSIONS:
+            if (item.get("metadata") or {}).get("from_archive"):
+                row["from_archive"] = item["metadata"]["from_archive"]
+            if extension not in ALLOWED_EXTENSIONS or extension == ".zip":  # a zip is staged only when nothing in it could be used
                 row["extraction_status"] = "UNSUPPORTED"
                 row["context"] = ""
             else:
@@ -777,6 +800,7 @@ class EngagementAssistantService:
                 raise ScopedAssistantError(409, "Restore this archived session before continuing it.")
             if session_id is None:
                 session["title"] = self._clean_title(prompt, truncate=True) or "New Chat"
+            requested_ids = self._without_archives(user, engagement_id, requested_ids)
             authorized_ids = list(dict.fromkeys([*session["evidence_ids"], *requested_ids]))
             if len(authorized_ids) > self.MAX_EVIDENCE_FILES:
                 raise ScopedAssistantError(400, f"A session may use at most {self.MAX_EVIDENCE_FILES} evidence files.")
@@ -800,6 +824,7 @@ class EngagementAssistantService:
                 on_step=lambda _: None,
             )
             registry = agent.registry
+            registry.file_aliases = {str(row["filename"]): str(workspace / row["file"]) for row in reversed(inventory) if row.get("file")}
             allowed_tools = self._tools_for_intent(task_intent)
             registry._tools = {name: spec for name, spec in registry._tools.items()
                                if name in self.SAFE_TOOLS and name in allowed_tools}
@@ -865,7 +890,17 @@ class EngagementAssistantService:
 
     def run_turn(self, prepared: PreparedTurn, prompt: str,
                  emit: Callable[[str, dict[str, Any]], None]) -> None:
-        stream = events.EventStream(emit, prepared.session_id, persist=prepared.add_event)
+        prepared.work = completion.Work(request=prompt.strip())
+
+        def settle(payload: dict[str, Any]) -> dict[str, Any]:
+            settled = completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids))
+            if settled is not payload:  # the conversation keeps what the user was told
+                for messages in (prepared.agent.messages, prepared.session.get("messages") or []):
+                    if messages and messages[-1].get("role") == "assistant":
+                        messages[-1] = {**messages[-1], "content": settled["content"]}
+            return settled
+
+        stream = events.EventStream(emit, prepared.session_id, persist=prepared.add_event, before_final=settle)
         running = self._running.setdefault(self._scope_key(str(prepared.user.get("id") or ""), prepared.engagement_id), [])
         running.append(prepared)
         try:
@@ -922,6 +957,8 @@ class EngagementAssistantService:
         if self._learn(prepared, prompt, references, stream) or self._answer_directly(prepared, prompt, references, stream):
             return
 
+        if self._run_checks(prepared, prompt, references, stream):
+            return
         if self._wants_team_analysis(prepared, prompt) and self._run_team_analysis(prepared, prompt, references, stream):
             return
         if self._wants_assignment(prepared, prompt) and self._run_assignment(prepared, prompt, references, stream):
@@ -932,7 +969,7 @@ class EngagementAssistantService:
         reading = self._reading(prepared, prompt)
         if (prepared.task_mode != "reconciliation" and reading.kind == "work" and reading.bank
                 and re.search(r"\bbank\s+reconciliation\b", reading.text) and not plan.action.startswith("export")
-                and not task_router._NEGATED_RECONCILIATION.search(reading.text)):
+                and not task_router.declines_reconciliation(reading.text)):
             # "BRS please", "bank reco karo": a bank reconciliation asked in short form or Hinglish
             prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
             self._run_deterministic_bank_reconciliation(prepared, prompt, references, stream)
@@ -960,6 +997,8 @@ class EngagementAssistantService:
                 self._run_verified_documents(prepared, plan, references, stream)
                 return
             self._finish_no_table_for_file(prepared, plan, references, stream)
+            return
+        if self._run_checks(prepared, prompt, references, stream, partly=True):
             return
         if prepared.task_mode == "document_inspection":
             selected = [row for row in prepared.inventory if str(row.get("id")) in set(prepared.turn_evidence_ids)]
@@ -1162,6 +1201,10 @@ class EngagementAssistantService:
             writer=lambda target: shutil.copyfile(outcome.workpaper, target), generator="genesis agent team")
         files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
         ready = bool(files_out and files_out[0]["status"] == "READY")
+        if outcome.status in ("verified", "completed"):
+            worked = [r for x in outcome.results.values() for r in (x.get("output") or {}).get("ratios") or [] if r.get("available")]
+            prepared.work.did([f"ratio:{r['ratio'].casefold()}" for r in worked], "worked out from the statements")
+            prepared.work.vouched = "prepared and verified by the agent team"
         self._finish_assistant_turn(prepared, template_reply(outcome, ready) if template_run else team_reply(outcome, ready),
                                     "COMPLETED" if outcome.status in ("verified", "completed") else "PARTIAL",
                                     references, stream, extra={"artifacts": files_out})
@@ -1313,15 +1356,86 @@ class EngagementAssistantService:
                 writer=lambda target: shutil.copyfile(done.workpaper, target), generator=f"genesis assignment ({done.model})")
             files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
             ready = bool(files_out and files_out[0]["status"] == "READY")
+            if done.status == "verified":
+                prepared.work.did_all("worked and checked step by step")
             self._finish_assistant_turn(prepared, done.reply + ("\n\nThe workbook with the full working is attached." if ready else ""),
                                         "COMPLETED" if done.status == "verified" else "PARTIAL", references, stream, extra={"artifacts": files_out})
             return True
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def _run_checks(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]], stream: events.EventStream, partly: bool = False) -> bool:
+        """Answer a request made only of pieces of audit work the procedures carry out themselves (workpapers/checks.py): no model.
+        False (nothing said yet) when it asks for anything else, or for files these checks cannot work on. ``partly``: it does ask for
+        something else, and no other engine takes it; the pieces that can be checked are checked, and the reply names the rest as missing."""
+        from audit_agent.workpapers import checks
+
+        files = self._model_workpaper_files(prepared)
+        chosen = set(prepared.turn_evidence_ids)
+        rows = [r for r in prepared.inventory if r["id"] in chosen and r.get("file")]
+        papers = [{"name": r["filename"], "payload": r.get("document_payload") or {}, "type": r.get("document_type"), "problem": r.get("validation_error")} for r in rows]
+        if not rows or completion.wants_to_know(prompt) or self._reading(prepared, prompt).formats_only:
+            return False
+        started = datetime.now(timezone.utc)
+        try:
+            outcome = checks.perform(prompt.strip(), files, log=lambda message: stream.publish("status", {"phase": "workpaper", "message": message}),
+                                     papers=papers, left_out=self._left_out_of_archives(prepared, rows), partly=partly)
+        except Exception:  # a file these checks cannot read is left to the other engines, which say what is wrong with it
+            logging.getLogger(__name__).exception("The checks could not be performed")
+            return False
+        if outcome is None:
+            return False
+        prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        prepared.session.pop("pending_plan", None)
+        stream.publish("tool_start", {"step": 1, "tool": "audit_procedures", "arguments": {"files": [r["filename"] for r in rows if r["filename"] not in outcome.unused], "started": started.isoformat()}})
+        stream.publish("tool_result", {"step": 1, "ok": True, "tool": "audit_procedures", "preview": {
+            "procedures": [p.title for p in outcome.procedures], "matters": sum(len(p.findings) for p in outcome.procedures)}})
+        self._declare(prepared, outcome)
+        text = checks.reply(outcome.procedures)
+        if outcome.unused:
+            text += f"\n\nNot used for this: {', '.join(outcome.unused)}."
+        if outcome.path is None:  # everything there is to say is in the reply
+            self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream)
+            return True
+        named = next((p for p in outcome.procedures if p.kind not in ("contents", "invoice")), outcome.procedures[0])
+        files_out = self._publish_workpaper(prepared, prompt, outcome, stream, named.title.split(":")[0], "workpapers.procedures")
+        ready = bool(files_out and files_out[0]["status"] == "READY")
+        text += "\n\nEvery row that was tested is in the attached working paper." if ready else f"\n\n**File not created:** {files_out[0]['error'] if files_out else 'the working paper could not be saved'}"
+        self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream, extra={"artifacts": files_out})
+        return True
+
+    @staticmethod
+    def _declare(prepared: PreparedTurn, outcome: Any) -> None:
+        """What the procedures of an outcome really carried out, and what they could not."""
+        prepared.work.known += " " + " ".join([*(row["filename"] for row in prepared.inventory), *(f"{p.title} {p.source}" for p in outcome.procedures)])
+        for p in outcome.procedures:
+            prepared.work.did(p.covers, p.title)
+        for p in outcome.procedures:
+            prepared.work.could_not(p.unable, everywhere=p.kind == "invoice")
+
+    def _left_out_of_archives(self, prepared: PreparedTurn, rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+        """What the zips these files came in also held, but which cannot be used."""
+        out: list[dict[str, str]] = []
+        for archive_id in dict.fromkeys(str(r["from_archive"]["id"]) for r in rows if r.get("from_archive")):
+            try:
+                item = self.platform.evidence.get_evidence(archive_id, prepared.user)
+            except (PermissionError, ValueError):
+                item = None
+            if item and item.get("engagement_id") == prepared.engagement_id:
+                out += (item.get("metadata") or {}).get("left_out") or []
+        return out
+
+    def _publish_workpaper(self, prepared: PreparedTurn, prompt: str, outcome: Any, stream: events.EventStream, title: str, generator: str) -> list[dict[str, Any]]:
+        from audit_agent.output import model as output_model
+        record = data_tools.make_artifact(
+            self, prepared, stream, filename=f"{output_model.slug(title, 'workpaper')}.xlsx", file_type="xlsx", kind="workpaper", description=prompt.strip()[:300],
+            writer=lambda target: shutil.copyfile(outcome.path, target), generator=generator)
+        files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
+        shutil.rmtree(outcome.path.parent, ignore_errors=True)
+        return files_out
+
     def _run_model_workpaper(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
                              stream: events.EventStream) -> None:
-        from audit_agent.output import model as output_model
         from audit_agent.workpapers import maker
 
         prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
@@ -1362,12 +1476,7 @@ class EngagementAssistantService:
                                        "preview": {"attempts": outcome.attempts, "figures_checked": len(outcome.confirmed),
                                                    "problems_left": len(outcome.faults)}})
         title = outcome.sheets[0] if outcome.sheets else "Working paper"
-        filename = f"{output_model.slug(title, 'workpaper')}.xlsx"
-        record = data_tools.make_artifact(
-            self, prepared, stream, filename=filename, file_type="xlsx", kind="workpaper", description=prompt.strip()[:300],
-            writer=lambda target: shutil.copyfile(outcome.path, target), generator=f"workpapers.maker ({outcome.model or maker.MODEL})")
-        files_out = data_tools.publish_artifacts(self, prepared, stream, [record])
-        shutil.rmtree(outcome.path.parent, ignore_errors=True)
+        files_out = self._publish_workpaper(prepared, prompt, outcome, stream, title, f"workpapers.maker ({outcome.model or 'no model needed'})")
         lines = [f"**{title}**" + (" is attached below." if files_out and files_out[0]["status"] == "READY" else "")]
         if outcome.sections:
             lines.append("It contains: " + "; ".join(outcome.sections) + ".")
@@ -1399,14 +1508,19 @@ class EngagementAssistantService:
             if cast_ok:
                 lines.append(f"- {cast_ok} statement totals were added up again and agree.")
         if outcome.faults:
-            lines.append(f"\n**Not yet right ({len(outcome.faults)})**: the checks below still fail after {outcome.attempts} attempts, "
-                         "so correct these before relying on the file:\n" + "\n".join(f"- {f}" for f in outcome.faults[:10]))
+            lines.append(f"\n**Not yet right**: the {len(outcome.faults)} point(s) at the top still fail after {outcome.attempts} attempts, "
+                         "so correct them before relying on the file.")
         elif outcome.confirmed:
             lines.append(f"\nEvery figure that names a statement line, listing column or party ({len(outcome.confirmed)}) "
                          "was checked against your files and agrees.")
         for item in files_out:
             if item["status"] != "READY":
                 lines.append(f"\n**File not created:** {item['filename']}: {item['error']}")
+        self._declare(prepared, outcome)
+        if any(outcome.casting):
+            prepared.work.did(("totals",), "statement totals added up again")
+        prepared.work.faults += list(outcome.faults)
+        prepared.work.unvouched = "written by the local model; no check of the program covers it, so please check it yourself"
         self._finish_assistant_turn(prepared, "\n".join(lines), "COMPLETED",
                                     references, stream, extra={"artifacts": files_out})
 
@@ -1715,11 +1829,21 @@ class EngagementAssistantService:
             "\n\nUser request: " + prompt.strip()
         )
 
+        used: set[str] = set()
+
         def on_agent_event(event: str, payload: dict[str, Any]) -> None:
+            if event == "tool_result" and payload.get("ok") and not payload.get("error"):
+                used.add(str(payload.get("tool") or ""))
             stream.publish(event, _scrub(payload, prepared.workspace.parent))
 
         try:
             answer = prepared.agent.run_turn(user_message, on_event=on_agent_event)
+            for tool in used:
+                prepared.work.did(completion.TOOL_COVERS.get(tool, ()), f"run with {tool}")
+            if prepared.inventory:
+                prepared.work.free_text = True
+                prepared.work.unvouched = "answered in the local model's own words; " + (
+                    "the program did not check it, so please compare it with the file" if used else "no check was run on the files")
             invented = self._invented_files(answer, " ".join([prompt] + [f"{row['filename']} {row['file']}" for row in prepared.inventory]))
             if invented:
                 names = ", ".join(row["filename"] for row in prepared.inventory) or "none"
@@ -1939,6 +2063,7 @@ class EngagementAssistantService:
                 status = "FAILED_OUTPUT"
             elif len(ready) < len(files) and status == "COMPLETED":
                 status = "COMPLETED_WITH_WARNINGS"
+        prepared.work.vouched = "quoted from the documents, each quotation verified"
         self._finish_assistant_turn(prepared, content, status, references, stream, extra=extra)
 
     def _document_files(self, prepared: PreparedTurn, plan: Any, items: list[dict[str, Any]], coverage: dict[str, Any],
@@ -2121,6 +2246,9 @@ class EngagementAssistantService:
                 warnings.append({"code": "unverified_figures", "evidence_id": None,
                                  "message": f"{len(unverified)} figure(s) could not be matched to the retrieved rows."})
             content = answer.strip()
+            prepared.work.free_text = True
+            prepared.work.unvouched = ("it is in the local model's own words; " + ("the figures in it are in the file, but the reasoning was not checked"
+                                                                                   if verified and not unverified else "the program did not check it") + ", so please compare it with the file")
             payload = {"content": content, "session_id": prepared.session_id,
                        "status": "PARTIAL" if omitted or unverified or usage.get("answer_cut_short") else "COMPLETED",
                        "evidence_references": references,
@@ -2177,8 +2305,9 @@ class EngagementAssistantService:
         name = re.sub(r"[^a-z0-9]+", " ", str(row.get("filename") or "").casefold()).strip()
         columns = [re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_")
                    for key in (records[0].keys() if records else [])]
-        book_name = bool(re.search(r"\b(book|ledger|cash book)\b", name))
-        statement_name = bool(re.search(r"\b(statement|estatement|bank stmt)\b", name))
+        named = bank_books.side_named(name)
+        book_name = named == "book" or bool(re.search(r"\bbooks?\b", name)) and named is None
+        statement_name = named == "bank_statement"
         book_score = (10 if book_name else 0) + sum(any(token in col for token in (
             "voucher", "payment_reference", "deposit_slip", "type_of_transaction", "amount_in_accounting_currency",
         )) for col in columns) * 2
@@ -2189,6 +2318,8 @@ class EngagementAssistantService:
             return "book"
         if statement_name and not book_name:
             return "bank_statement"
+        if records and bank_books.account_column(records):
+            return "book"  # every account with its vouchers: the general ledger
         if book_score >= 4 and book_score > statement_score:
             return "book"
         if statement_score >= 4 and statement_score > book_score:
@@ -2202,7 +2333,7 @@ class EngagementAssistantService:
         columns = [re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_") for key in records[0]]
         has_date = any("date" in col for col in columns)
         has_amount = any(any(token in col for token in (
-            "amount", "debit", "credit", "withdrawal", "deposit", "paid", "received",
+            "amount", "debit", "credit", "withdrawal", "deposit", "paid", "received", "receipt", "payment",
         )) for col in columns)
         return has_date and has_amount
 
@@ -2352,6 +2483,10 @@ class EngagementAssistantService:
             rows_by_id = {str(row.get("id")): row for row in prepared.inventory}
             selected = [rows_by_id[eid] for eid in selected_ids if eid in rows_by_id]
             names = [row["filename"] for row in selected]
+            if len(selected) > 2:  # a pack of files: the one ledger and the one bank statement in it, when their names say so
+                by_name = {role: [row for row in selected if self._bank_book_role(row, []) == role] for role in ("book", "bank_statement")}
+                if all(len(found) == 1 for found in by_name.values()):
+                    selected = by_name["book"] + by_name["bank_statement"]
             if len(selected) != 2:
                 return {"status": "needs_input", "field": "files", "options": names,
                         "message": ("Please select exactly two tabular evidence files for this bank/book reconciliation: "
@@ -2363,7 +2498,7 @@ class EngagementAssistantService:
                         "message": "These selected files could not be parsed for reconciliation: " + ", ".join(bad)}
             for row in selected:
                 extension = Path(str(row.get("file") or "")).suffix.lower()
-                if extension not in {".xlsx", ".xls", ".xlsb", ".csv", ".tsv", ".json", ".jsonl"}:
+                if extension not in {".xlsx", ".xlsm", ".xls", ".xlsb", ".csv", ".tsv", ".json", ".jsonl"}:
                     return {"status": "failed", "code": "invalid_dataset",
                             "message": f"{row['filename']} is not a supported tabular dataset."}
                 dataset_name = f"evidence_{row['id']}"
@@ -2405,13 +2540,34 @@ class EngagementAssistantService:
                 datasets.append({"row": src["row"], "name": name, "records": records, "role": src["role"]})
 
         for item in datasets:
-            if not self._transaction_fields_look_usable(item["records"]):
-                return {"status": "failed", "code": "mapping_ambiguous",
-                        "message": f"I parsed {item['row']['filename']}, but could not confidently identify both a transaction date and amount field. Please specify the relevant columns."}
-            item["role"] = item.get("role") or self._bank_book_role(item["row"], item["records"])
+            item["role"] = item.get("role") or self._bank_book_role(item["row"], item["records"]) \
+                or (bank_books.side_named(bank_books.heading_text(registry._resolve_path(item["row"]["file"]))) if sources is None else None)
+        unknown = [item for item in datasets if not item["role"]]
+        if len(datasets) == 2 and len(unknown) == 1:  # the other file says which side it is
+            known = next(item["role"] for item in datasets if item["role"])
+            unknown[0]["role"] = "bank_statement" if known == "book" else "book"
         if book_hint and sources is None:  # the user said which file is the book
             for item in datasets:
                 item["role"] = "book" if item["row"]["id"] == book_hint else "bank_statement"
+        ledger_account = ""
+        for item in datasets:
+            if item["role"] != "book":
+                continue
+            others = [d for d in datasets if d is not item]
+            about = " ".join([str(d["row"]["filename"]) for d in others] + ([] if sources is not None else [
+                bank_books.heading_text(registry._resolve_path(d["row"]["file"])) for d in others]))
+            limited, ledger_account, choices = bank_books.bank_account_only(item["records"], about)
+            if choices:
+                return {"status": "failed", "code": "mapping_ambiguous",
+                        "message": (f"{item['row']['filename']} holds every account, and I could not tell which one is the bank account of this statement. "
+                                    f"Accounts I found: {'; '.join(choices)}. Please attach the ledger of that bank account alone.")}
+            item["all_rows"], item["records"] = len(item["records"]), limited
+        for item in datasets:
+            item["records"] = bank_books.prepare(item["records"], item["role"] or "")
+            registry.datasets[item["name"]] = item["records"]
+            if not self._transaction_fields_look_usable(item["records"]):
+                return {"status": "failed", "code": "mapping_ambiguous",
+                        "message": f"I parsed {item['row']['filename']}, but could not confidently identify both a transaction date and amount field. Please specify the relevant columns."}
         books = [item for item in datasets if item["role"] == "book"]
         statements = [item for item in datasets if item["role"] == "bank_statement"]
         if len(books) != 1 or len(statements) != 1:
@@ -2420,6 +2576,9 @@ class EngagementAssistantService:
                                 "and which is the bank statement.")}
         book, statement = books[0], statements[0]
         tool_args = {"left_dataset": book["name"], "right_dataset": statement["name"], "export_excel": False}
+        shared = bank_books.shared_reference(book["records"], statement["records"])
+        if shared:
+            tool_args.update(left_ref_field=shared[0], right_ref_field=shared[1])
         emit("tool_start", {"step": base_step + 2, "tool": "multi_pass_reconcile",
                             "arguments": {"left_evidence_id": book["row"]["id"],
                                           "right_evidence_id": statement["row"]["id"],
@@ -2442,7 +2601,8 @@ class EngagementAssistantService:
         content = (
             f"Bank/book reconciliation completed using the deterministic engine. Execution ID: {execution_id}.\n\n"
             f"**Sources:** Bank book — {book['row']['filename']} ({len(book['records'])} parsed rows); "
-            f"bank statement — {statement['row']['filename']} ({len(statement['records'])} parsed rows).\n\n"
+            f"bank statement — {statement['row']['filename']} ({len(statement['records'])} parsed rows)."
+            + (f" The ledger holds every account ({book['all_rows']} rows); only “{ledger_account}” was compared." if ledger_account else "") + "\n\n"
             f"**Results:** {matched_count} confirmed matches; "
             f"{summary.get('unmatched_left', 0)} unmatched book items; {summary.get('unmatched_right', 0)} unmatched bank items; "
             f"{summary.get('review_candidate_pairs', 0)} review candidates; {summary.get('amount_mismatches', 0)} amount mismatches; "
@@ -2450,8 +2610,20 @@ class EngagementAssistantService:
             f"**Control totals:** book signed total {summary.get('left_signed_total')}; bank signed total {summary.get('right_signed_total')}; "
             f"variance {summary.get('signed_total_variance')}; opening balance variance {summary.get('opening_balance_variance')}; "
             f"closing balance variance {summary.get('closing_balance_variance')}; bank balance failures {summary.get('bank_balance_failures')}.\n\n"
-            "Matches that the engine classified as review candidates remain unconfirmed. See the structured reconciliation data for sampled matched, unmatched, review and variance items."
+            "Matches that the engine classified as review candidates remain unconfirmed."
         )
+        used = data.get("columns_used") or {}
+        data["undated_left"] = bank_books.undated(book["records"], used.get("left") or {})
+        data["undated_right"] = bank_books.undated(statement["records"], used.get("right") or {})
+        listed, proven = bank_books.describe(data)
+        head, _, rest = content.partition("**Results:**")
+        content = f"{head}{listed}\n\n**Results:**{rest}"
+        engine_data["proof"] = proven
+        if data["undated_left"] or data["undated_right"]:
+            prepared.work.faults.append(f"{len(data['undated_left']) + len(data['undated_right'])} row(s) with an amount but no readable date were not compared")
+        prepared.work.did(("bank_reconciliation", "unmatched"), "matched entry by entry, with the difference proven")
+        if abs(proven["unexplained"]) >= 0.01:
+            prepared.work.faults.append(f"{proven['unexplained']:,.2f} of the difference between the bank and the books is not explained by the open items")
         stage_note = engine_data.get("additional_stages")
         if stage_note:
             names = {"cheque_number": "cheque number", "narration_components": "amounts written in the narration", "bank_line_many_books": "one bank line for several book entries",
@@ -2533,6 +2705,7 @@ class EngagementAssistantService:
         if reply is None:
             return False
         prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+        prepared.work.exempt = True  # teaching, not work on the files
         self._finish_assistant_turn(prepared, reply, "COMPLETED", references, stream)
         return True
 
@@ -2552,29 +2725,39 @@ class EngagementAssistantService:
         """Questions with one correct answer are answered from code, so the small local model cannot invent it."""
         words = " ".join(task_router.split_prompt(prompt)[0].split())
         reply = None
+        wanted = [k for k in asked.keys(words) if k in loan_review.PIECES]
         if words and self._reading(prepared, prompt).kind == "acknowledge":
+            prepared.work.exempt = True
             reply = ("Glad that helps. Ask for the next area whenever you are ready, or tell me what to change in the "
                      "workpaper." if self._previous_workpaper(prepared) else "You're welcome. What would you like to look at next?")
         elif words and self._HELP.match(words):
             attached = ", ".join(row["filename"] for row in prepared.inventory) or "none yet"
+            prepared.work.exempt = True
             reply = ("I can help with these:\n\n"
                      "- Read an agreement (editable or scanned) and break it into a clause table: Excel, Word, PDF or PowerPoint\n"
                      "- Review a loan agreement: key terms, repayment checks, recalculated interest and points to follow up\n"
                      "- Learn your columns and clause categories, after you approve them\n"
                      f"{capabilities.menu()}\n\nFiles in this engagement: {attached}.")
-        elif self._LOAN_REVIEW.search(words) and not task_router.deliverables(words):
-            from audit_agent.tools import loan_review
+        elif (self._LOAN_REVIEW.search(words) or wanted and not completion.wants_to_know(words)) and not task_router.deliverables(words):
             chosen = set(prepared.turn_evidence_ids)
             loans = [row for row in prepared.inventory if row["id"] in chosen and isinstance(row.get("document_payload"), dict)
                      and loan_review.is_loan(row["document_payload"])]
             if loans:
-                reply = "\n\n".join(loan_review.chat_summary(row["filename"], loan_review.review(row["document_payload"])) for row in loans)
+                reviews = [(row["filename"], loan_review.review(row["document_payload"])) for row in loans]
+                reply = "\n\n".join(loan_review.chat_summary(name, result, wanted) for name, result in reviews)
+                prepared.work.unvouched = "the loan review does not cover it, so please check it yourself"
+                prepared.work.known = loan_review.SUBJECTS
+                for name, result in reviews:
+                    prepared.work.did(loan_review.performed(result)[0], "read clause by clause")
+                for name, result in reviews:
+                    prepared.work.could_not({piece: f"{why} ({name})" for piece, why in loan_review.performed(result)[1].items()}, everywhere=True)
         elif self._CONSEQUENCE.search(words) and not task_router.deliverables(words):
             # "What happens if ...": the small model tends to make up consequences, so quote the clauses instead.
             chosen = set(prepared.turn_evidence_ids)
             quoted = self._closest_clauses([row for row in prepared.inventory if row["id"] in chosen], words)
             if quoted:
                 reply = quoted.strip()
+                prepared.work.did(("on_default",), "the clauses are quoted")
         if reply is None:
             return False
         prepared.agent.messages.append({"role": "user", "content": prompt.strip()})

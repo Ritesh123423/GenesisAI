@@ -73,7 +73,7 @@ class DeterministicProcedureRunner:
                          "parameters": {"method", "sample_size", "amount_field"}},
         "document_extraction": {"engine": "read_document", "inputs": 1, "parameters": set()},
     }
-    TABULAR_EXTENSIONS = {".csv", ".tsv", ".json", ".jsonl", ".xlsx", ".xls", ".xlsb"}
+    TABULAR_EXTENSIONS = {".csv", ".tsv", ".json", ".jsonl", ".xlsx", ".xlsm", ".xls", ".xlsb"}
     DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
     MAX_DETAIL_ROWS = 100
 

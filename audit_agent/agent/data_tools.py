@@ -21,6 +21,10 @@ MD_ROWS = 10
 FILE_STEP = 90
 
 
+# Pieces of audit work (workpapers.asked) that an analysis of this kind answers.
+_INTENT_COVERS = {"unmatched": ("unmatched",)}
+
+
 def tabular_selection(prepared: Any) -> bool:
     chosen = set(prepared.turn_evidence_ids)
     rows = [r for r in prepared.inventory if r["id"] in chosen and r.get("file")]
@@ -141,6 +145,7 @@ def run_data_request(service: Any, prepared: Any, plan: Any, references: list[di
             artifacts = _deliver_files(service, prepared, stream, records_ds, None, outputs, {}, "export the cleaned data")
             extra["artifacts"] = artifacts
             content += "\n\n**Files:** " + "; ".join(a["filename"] for a in artifacts if a["status"] == "READY")
+        prepared.work.vouched = "carried out by the data engine"
         service._finish_assistant_turn(prepared, content, "COMPLETED", references, stream, extra=extra)
         return
     if intent:
@@ -177,6 +182,8 @@ def run_data_request(service: Any, prepared: Any, plan: Any, references: list[di
         if outcome["limitations"]:
             content += "\n\n**Limitations:** " + " ".join(outcome["limitations"])
         failed = [c for c in outcome["checks"] if not c["passed"]]
+        if not failed and intent in _INTENT_COVERS:
+            prepared.work.did(_INTENT_COVERS[intent], "worked out from the rows")
         if failed:
             content += "\n\n**A result check failed:** " + "; ".join(c["check"] for c in failed) + ". Please review before relying on this."
             status = "COMPLETED_WITH_WARNINGS"
@@ -211,6 +218,7 @@ def run_data_request(service: Any, prepared: Any, plan: Any, references: list[di
     if any(d.get("kind") == "pasted" for d in datasets):
         content += "\n\n_Based on the table you pasted in this chat; it is not uploaded evidence and has no source file behind it._"
         extra["input_origin"] = [{"origin": "pasted_table", "dataset_id": d["id"], "source": d["name"], "rows": d["row_count"]} for d in datasets if d.get("kind") == "pasted"]
+    prepared.work.vouched = "worked out from the rows and checked by the data engine"
     service._finish_assistant_turn(prepared, content, status, references, stream, extra=extra)
 
 

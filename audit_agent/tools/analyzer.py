@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from typing import Any
 
-from audit_agent.tools.cleaner import parse_currency_or_number, parse_date_iso
+from audit_agent.tools.cleaner import parse_currency_or_number, iso_date
 
 
 def _unique_subset(
@@ -593,7 +593,7 @@ def multi_pass_reconcile(
     def date_value(row: dict[str, Any], field: str | None) -> str:
         cache_key = (id(row), field)
         if cache_key not in _date_cache:
-            _date_cache[cache_key] = parse_date_iso(row.get(field)) or "" if field else ""
+            _date_cache[cache_key] = iso_date(row.get(field)) if field else ""
         return _date_cache[cache_key]
 
     def date_ordinal(row: dict[str, Any], field: str | None) -> int | None:

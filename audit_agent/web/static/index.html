@@ -3250,9 +3250,9 @@ function DataTable(cfg) {
 }
 
 /* File uploader ----------------------------------------------------------- */
-const ACCEPTED = ['xlsx', 'xlsb', 'xls', 'csv', 'pdf', 'docx', 'json', 'jsonl', 'tsv', 'txt', 'png', 'jpg', 'jpeg', 'tiff', 'tif', 'bmp', 'webp'];
+const ACCEPTED = ['zip', 'xlsx', 'xlsm', 'xlsb', 'xls', 'csv', 'pdf', 'docx', 'json', 'jsonl', 'tsv', 'txt', 'png', 'jpg', 'jpeg', 'tiff', 'tif', 'bmp', 'webp'];
 const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
-const UPLOAD_FORMAT_HINT = `PDF (scanned OCR) · XLS/XLSX/XLSB · CSV/TSV · DOCX · JSON/TXT · images · ${Fmt.bytes(MAX_UPLOAD_BYTES)} max`;
+const UPLOAD_FORMAT_HINT = `PDF (scanned OCR) · XLS/XLSX/XLSM/XLSB · CSV/TSV · ZIP · DOCX · JSON/TXT · images · ${Fmt.bytes(MAX_UPLOAD_BYTES)} max`;
 
 /** Drive a progress bar with a composited transform rather than its width. */
 function setProgress(bar, fraction) {
@@ -11169,11 +11169,11 @@ function finalizeOrchCard(card, payload, onClarify) {
 
 function finalStatusWarning(status) {
   if (!status || status === 'COMPLETED' || status === 'NEEDS_INPUT') return null;
-  if (status === 'PARTIAL') return { text: 'Completed partially — some items or steps could not be completed. Review the details above.', tone: 'warn' };
+  if (status === 'PARTIAL') return { text: 'Not finished — see above for what is still missing.', tone: 'warn' };
   if (status === 'NOT_FOUND') return { text: 'The requested information was not found in the reviewed evidence. Review the details above.', tone: 'warn' };
   if (status === 'UNSUPPORTED') return { text: 'The requested workflow is not supported for these files. Review the details above.', tone: 'warn' };
   if (status === 'FAILED_OUTPUT') return { text: 'Output file generation failed. Review the error details above.', tone: 'warn' };
-  return { text: 'Completed with warnings or check failures. Review before relying on this result.', tone: 'warn' };
+  return { text: 'Done, but some checks raised warnings. Review them before relying on this result.', tone: 'warn' };
 }
 
 function renderInputOriginStrip(payload) {
