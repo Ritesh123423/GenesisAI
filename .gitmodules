@@ -1,0 +1,9 @@
+[submodule "vendor/genjutsu"]
+	path = vendor/genjutsu
+	url = https://github.com/AThevon/genjutsu
+[submodule "vendor/harness2"]
+	path = vendor/harness2
+	url = https://github.com/google-research/harness2
+[submodule "vendor/ui-ux-pro-max-skill"]
+	path = vendor/ui-ux-pro-max-skill
+	url = https://github.com/nextlevelbuilder/ui-ux-pro-max-skill
