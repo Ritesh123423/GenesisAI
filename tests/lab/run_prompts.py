@@ -24,6 +24,7 @@ from audit_agent.workpapers import maker
 
 from tests.lab.prompts import ALL, Case
 
+os.environ["GENESIS_PLANNER"] = "0"  # this lab measures the routes the program finds without the model
 maker.available = lambda: None  # never load a model; "available" means the router may choose it
 
 FILES = {

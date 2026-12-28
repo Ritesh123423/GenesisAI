@@ -16,7 +16,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -27,7 +26,7 @@ from typing import Any, Callable
 from openpyxl import load_workbook
 
 from audit_agent.agent.context_budget import estimate_tokens, fit_lines
-from audit_agent.genesis import gateway
+from audit_agent.genesis import gateway, sandbox
 from audit_agent.genesis.gateway import RESERVE_GB, SHARE_OF_RAM, need_gb as _need_gb
 
 from .checker import check as verify, figures as workpaper_figures
@@ -36,7 +35,7 @@ from .readers import Inputs, inputs, words
 HERE = Path(__file__).resolve().parent
 ATTEMPTS = 5
 MAX_SECONDS = int(os.environ.get("GENESIS_WORKPAPER_SECONDS", 720))
-RUN_SECONDS = 180
+RUN_SECONDS = sandbox.SECONDS
 ASK_SECONDS = int(os.environ.get("GENESIS_ASK_SECONDS", 420))
 DESCRIBE_CHARS = 6000
 CONTEXT = gateway.MAX_CONTEXT
@@ -275,36 +274,10 @@ def _turns(system: str, evidence: str, task: str, *after: str) -> list[dict[str,
             *({"role": ("assistant", "user")[n % 2], "content": x} for n, x in enumerate(after))]
 
 
-def _step_back() -> None:
-    """Below the apps you are using. A process already at the lowest priority stays there."""
-    try:
-        os.nice(10)
-    except OSError:
-        pass
-
-
 def _sandboxed(code: str, folder: Path) -> tuple[bool, str]:
     # Python's isolated mode leaves the program's own folder off the import path, so wp.py is added back here.
     (folder / "task.py").write_text("import sys\nsys.path.insert(0, '.')\n" + code, encoding="utf-8")
-    quote = lambda p: json.dumps(str(p))
-    python_home = Path(sys.prefix)
-    rules = f"""(version 1)
-(allow default)
-(deny network*)
-(deny mach-lookup)
-(deny appleevent-send)
-(deny file-write*)
-(allow file-write* (subpath {quote(folder)}) (literal "/dev/null"))
-(deny file-read-data (subpath "/Users") (subpath "/Volumes"))
-(allow file-read-data (subpath {quote(python_home)}) (subpath {quote(folder)}))"""
-    try:
-        done = subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, sys.executable, "-I", "-B", "task.py"],
-                              cwd=folder, env={"PATH": "/usr/bin:/bin", "TMPDIR": str(folder)},
-                              capture_output=True, text=True, timeout=RUN_SECONDS,
-                              preexec_fn=_step_back)
-    except subprocess.TimeoutExpired:
-        return False, f"The program ran for more than {RUN_SECONDS} seconds."
-    return done.returncode == 0, (done.stdout if done.returncode == 0 else done.stderr)[-3000:]
+    return sandbox.run("task.py", folder, writable=folder, seconds=RUN_SECONDS)
 
 
 def _add_procedures(path: Path | None, found: list, data: Inputs, placed: dict | None = None) -> Path:
@@ -383,7 +356,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
         (folder / "output").mkdir()
         for path, name in files:
             safe = re.sub(r"[^\w.\- ]", "_", Path(name).name) or path.name
-            if Path(safe).suffix.lower() not in SPREADSHEETS:
+            if Path(safe).suffix.lower() != path.suffix.lower():
                 safe += path.suffix
             shutil.copyfile(path, folder / "inputs" / safe)
         log("Reading the statements and listings in your files…")

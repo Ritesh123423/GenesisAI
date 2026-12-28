@@ -28,9 +28,11 @@ from audit_agent.tools import formats
 from audit_agent.workpapers.procedures import _date
 from audit_agent.workpapers.readers import Inputs, Table, num, read_sheet, similarity
 
-SHEETS = (".xlsx", ".xlsm", ".csv", ".tsv", ".xls")
+SHEETS = (".xlsx", ".xlsm", ".csv", ".tsv", ".xls", ".xlsb")
 DOCUMENTS = tuple(sorted(formats.UPLOAD - formats.of("archive") - set(SHEETS)))   # everything else that can be read
 ID_WORD = re.compile(r"\b(?:no|nos|number|code|id|ref|reference|gstin|pan|voucher|invoice|bill|docket|serial|roll|folio)\b\.?", re.I)
+MOST_COMPARED = 25      # with more tables than this (one sheet for every bank account) they are not all compared with each other
+MONEY_WORD = re.compile(r"\b(?:amount|amt|total|value|balance|price|rate|cost|paid|received|due|outstanding|tax|net|gross|rs|inr|qty|quantity)\b\.?", re.I)
 
 
 def idkey(value: Any) -> str:
@@ -171,7 +173,7 @@ def _frame_from_table(t: Any, name: str, hidden: bool = False) -> Frame:
             values = [num(v) for v in raw]
             whole = all(v is None or float(v).is_integer() for v in values)
             distinct = {v for v in values if v is not None}
-            if ID_WORD.search(column) and whole and len(distinct) >= 0.9 * max(1, len(filled)) and min(distinct, default=0) > 99:
+            if ID_WORD.search(column) and not MONEY_WORD.search(column) and whole and len(distinct) >= 0.9 * max(1, len(filled)) and min(distinct, default=0) > 99:
                 data[column], kinds[column] = pd.Series([None if v is None else str(int(v)) for v in values], dtype="object"), "text"
             else:
                 data[column], kinds[column] = pd.Series([float("nan") if v is None else float(v) for v in values], dtype="float64"), "number"
@@ -198,6 +200,23 @@ def _frame_from_statement(s: Any, name: str) -> Frame:
     df = pd.DataFrame(records)
     kinds = {c: ("number" if c in map(str, periods) else "text") for c in df.columns if c != "_row"}
     return Frame(name, f"{s.source} › {s.name}", df, kinds, {}, [t for t in (s.title, s.unit) if t])
+
+
+def _own_columns(s: Any) -> bool:
+    """Whether a sheet read as a statement has columns of its own beside the lines, their notes and the periods (a "Group" for
+    every ledger). It is a listing over two years then, and every column of it is wanted."""
+    grid, head = getattr(s, "grid", None), getattr(s, "header", None)
+    if not grid or head is None:
+        return False
+    first, body = s.columns[0][0], [r for r in grid[head + 1:] if any(v not in (None, "") for v in r)]
+    taken = {c for c, _ in s.columns}
+    for c, title in enumerate(grid[head]):
+        if c in taken or not isinstance(title, str) or not title.strip() or re.search(r"particular|description|\bnotes?\b|^\W*(?:s|sr|sl)\.?\s*no", title, re.I):
+            continue
+        filled = sum(c < len(r) and r[c] not in (None, "") for r in body)
+        if filled >= 0.6 * len(body) and any(k != c and k < first and k < len(grid[head]) and grid[head][k] for k in range(len(grid[head]))):
+            return True
+    return False
 
 
 def _plain_table(name: str, grid: list[list[Any]], source: str) -> Table | None:
@@ -245,7 +264,8 @@ def binding(rule: Rule) -> bool:
 class Evidence:
     """Everything in a folder of client files."""
 
-    def __init__(self, folder: str | Path):
+    def __init__(self, folder: str | Path, quick: bool = False):
+        """``quick``: the tables and the documents only, without comparing every table with every other one."""
         self.folder = Path(folder)
         self.frames: dict[str, Frame] = {}
         self.rules: list[Rule] = []
@@ -259,12 +279,13 @@ class Evidence:
             self._add(item, per_file.get(item.source, 1))
         self._other_sheets(per_file)
         self._documents()
-        self.links: list[Link] = _links(self.frames)
+        quick = quick or len(self.frames) > MOST_COMPARED
+        self.links: list[Link] = [] if quick else _links(self.frames)
         link_columns(self.frames, self.links)
         for f in self.frames.values():
             f.period = period_covered(f.source.rsplit("›", 1)[-1], *f.titles, Path(f.source.split("›")[0].strip()).stem.replace("_", " "))
-        self.facts: list[Fact] = facts(self.frames, self.links)
-        self.leads: list[str] = self._procedure_leads()   # what the engine's own procedures found, in words
+        self.facts: list[Fact] = [] if quick else facts(self.frames, self.links)
+        self.leads: list[str] = [] if quick else self._procedure_leads()   # what the engine's own procedures found, in words
 
     # ------------------------------------------------------------------ building
     def _name(self, source: str, sheet: str, alone: bool) -> str:
@@ -277,6 +298,8 @@ class Evidence:
 
     def _add(self, item: Any, sheets_in_file: int, hidden: bool = False) -> None:
         name = self._name(item.source, item.name, sheets_in_file == 1)
+        if item.kind == "statement" and _own_columns(item):
+            item = Table(item.name, item.grid, item.header, item.source)
         frame = _frame_from_statement(item, name) if item.kind == "statement" else _frame_from_table(item, name, hidden)
         frame.hidden = hidden
         if len(frame.df):
@@ -324,14 +347,12 @@ class Evidence:
                         continue
                     grid = [list(r) for r in ws.iter_rows(values_only=True)]
                     self._grid(path.name, ws.title, grid, per_file.get(path.name, 1) + 1, hidden=True)
-            elif suffix == ".xls":
-                try:
-                    from audit_agent.tools.parser import _load_xls_workbook
-                    book = _load_xls_workbook(str(path))
-                    for ws in book.worksheets:
-                        self._grid(path.name, ws.title, [list(r) for r in ws.iter_rows(values_only=True)], len(book.worksheets))
-                except Exception as exc:
-                    self.unread.append(f"{path.name} ({type(exc).__name__})")
+            elif suffix in (".xls", ".xlsb"):   # their visible sheets are among the inputs already
+                from audit_agent.tools import parser
+                old: Any = (parser._load_xls_workbook if suffix == ".xls" else parser._load_xlsb_workbook)(str(path))
+                for ws in [] if isinstance(old, dict) else old.worksheets:
+                    if getattr(ws, "sheet_state", "visible") != "visible":
+                        self._grid(path.name, ws.title, [list(r) for r in ws.iter_rows(values_only=True)], per_file.get(path.name, 1) + 1, hidden=True)
 
     def _grid(self, source: str, sheet: str, grid: list[list[Any]], sheets: int, hidden: bool = False) -> None:
         found = (read_sheet(sheet, grid, source) or _plain_table(sheet, grid, source)) \

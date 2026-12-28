@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+os.environ.setdefault("GENESIS_PLANNER", "0")   # no test reaches the real model by itself; the tests of the planner switch it on with a scripted one
+
 ROOT = Path(__file__).resolve().parents[1]
 ORDER = ("Passed", "Blocked", "Failed")
 _seen: dict[str, dict] = {}

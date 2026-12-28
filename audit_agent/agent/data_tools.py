@@ -91,9 +91,22 @@ def _with_progress(stream: Any, filename: str, writer: Callable[[Path], Any], ev
     return run
 
 
+def _dressed(prepared: Any, writer: Callable[[Path], Any]) -> Callable[[Path], Any]:
+    """The workbook of any engine with the colours, borders and formats the user asked for, read back from the finished file."""
+    def run(target: Path) -> None:
+        from audit_agent.workpapers import looks
+        writer(target)
+        done, not_done = looks.dress(target, prepared.looks)
+        prepared.looked[0].extend(x for x in done if x not in prepared.looked[0])
+        prepared.looked[1].extend(x for x in not_done if x not in prepared.looked[1])
+    return run
+
+
 def make_artifact(service: Any, prepared: Any, stream: Any, *, filename: str, file_type: str, writer: Callable[[Path], Any],
                   kind: str, description: str, dataset_ids: list[str] | None = None, operation_id: str | None = None,
                   generator: str = "") -> dict[str, Any]:
+    if file_type == "xlsx" and getattr(prepared, "looks", None):
+        writer = _dressed(prepared, writer)
     return service.platform.artifacts.create(
         engagement_id=prepared.engagement_id, org_id=prepared.user.get("org_id"), user_id=prepared.user["id"], filename=filename,
         file_type=file_type, generator=_with_progress(stream, filename, writer), kind=kind, description=description, session_id=prepared.session_id,

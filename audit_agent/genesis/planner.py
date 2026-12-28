@@ -1,0 +1,472 @@
+"""Any request, in any words, becomes a plan the program can check.
+
+The local model reads the message and what the files look like (sheet names, headings, five sample rows) and fills in a form:
+what is wanted, each thing that was asked for in the user's own words, which of the program's procedures do it, which tables
+have to be made with which columns, and how they should look. The form is held to a schema while the model writes it, and
+``check`` then holds it to the files: a table or a column that does not exist, a colour nobody knows or a wish that was left out
+goes back to the model once. What still does not fit is dropped and said, never guessed.
+
+The model works nothing out here and no figure of the client passes through the plan: the figures come from Python later on.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from difflib import get_close_matches
+from typing import Any, Callable, Sequence
+
+import pandas as pd
+
+from audit_agent.genesis import knowledge
+from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey
+from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
+from audit_agent.workpapers import corrections
+from audit_agent.workpapers.corrections import Look
+
+SAMPLE = 5                 # rows of a table the model sees
+WIDEST = 24                # columns of a table that are shown with sample values
+OUTLINE_CHARS = 5200       # about 1,900 tokens; the 7B model reads that in a few seconds
+SAME_SHEETS = 3            # this many sheets with the same headings are offered as one table as well
+
+# What the program can already do by itself, each for exactly what it says. ``ask`` is the plain request the procedure is given.
+PROCEDURES: dict[str, tuple[str, str]] = {
+    "full_review": ("a complete audit of all the files: every check that applies, a whole set of working papers", "Check everything and prepare the audit workpapers"),
+    "analytical_review": ("compare financial statements with last year: movements, ratios, unusual changes", "Analyse the financial statements: variance, ratios and unusual movements"),
+    "bank_reconciliation": ("match the single entries of a bank statement with the single entries of the cash or bank book", "Reconcile the bank statement with the books and list the items that do not match"),
+    "depreciation": ("work the depreciation of a fixed asset register out again", "Check the depreciation"),
+    "payroll": ("test PF, ESI, professional tax and net pay in a payroll sheet", "Check PF, ESI, professional tax and net pay"),
+    "gst": ("test input tax credit in GSTR-2B or a purchase register", "Which invoices have blocked credit, and how much input tax credit can be taken?"),
+    "trial_balance": ("test whether a trial balance tallies and which accounts stand on the wrong side", "Does the trial balance tally? List the accounts on the wrong side"),
+    "paid_twice": ("find bills or payments entered twice in a ledger", "Find bills paid twice"),
+    "cash_limit": ("find cash payments over the section 40A(3) limit", "Find cash payments over the section 40A(3) limit"),
+    "cut_off": ("find entries dated outside the period", "Check cut-off"),
+    "loan_review": ("read a loan agreement: key terms, covenants, default", "Review the loan agreement: key terms, covenants, what happens on default and anything inconsistent"),
+    "rules_test": ("test the records of a table against the written conditions of an attached agreement or policy", ""),
+    "read_documents": ("answer from the text of an attached document (agreement, letter, PDF)", ""),
+    "explain": ("explain a rule or an idea of accounting, tax or audit in words; nothing is made from the tables", ""),
+}
+
+PARTS = ("header", "title", "totals", "figures", "text", "row", "column", "tab", "sheet", "flagged")
+DOES = ("fill", "colour", "bold", "italic", "underline", "size", "font", "borders", "number", "width", "wrap", "align", "freeze", "filter", "gridlines", "page", "hide")
+
+SYSTEM = """You plan the work of an audit assistant. Read the request, which may be in English, Hindi or Hinglish and badly spelt, and the list of tables. Fill in the plan. Do not calculate anything; Python does the work from your plan.
+
+wants: the request said again in one plain English sentence.
+asks: every separate thing the user asks for, in the order of the request. words = copied letter by letter from the request, never from the tables; means = the same in a few English words.
+procedures: ready-made checks. Name one ONLY when the request is for exactly that check. For anything else leave the list empty and describe sheets.
+sheets: the tables to make for everything the procedures do not do; usually one. each_row = what one row stands for. only = the condition for the rows that are wanted, or empty when all are. order = how they are sorted, or empty. first = how many rows are wanted ("top 5" is 5), or 0 for all.
+columns = the columns of the finished table in order: first what names the row, then the figures, then the results. Put in what the user asks for and what is needed to follow it, nothing else. When a usual layout is given below, take its columns too. how = "copy" (rule = the one column of the table it is taken from), "work out" (rule = in words how, with the names of the columns; no Excel functions), or "leave blank" (rule empty) when no table holds it, such as a confirmation, a reference or remarks. Never use another figure in its place.
+looks: only the looks the user asks for (colours, bold, borders, fonts, number format, width); words = copied from the request. Empty when none is asked for.
+question: one short question ONLY when the request cannot be carried out without the answer. Otherwise empty.
+
+What words usually mean, unless the user says otherwise:
+- An age, overdue days or an ageing band: days = period_end minus Due Date (minus the invoice date when there is no due date). A band column holds the sum of the balance of the rows whose days fall in it.
+- Columns for two years are never added together. "Total", "largest" and "share" are about the current year only.
+- Net realisable value = quantity x selling price. It is below cost when it is less than the value at cost. Not moved for a time: period_end minus the last issue date."""
+
+
+@dataclass
+class Column:
+    name: str
+    how: str = "work out"        # copy, work out, leave blank
+    source: str = ""             # the column of the client's table, when it is copied
+    rule: str = ""               # how it is worked out, in words
+
+
+@dataclass
+class Sheet:
+    name: str
+    tables: list[str] = field(default_factory=list)
+    each_row: str = ""
+    columns: list[Column] = field(default_factory=list)
+    only: str = ""
+    order: str = ""
+    first: int = 0               # how many rows are wanted; 0 means all
+
+
+@dataclass
+class Ask:
+    words: str
+    means: str
+
+
+@dataclass
+class Plan:
+    request: str
+    wants: str = ""
+    asks: list[Ask] = field(default_factory=list)
+    procedures: list[str] = field(default_factory=list)
+    sheets: list[Sheet] = field(default_factory=list)
+    looks: list[Look] = field(default_factory=list)
+    question: str = ""
+    dropped: list[str] = field(default_factory=list)     # what the plan asked for that cannot be done, in words
+    blanks: list[str] = field(default_factory=list)      # columns the files cannot fill, with what is missing
+    uncovered: list[str] = field(default_factory=list)   # words of the request no part of the plan speaks for
+    model: str = ""
+    seconds: float = 0.0
+
+    def told(self) -> dict[str, Any]:
+        """The plan for the record of the turn."""
+        return {k: v for k, v in asdict(self).items() if v not in ("", [], 0.0)}
+
+
+# ------------------------------------------------------------------------------------------- what the files look like
+def shared(frames: dict[str, Frame]) -> dict[str, Frame]:
+    """Sheets with the same headings (one for every month, one for every bank account) put under each other as one more table,
+    with the name of the sheet as its first column."""
+    groups: dict[tuple[str, ...], list[Frame]] = {}
+    for f in frames.values():
+        if not f.hidden:
+            groups.setdefault((f.source.split(" › ")[0], *f.kinds), []).append(f)
+    out: dict[str, Frame] = {}
+    for alike in groups.values():
+        if len(alike) < SAME_SHEETS:
+            continue
+        parts = []
+        for f in alike:
+            part = f.df.copy()
+            part.insert(0, "Sheet", f.source.split(" › ")[-1])
+            part["_source"] = f.source
+            parts.append(part)
+        first = alike[0]
+        name = f"all_{len(alike)}_{first.name}"[:44].rstrip("_")
+        out[name] = Frame(name, f"{first.source.split(' › ')[0]} › {len(alike)} sheets", pd.concat(parts, ignore_index=True), {"Sheet": "text", **first.kinds}, first.letters)
+    return out
+
+
+def _said(texts: Sequence[str]) -> set[str]:
+    return {w for t in texts for w in re.findall(r"[a-z]{3,}", t.casefold())}
+
+
+def ranked(evidence: Evidence, request: str) -> list[Frame]:
+    """The tables worth showing, the likeliest first: named in the request, holding figures, long."""
+    frames = {**evidence.frames, **shared(evidence.frames)}
+    folded = {idkey(n) for s in shared(evidence.frames).values() for n in s.df["_source"].unique()}
+    wanted = _said([request])
+
+    def weight(f: Frame) -> float:
+        named = len(wanted & _said([f.source, *f.titles])) * 3 + len(wanted & _said(list(f.kinds)))
+        alone = idkey(f.source) in folded    # one of many like it: the table that holds them all is shown instead
+        return named + min(len(f.df), 400) / 100 + ("number" in f.kinds.values()) - 8 * alone - 4 * f.hidden
+    return sorted(frames.values(), key=lambda f: -weight(f))
+
+
+def outline(evidence: Evidence, request: str, limit: int = OUTLINE_CHARS) -> tuple[str, list[Frame]]:
+    """What the model is shown of the files, and the tables it was shown."""
+    order = ranked(evidence, request)
+    shown: list[Frame] = []
+    parts: list[str] = []
+    size = 0
+    for f in order:
+        rows = SAMPLE if len(order) <= 2 else 3 if len(order) <= 5 else 2
+        names = list(f.kinds)
+        text = [f'Table {len(shown) + 1}: {len(f.df)} rows, from {f.source}' + (f" ({' / '.join(f.titles)[:120]})" if f.titles else ""),
+                "  columns: " + " | ".join(f"{c} [{f.kinds[c]}]" for c in names[:WIDEST]) + (" | " + " | ".join(names[WIDEST:]) if len(names) > WIDEST else "")]
+        text += ["  row: " + " | ".join(_show(r[c])[:28] for c in names[:WIDEST]) for _, r in f.df.head(rows).iterrows()]
+        said = "\n".join(text)
+        if size + len(said) > limit and shown:
+            said = "\n".join(text[:2])
+            if size + len(said) > limit:
+                break
+        parts.append(said)
+        shown.append(f)
+        size += len(said)
+    left = len(order) - len(shown)
+    if left:
+        parts.append(f"({left} more tables are not shown: " + ", ".join(f.source.split(" › ")[-1] for f in order[len(shown):len(shown) + 12]) + (" …)" if left > 12 else ")"))
+    documents: dict[str, list[str]] = {}
+    for rule in evidence.rules:
+        documents.setdefault(re.split(r" (?:page|paragraph|row) \d| › ", rule.source)[0], []).append(rule.text)
+    for name, texts in list(documents.items())[:6]:
+        if not any(f.source.startswith(name) for f in evidence.frames.values()):
+            parts.append(f"DOCUMENT {name}: " + " ".join(texts)[:350])
+    return "\n".join(parts), shown
+
+
+# ------------------------------------------------------------------------------------------- the form
+def _text(limit: int = 200) -> dict[str, Any]:
+    return {"type": "string", "maxLength": limit}
+
+
+def _list(of: dict[str, Any], most: int) -> dict[str, Any]:
+    return {"type": "array", "items": of, "maxItems": most}
+
+
+def _form(**fields: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "properties": fields, "required": list(fields)}
+
+
+def schema(tables: Sequence[str]) -> dict[str, Any]:
+    column = _form(name=_text(60), how={"type": "string", "enum": ["copy", "work out", "leave blank"]}, rule=_text(200))
+    sheet = _form(name=_text(31), tables=_list({"type": "string", "enum": list(tables) or ["none"]}, 4), each_row=_text(80), columns=_list(column, 16), only=_text(160), order=_text(80), first={"type": "integer", "minimum": 0, "maximum": 1000})
+    look = _form(words=_text(80), part={"type": "string", "enum": list(PARTS)}, do={"type": "string", "enum": list(DOES)}, value=_text(40), at=_text(60))
+    return _form(wants=_text(260), asks=_list(_form(words=_text(160), means=_text(70)), 10), procedures=_list({"type": "string", "enum": list(PROCEDURES)}, 4),
+                 sheets=_list(sheet, 5), looks=_list(look, 10), question=_text(160))
+
+
+# One example on a subject far from any audit, so that it shows the form and gives no answer away.
+_EXAMPLE = (("Table 1: 212 rows, from trips.xlsx › Log\n  columns: Vehicle [text] | Trip Date [date] | Driver [text] | Litres [number] | Diesel Cost [number]\n  row: HR-55 | 2025-05-03 | Ramesh | 40 | 3,720\n\n"
+             "REQUEST: may ke trips ka gaadi wise diesel ka kharcha nikalo sabse jyada upar, sirf top 3, total ka % bhi aur driver ki sign ka column. heading yellow karna"),
+            {"wants": "Diesel cost of the trips of May for each vehicle, the three highest first, with the share of the total and a column for the driver's signature, under a yellow header.",
+             "asks": [{"words": "may ke trips ka", "means": "only trips of May"}, {"words": "gaadi wise diesel ka kharcha nikalo", "means": "diesel cost per vehicle"}, {"words": "sabse jyada upar, sirf top 3", "means": "three highest, highest first"},
+                      {"words": "total ka % bhi", "means": "share of the total"}, {"words": "driver ki sign ka column", "means": "column for the driver's signature"}, {"words": "heading yellow karna", "means": "yellow header"}],
+             "procedures": [],
+             "sheets": [{"name": "Diesel by vehicle", "tables": ["Table 1"], "each_row": "vehicle",
+                         "columns": [{"name": "Vehicle", "how": "copy", "rule": "Vehicle"}, {"name": "Diesel cost", "how": "work out", "rule": "sum of Diesel Cost for the vehicle"},
+                                     {"name": "Share of total %", "how": "work out", "rule": "Diesel cost / sum of Diesel Cost of all rows of the table * 100"}, {"name": "Driver's signature", "how": "leave blank", "rule": ""}],
+                         "only": "Trip Date in May", "order": "Diesel cost, highest first", "first": 3}],
+             "looks": [{"words": "heading yellow karna", "part": "header", "do": "fill", "value": "yellow", "at": ""}], "question": ""})
+
+
+def _prompt(request: str, files: str, hints: str, earlier: str = "") -> list[dict[str, str]]:
+    ready = "\n".join(f"- {name}: {what}" for name, (what, _) in PROCEDURES.items())
+    return [{"role": "system", "content": SYSTEM + "\n\nReady-made checks:\n" + ready},
+            {"role": "user", "content": _EXAMPLE[0]}, {"role": "assistant", "content": json.dumps(_EXAMPLE[1], separators=(",", ":"))},
+            {"role": "user", "content": f"{files}\n\n{hints}" + (f"DONE BEFORE in this chat, only to understand words like 'it' or 'the same': {earlier}\n\n" if earlier else "") + f"REQUEST: {request}"}]
+
+
+_PAPER = re.compile(r"\bwork\w*\W{0,2}pap\w*|\bw\W?ps?\b|\bworkings?\b|\bschedules?\b|\blead\b|वर्क|कार्यपत्र|शेड्यूल", re.I)   # only whether a usual layout is shown
+
+
+def layout_for(request: str, shown: Sequence[Frame]) -> Any:
+    """How a working paper on this subject is usually laid out, from the program's own notes; None when no working paper is asked for."""
+    if not _PAPER.search(request):
+        return None
+    return knowledge.layout(" ".join([request, request, *(w for f in shown[:2] for w in (f.source, *f.titles, *f.kinds))]))
+
+
+def _put_back(plan: Plan, note: Any) -> None:
+    """Columns of the usual layout the plan left out, where they belong. The user's own columns stay as they are."""
+    if note is None or len(plan.sheets) != 1:
+        return
+    sheet = plan.sheets[0]
+
+    def telling(text: str) -> list[str]:
+        little = {"and", "of", "the", "per", "as", "a", "on", "by", "for", "from", "in", "to", "number", "no", "balance"}
+        return [w[:6] for w in re.findall(r"[a-z0-9]+", text.casefold()) if w not in little]
+
+    def named(name: str) -> int | None:
+        """The planned column that is this one: it has the word that tells it from the others (the last: "confirmation", "ref")."""
+        mark = telling(name)[-1]
+        return next((n for n, c in enumerate(sheet.columns) if any(w.startswith(mark) or len(w) > 2 and mark.startswith(w) for w in telling(c.name))), None)
+    at = len(sheet.columns)
+    for name in reversed(note.columns):
+        bare = re.sub(r"\(.*?\)", "", name).strip()
+        there = named(bare)
+        if there is not None:
+            at = min(at, there)
+        elif bare in note.blank:
+            sheet.columns.insert(at, Column(_titled(bare), "leave blank"))
+        elif re.search(r"difference|class|ref", bare):
+            sheet.columns.insert(at, Column(_titled(bare), "work out", "", name[len(bare):].strip(" ()") or bare))
+
+
+def _titled(name: str) -> str:
+    return name[:1].upper() + name[1:]
+
+
+# ------------------------------------------------------------------------------------------- held against the files
+_LITTLE = frozenset("""a an the of for in on at to by with from and or as is are was be it its this that these those please pls plz kindly me my our i we you your can could would will shall
+should also just do does make made create prepare give need want get got help so then now all any some file files excel sheet sheets data attached here there using use add adding portion part
+workpaper workpapers workpapper working workings work paper papers wp table tables list report format column columns
+karo kar karna karke do dena dijiye de bana banao banado banaiye bhi aur ya ka ki ke ko se me mein mai main hai hain ho ek is iss us wala wali wale jo jisme isme isse mujhe chahiye tha thi isko usko inko unko iska iski iske uska uski uske inka unka yeh ye wo woh yahan wahan dekho dekh lo batao bata dikhao dikha nikalo nikal sab hum
+का की के को से में पर और भी है हैं हो करो करें कर करना बनाओ बनाएं बनाइए बना यह ये इस इन वह दो दें दीजिए दीजिये दे कृपया मुझे हमें चाहिए जो एक ही तो या नहीं क्या please hi hello sir dear thanks thank""".split())
+
+
+def _bare(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
+def year_end(evidence: Evidence, request: str) -> Any:
+    """The last day of the period the files or the message speak of, or None."""
+    from audit_agent.workpapers.readers import period_end_in
+    texts = [request, *(t for f in list(evidence.frames.values())[:40] for t in (*f.titles, f.source)), *(r.text for r in evidence.rules[:40])]
+    return period_end_in(texts)
+
+
+def left_out(request: str, asks: Sequence[Ask], plan_words: str = "") -> list[str]:
+    """Words of the request that no wish of the plan quotes, in the order they stand, as short phrases."""
+    quoted = {w for a in asks for w in _bare(a.words)} | set(_bare(plan_words))
+    out: list[list[str]] = [[]]
+    for word in _bare(request):
+        if word in quoted or word in _LITTLE or len(word) < 3 and not word.isdigit() or get_close_matches(word, quoted, 1, 0.85):
+            if out[-1]:
+                out.append([])
+        else:
+            out[-1].append(word)
+    return [" ".join(x) for x in out if x]
+
+
+def _column(name: str, frames: Sequence[Frame]) -> str:
+    """The real column a rough name means, or an empty string."""
+    names = [c for f in frames for c in f.kinds]
+    if name in names:
+        return name
+    by_key = {idkey(c): c for c in names}
+    bare = idkey(re.sub(r"^.*[.›:]\s*", "", name)) if idkey(name) not in by_key else idkey(name)
+    if bare in by_key:
+        return by_key[bare]
+    close = get_close_matches(bare, by_key, 1, 0.86)
+    return by_key[close[0]] if close else ""
+
+
+_EVIDENCE = (("confirm", "confirmation"), ("physical", "physical count"), ("counted", "physical count"), ("approv", "approval"), ("signed", "signature"), ("subsequent", "receipts after the period"),
+             ("after year end", "receipts after the period"), ("after the year end", "receipts after the period"), ("last year", "figures of last year"), ("previous year", "figures of last year"))
+
+
+def _evidence_missing(column: Column, frames: Sequence[Frame]) -> str:
+    """What a column claims to show and no table holds: a "Balance confirmed" filled with the balance of the ledger would be made up."""
+    name = column.name.casefold()
+    heads = " | ".join([c.casefold() for f in frames for c in f.kinds] + [t.casefold() for f in frames for t in (*f.titles, f.source)])
+    for mark, what in _EVIDENCE:
+        if mark in name and mark not in heads:
+            if "last year" in mark or "previous" in mark:
+                if sum(bool(re.search(r"\b(?:20)?\d\d\s*[-–/]\s*\d\d\b|\b20\d\d\b|\bpy\b|\bprev|\blast\b|\bprior\b", c, re.I)) for f in frames for c in f.kinds):
+                    continue
+            return what
+    return ""
+
+
+def _years_added(column: Column, frames: Sequence[Frame]) -> list[str]:
+    """Two year columns a rule puts together into one figure, which never means anything."""
+    from audit_agent.workpapers.readers import _is_period_heading
+    named = [c for f in frames for c in f.kinds if f.kinds[c] == "number" and c in column.rule and _is_period_heading(c)]
+    rest = column.rule
+    for c in named:
+        rest = rest.replace(c, " ")
+    adds = re.search(r"\+|\bsum\b|\badd|\btotal|\bplus\b", rest, re.I) and not re.search(r"\bless\b|\bminus\b|[-−/%]|\bchange|\bdiffer|\bincrease|\bcompar|\bgrowth|\baverage", rest, re.I)
+    return named[:2] if len(named) > 1 and adds else []
+
+
+def _look(raw: dict[str, Any], request: str) -> Look | None:
+    """One look of the plan as the program's own instruction, or None when it cannot be told what it means."""
+    part, do, value, at = raw["part"], raw["do"], str(raw["value"]).strip(), str(raw["at"]).strip()
+    subject = {"totals": "total row", "figures": "figures", "text": "text", "tab": "tab"}.get(part, part)
+    said = {"fill": f"make the {subject} {value}", "colour": f"make the {subject} text {value}", "bold": f"make the {subject} bold", "italic": f"make the {subject} italic", "underline": f"underline the {subject}",
+            "borders": f"{'remove' if re.search('no|remove|without', value, re.I) else 'add'} borders", "font": f"change the font to {value}", "size": f"make the {subject} font size {value}", "number": f"show the figures {value}",
+            "width": f"make the columns {value or 'wider'}", "wrap": "wrap the text", "align": f"align the {subject} {value}", "freeze": "freeze the header", "filter": "add a filter", "gridlines": f"{value or 'hide'} the gridlines",
+            "page": f"make the page {value}", "hide": f"hide the {subject} {at}"}[do]
+    found = [w for w in corrections.read(said, corrections.Known([], set(), [])) if isinstance(w, Look)]
+    exact = [w for w in found if w.do == do] or found
+    if not exact:
+        return None
+    look = exact[0]
+    if part in PARTS and do in ("fill", "colour", "bold", "italic", "underline", "size", "align"):
+        look.part = part
+    look.at, look.words = look.at or (at if part in ("column", "row", "cell") else ""), request
+    return look
+
+
+def looks_said(request: str) -> list[Look]:
+    """The looks the program reads out of the message by itself: a second reader beside the model."""
+    try:
+        return [w for w in corrections.read(request, corrections.Known([], set(), [])) if isinstance(w, Look)]
+    except Exception:  # a sentence it was not made for
+        return []
+
+
+def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: str = "") -> tuple[Plan, list[str]]:
+    """The plan as far as it holds against the files, and what is wrong with it in words the model can act on."""
+    by_name = {f"Table {n}": f for n, f in enumerate(shown, 1)}
+    plan = Plan(request, str(raw.get("wants") or "").strip())
+    wrong: list[str] = []
+    typed = set(_bare(request))
+    for a in raw.get("asks") or []:
+        words = _bare(str(a.get("words") or ""))
+        if words and sum(w in typed for w in words) >= 0.6 * len(words):   # quoted from the message, not from the tables
+            plan.asks.append(Ask(str(a["words"]).strip(), str(a["means"]).strip()))
+    plan.procedures = [p for p in dict.fromkeys(raw.get("procedures") or []) if p in PROCEDURES]
+    plan.question = str(raw.get("question") or "").strip()
+    for one in raw.get("sheets") or []:
+        frames = [by_name[t] for t in dict.fromkeys(one.get("tables") or []) if t in by_name]
+        sheet = Sheet(str(one["name"]).strip() or "Working", [f.name for f in frames], str(one["each_row"]).strip(), [], str(one["only"]).strip(), str(one["order"]).strip(), int(one.get("first") or 0))
+        if not frames and shown:
+            wrong.append(f'Sheet "{sheet.name}" names no table to work from. Tables: {", ".join(by_name)}.')
+        for c in one.get("columns") or []:
+            said = str(c["rule"]).strip()
+            column = Column(str(c["name"]).strip(), c["how"], *((said, "") if c["how"] == "copy" else ("", said if c["how"] == "work out" else "")))
+            if not column.name or any(idkey(column.name) == idkey(x.name) for x in sheet.columns):
+                continue
+            if column.how == "copy":
+                real = _column(column.source or column.name, frames) or _column(column.name, frames)
+                named = [k for f in frames for k in f.kinds if len(k) > 2 and k.casefold() in said.casefold()]
+                if len({*named}) > 1 and idkey(said) != idkey(real):   # "Bank Name and Account No": two columns make it up
+                    column.how, column.source, column.rule = "work out", "", said
+                elif real:
+                    column.source = real
+                else:
+                    column.how, column.source, column.rule = "work out", "", said
+            if column.how != "leave blank" and (lacks := _evidence_missing(column, frames)):
+                column.how, column.source, column.rule = "leave blank", "", ""
+                plan.blanks.append(f"{column.name}: the files hold no {lacks}")
+            sheet.columns.append(column)
+        for c in sheet.columns:
+            if years := _years_added(c, frames):
+                wrong.append(f'Column "{c.name}" adds {" and ".join(years)}, which are two different years. Use only the current year, and correct what builds on it.')
+        condition = set(_bare(sheet.only)) - _LITTLE
+        if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) for c in sheet.columns):
+            sheet.only = ""     # a column says which class a row belongs to: then the rows of the other classes stay in
+        if sheet.columns:
+            plan.sheets.append(sheet)
+        else:
+            wrong.append(f'Sheet "{sheet.name}" has no columns.')
+    spoken = [request, *(a.words for a in plan.asks)]
+    for r in raw.get("looks") or []:
+        quoted = [w for w in _bare(str(r.get("words") or "")) if w not in _LITTLE]
+        if not quoted or sum(w in typed for w in quoted) < 0.6 * len(quoted):
+            continue                                                       # nobody asked for it
+        spoken.append(str(r["words"]))
+        look = _look(r, request)
+        if look is not None and not any((x.part, x.do, x.at) == (look.part, look.do, look.at) for x in plan.looks):
+            plan.looks.append(look)
+        elif look is None:
+            plan.dropped.append(f"the look “{r['part']} {r['do']} {r['value']}”".replace("  ", " "))
+    if not plan.asks and any(w not in _LITTLE for w in _bare(request)):    # the model quoted nothing: the whole message is one wish
+        plan.asks.append(Ask(request.strip(), plan.wants))
+    for look in [x for part in dict.fromkeys(spoken) for x in looks_said(part) if x.do in DOES]:   # said in so many words and missed by the model
+        if not any((x.part, x.do) == (look.part, look.do) for x in plan.looks):
+            plan.looks.append(look)
+    if not plan.asks and not earlier:
+        plan.sheets, plan.procedures = [], []                              # "prepare it": there is nothing in it to go by
+        plan.question = plan.question or "What should I make from these files? For example: a working paper, a list, a summary or a check."
+        return plan, []
+    if not (plan.procedures or plan.sheets or plan.question):
+        wrong.append("The plan does nothing: name a ready-made check, describe a sheet, or ask a question.")
+    plan.uncovered = left_out(request, plan.asks, " ".join(spoken[1:]))
+    return plan, wrong
+
+
+# ------------------------------------------------------------------------------------------- asking the model
+def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, engagement_id: str = "", before: str = "",
+         log: Callable[[str], None] = lambda _: None) -> tuple[Plan, list[Frame]]:
+    """The plan for a request. GatewayError when no model can be asked."""
+    gateway = gateway or Gateway()
+    files, shown = outline(evidence, request)
+    ends = year_end(evidence, request)
+    note = layout_for(request, shown)
+    messages = _prompt(request, files + (f"\nThe period ends on {ends:%d-%m-%Y}." if ends else ""),
+                       f"USUAL LAYOUT of a working paper on this subject ({note.title}): {note.text}\n\n" if note else "", before)
+    form = schema([f"Table {n}" for n in range(1, len(shown) + 1)])
+    masked = Outline([{"headings": list(f.kinds), "rows": [[_show(r[c]) for c in f.kinds] for _, r in f.df.head(SAMPLE).iterrows()]} for f in shown])
+    log("Reading your request against the files…")
+
+    def ask(turns: list[dict[str, str]]) -> Any:
+        return gateway.ask(Call("planning", turns, engagement_id=engagement_id, schema=form, timeout=180, prefer_local=False, outline=masked, instruction=messages[0]["content"], request=request,
+                                options={"temperature": 0, "num_predict": 1400, "num_ctx": 8192}))
+    reply = ask(messages)
+    plan, wrong = check(reply.data or {}, request, shown, before)
+    plan.model, plan.seconds = reply.model, reply.seconds
+    if wrong:
+        log("Checking the plan…")
+        try:
+            second = ask([*messages, {"role": "assistant", "content": reply.text}, {"role": "user", "content": "Correct the plan and give it again in full.\n- " + "\n- ".join(wrong[:6])}])
+            better, still = check(second.data or {}, request, shown, before)
+            if len(still) <= len(wrong) and (better.sheets or better.procedures or better.question):
+                plan, seconds = better, plan.seconds + second.seconds
+                plan.model, plan.seconds = second.model, seconds
+        except GatewayError:
+            pass
+    _put_back(plan, note)
+    return plan, shown

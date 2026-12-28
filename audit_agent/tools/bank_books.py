@@ -19,7 +19,7 @@ from typing import Any, Callable
 from audit_agent.tools.cleaner import iso_date, month_first, month_first_iso, parse_currency_or_number
 from audit_agent.workpapers import readers
 
-SHEET_TYPES = {".xlsx", ".xlsm", ".csv", ".tsv"}
+SHEET_TYPES = {".xlsx", ".xlsm", ".xls", ".xlsb", ".csv", ".tsv"}
 _OUT = re.compile(r"\b(?:debits?|dr|withdrawals?|withdrawn|payments?|paid(?:\s+out)?|outflows?|money\s+out)\b", re.I)
 _IN = re.compile(r"\b(?:credits?|cr|deposits?|deposited|receipts?|received|paid\s+in|inflows?|money\s+in)\b", re.I)
 _NOT_MONEY = re.compile(r"\b(?:date|dt|no|number|ref|type|mode|by|to|name|balance|voucher|indicator|slip)\b", re.I)

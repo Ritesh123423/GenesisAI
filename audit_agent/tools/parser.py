@@ -71,8 +71,9 @@ def _parse_ocr_transaction_lines(pages: list[dict[str, Any]], max_rows: int | No
 class _XlsbSheetView:
     """A worksheet facade over pyxlsb rows exposing the bits parser.py uses."""
 
-    def __init__(self, title: str, rows: list[tuple]) -> None:
+    def __init__(self, title: str, rows: list[tuple], sheet_state: str = "visible") -> None:
         self.title = title
+        self.sheet_state = sheet_state
         self._rows = rows
 
     def iter_rows(self, values_only: bool = True):
@@ -149,6 +150,103 @@ def _load_xls_workbook(path: str):
     return _LegacyXlsWorkbookView(sheets)
 
 
+_XLSB_ERRORS = {"0x0": "#NULL!", "0x7": "#DIV/0!", "0xf": "#VALUE!", "0x17": "#REF!", "0x1d": "#NAME?", "0x24": "#NUM!", "0x2a": "#N/A"}
+
+
+def _xlsb_records(path: str, part: str) -> list[tuple[int, bytes]]:
+    """The records of one part of a binary workbook: each a number that says what it is, a length and that many bytes."""
+    import zipfile
+    with zipfile.ZipFile(path) as package:
+        if part not in package.namelist():
+            return []
+        raw = package.read(part)
+
+    def varying(at: int, most: int) -> tuple[int, int]:
+        value = 0
+        for n in range(most):
+            byte = raw[at]
+            at += 1
+            value |= (byte & 0x7F) << 7 * n
+            if not byte & 0x80:
+                break
+        return value, at
+
+    found, at = [], 0
+    while at < len(raw):
+        try:
+            record, at = varying(at, 2)
+            size, at = varying(at, 4)
+        except IndexError:
+            break
+        found.append((record, raw[at:at + size]))
+        at += size
+    return found
+
+
+def _xlsb_date_styles(path: str) -> set[int]:
+    """The cell styles of a binary workbook that show a number as a date. A date is stored as a day number there, and only its
+    style tells it from an amount."""
+    import re
+    import struct
+    codes: dict[int, str] = {}
+    styles: set[int] = set()
+    seen, inside = 0, False
+    for record, body in _xlsb_records(path, "xl/styles.bin"):
+        if record == 44 and len(body) >= 6:                       # a number format of the file's own
+            number, length = struct.unpack_from("<HI", body)
+            codes[number] = body[6:6 + 2 * length].decode("utf-16-le", errors="replace")
+        elif record in (617, 618):                                # the list of cell styles begins, ends
+            inside = record == 617
+        elif record == 47 and inside and len(body) >= 4:
+            number = struct.unpack_from("<H", body, 2)[0]
+            plain = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", codes.get(number, "")).casefold()
+            if number in (14, 15, 16, 17, 22) or 27 <= number <= 36 or 50 <= number <= 58 or re.search(r"[dy]|mmm", plain):
+                styles.add(seen)
+            seen += 1
+    return styles
+
+
+def _xlsb_hidden(path: str) -> set[int]:
+    """Which sheets of a binary workbook (counted from 0) are hidden."""
+    sheets = [body for record, body in _xlsb_records(path, "xl/workbook.bin") if record == 156]
+    return {n for n, body in enumerate(sheets) if any(body[:4])}
+
+
+def _xlsb_rows(sheet: Any, dates: set[int]) -> list[tuple[Any, ...]]:
+    """Every row of a binary worksheet, with dates as dates and errors in the words Excel shows. The reader's own loop drops the
+    style of a cell, without which a date is only a number, so its records are gone through here."""
+    import datetime as dt
+    from pyxlsb import biff12  # type: ignore[import-not-found]
+
+    def value(item: Any, kind: int) -> Any:
+        v = item.v
+        if kind == biff12.STRING:
+            return sheet._stringtable[v] if sheet._stringtable is not None else None
+        if kind in (biff12.BOOLERR, biff12.FORMULA_BOOLERR):
+            return _XLSB_ERRORS.get(v, v)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if item.style & 0xFFFFFF in dates and 0 < v < 2958466:
+                return (dt.datetime(1899, 12, 30) + dt.timedelta(days=float(v))).replace(microsecond=0)
+            return int(v) if float(v).is_integer() and abs(v) < 1e15 else v
+        return v
+
+    rows: list[dict[int, Any]] = []
+    sheet._reader.seek(sheet._data_offset)
+    for kind, item in sheet._reader:
+        if kind == biff12.ROW:
+            while len(rows) <= item.r:
+                rows.append({})
+        elif biff12.BLANK <= kind <= biff12.FORMULA_BOOLERR and rows:
+            if (v := value(item, kind)) not in (None, ""):
+                rows[-1][item.c] = v
+        elif kind == biff12.SHEETDATA_END:
+            break
+    width = max((c + 1 for row in rows for c in row), default=0)
+    while rows and not rows[-1]:
+        rows.pop()
+    return [tuple(row.get(c) for c in range(width)) for row in rows]
+
+
 def _load_xlsb_workbook(path: str):
     """Load an .xlsb workbook into the openpyxl-compatible view, or an error dict."""
     try:
@@ -156,11 +254,11 @@ def _load_xlsb_workbook(path: str):
     except ImportError:
         return {"error": "pyxlsb is required to parse .xlsb files", "records": [], "row_count": 0}
     sheets: list[_XlsbSheetView] = []
+    dates, hidden = _xlsb_date_styles(path), _xlsb_hidden(path)
     with open_workbook(path) as wb:
-        for name in wb.sheets:
-            with wb.get_sheet(name) as sheet:
-                rows = [tuple(cell.v for cell in row) for row in sheet.rows()]
-                sheets.append(_XlsbSheetView(name, rows))
+        for n, name in enumerate(wb.sheets):
+            with wb.get_sheet(n + 1) as sheet:
+                sheets.append(_XlsbSheetView(name, _xlsb_rows(sheet, dates), "hidden" if n in hidden else "visible"))
     return _XlsbWorkbookView(sheets)
 
 

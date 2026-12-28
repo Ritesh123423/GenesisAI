@@ -1,0 +1,316 @@
+{
+ "about": "How a working paper on a subject is usually laid out, in our own words. It is a suggestion for the planner: what the user asks for and what the client's files hold always come first. What is named after 'Blank until the evidence is in' is left blank unless a column of the files is exactly that. 'columns' and 'blank' say the same for the program, which puts a column back that the plan forgot.",
+ "notes": [
+  {
+   "title": "Cash and bank balances",
+   "topics": "cash bank balance balances equivalent equivalents account accounts current deposit fd fixed overdraft confirmation statement khata",
+   "text": "One row per bank account. Columns: bank and account number, nature of account, balance per books, balance per bank statement, balance per bank confirmation, difference (per books less per statement), Ind AS 7 class, W/P ref, remarks. Ind AS 7 class: cash, current accounts and deposits with an original maturity of three months or less are 'Cash and cash equivalents'; longer deposits and earmarked balances are 'Other bank balances'; an overdraft or cash credit is 'Borrowing'. Blank until the evidence is in: balance per bank confirmation, W/P ref, remarks.",
+   "columns": [
+    "bank and account number",
+    "nature of account",
+    "balance per books",
+    "balance per bank statement",
+    "balance per bank confirmation",
+    "difference (per books less per statement)",
+    "Ind AS 7 class",
+    "W/P ref",
+    "remarks"
+   ],
+   "blank": [
+    "balance per bank confirmation",
+    "W/P ref",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Trade receivables",
+   "topics": "trade receivable receivables debtor debtors customer customers ageing aging outstanding overdue collection udhar",
+   "text": "One row per customer. Columns: customer, balance per ledger, ageing bands from the due date, balance per confirmation, difference, W/P ref, remarks. Blank until the evidence is in: balance per confirmation, difference, W/P ref, remarks.",
+   "columns": [
+    "customer",
+    "balance per ledger",
+    "ageing bands from the due date",
+    "balance per confirmation",
+    "difference",
+    "W/P ref",
+    "remarks"
+   ],
+   "blank": [
+    "balance per confirmation",
+    "difference",
+    "W/P ref",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Trade payables",
+   "topics": "trade payable payables creditor creditors supplier suppliers vendor vendors msme outstanding dues",
+   "text": "One row per supplier. Columns: supplier, balance per ledger, ageing bands, balance per confirmation, difference, W/P ref, remarks. A debit balance is an advance. Blank until the evidence is in: balance per confirmation, difference, W/P ref, remarks.",
+   "columns": [
+    "supplier",
+    "balance per ledger",
+    "ageing bands",
+    "balance per confirmation",
+    "difference",
+    "W/P ref",
+    "remarks"
+   ],
+   "blank": [
+    "balance per confirmation",
+    "difference",
+    "W/P ref",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Property, plant and equipment",
+   "topics": "property plant equipment ppe asset assets fixed block wdv depreciation addition additions disposal capitalisation",
+   "text": "One row per class of asset or per asset. Columns: opening gross block, additions, disposals, closing gross block, opening accumulated depreciation, charge for the year, on disposals, closing accumulated depreciation, net block, W/P ref, remarks. Blank until the evidence is in: W/P ref, remarks.",
+   "columns": [
+    "opening gross block",
+    "additions",
+    "disposals",
+    "closing gross block",
+    "opening accumulated depreciation",
+    "charge for the year",
+    "on disposals",
+    "closing accumulated depreciation",
+    "net block",
+    "W/P ref",
+    "remarks"
+   ],
+   "blank": [
+    "W/P ref",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Inventories",
+   "topics": "inventory inventories stock item items godown nrv realisable valuation quantity slow moving maal",
+   "text": "One row per item. Columns: item code, item, location, quantity, cost rate, value at cost, net realisable value, lower of cost and net realisable value, write-down, remarks. Blank until the evidence is in: quantity physically counted, remarks.",
+   "columns": [
+    "item code",
+    "item",
+    "location",
+    "quantity",
+    "cost rate",
+    "value at cost",
+    "net realisable value",
+    "lower of cost and net realisable value",
+    "write-down",
+    "remarks"
+   ],
+   "blank": [
+    "quantity physically counted",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Borrowings",
+   "topics": "borrowing borrowings loan loans lender term working capital repayment interest emi rin",
+   "text": "One row per loan. Columns: lender and nature, opening balance, received, repaid, closing balance per books, balance per lender's confirmation, difference, rate of interest, interest for the year, W/P ref, remarks. Blank until the evidence is in: balance per lender's confirmation, difference, W/P ref, remarks.",
+   "columns": [
+    "lender and nature",
+    "opening balance",
+    "received",
+    "repaid",
+    "closing balance per books",
+    "balance per lender's confirmation",
+    "difference",
+    "rate of interest",
+    "interest for the year",
+    "W/P ref",
+    "remarks"
+   ],
+   "blank": [
+    "balance per lender's confirmation",
+    "difference",
+    "W/P ref",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Revenue",
+   "topics": "revenue sales sale turnover customer month monthly state invoice credit notes bikri",
+   "text": "By month, by customer, by product or by state, as the user wants it: taxable value, tax, total, share of the total.",
+   "columns": [],
+   "blank": []
+  },
+  {
+   "title": "Expenses",
+   "topics": "expense expenses ledger ledgers cost overhead head heads kharcha group",
+   "text": "One row per ledger. Columns: ledger, group, this year, last year, increase or decrease, change in per cent, explanation. Blank until the evidence is in: explanation.",
+   "columns": [
+    "ledger",
+    "group",
+    "this year",
+    "last year",
+    "increase or decrease",
+    "change in per cent",
+    "explanation"
+   ],
+   "blank": [
+    "explanation"
+   ]
+  },
+  {
+   "title": "Payroll",
+   "topics": "payroll salary salaries wage wages employee employees staff pf esi tds vetan",
+   "text": "One row per employee or per department. Columns: employee, department, gross pay, each deduction, net pay, W/P ref, remarks. Blank until the evidence is in: W/P ref, remarks.",
+   "columns": [
+    "employee",
+    "department",
+    "gross pay",
+    "each deduction",
+    "net pay",
+    "W/P ref",
+    "remarks"
+   ],
+   "blank": [
+    "W/P ref",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Loans and advances given",
+   "topics": "advance advances loans given deposit deposits security recoverable staff supplier",
+   "text": "One row per party. Columns: party, nature, opening balance, given, received back, closing balance, balance per confirmation, remarks. Blank until the evidence is in: balance per confirmation, remarks.",
+   "columns": [
+    "party",
+    "nature",
+    "opening balance",
+    "given",
+    "received back",
+    "closing balance",
+    "balance per confirmation",
+    "remarks"
+   ],
+   "blank": [
+    "balance per confirmation",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Investments",
+   "topics": "investment investments mutual fund shares units nav fair value dividend",
+   "text": "One row per investment. Columns: name, units, cost, value per unit at the year end, fair value, gain or loss, statement of holding seen, remarks. Blank until the evidence is in: statement of holding seen, remarks.",
+   "columns": [
+    "name",
+    "units",
+    "cost",
+    "value per unit at the year end",
+    "fair value",
+    "gain or loss",
+    "statement of holding seen",
+    "remarks"
+   ],
+   "blank": [
+    "statement of holding seen",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Provisions and contingent liabilities",
+   "topics": "provision provisions contingent liability litigation warranty gratuity claim claims",
+   "text": "One row per matter. Columns: matter, opening, made in the year, used, reversed, closing, basis, remarks. Blank until the evidence is in: basis, remarks.",
+   "columns": [
+    "matter",
+    "opening",
+    "made in the year",
+    "used",
+    "reversed",
+    "closing",
+    "basis",
+    "remarks"
+   ],
+   "blank": [
+    "basis",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Prepaid expenses",
+   "topics": "prepaid insurance policy premium amc subscription period",
+   "text": "One row per policy or contract. Columns: party, period from, period to, amount paid, total days, days after the year end, prepaid at the year end, charge for the year, remarks. Blank until the evidence is in: remarks.",
+   "columns": [
+    "party",
+    "period from",
+    "period to",
+    "amount paid",
+    "total days",
+    "days after the year end",
+    "prepaid at the year end",
+    "charge for the year",
+    "remarks"
+   ],
+   "blank": [
+    "remarks"
+   ]
+  },
+  {
+   "title": "Vouching sheet",
+   "topics": "vouch vouching sample samples voucher vouchers bill supporting test",
+   "text": "One row per entry chosen. Columns: voucher number, date, party, amount, bill seen, approved, right period, right account, remarks. Blank until the evidence is in: bill seen, approved, right period, right account, remarks.",
+   "columns": [
+    "voucher number",
+    "date",
+    "party",
+    "amount",
+    "bill seen",
+    "approved",
+    "right period",
+    "right account",
+    "remarks"
+   ],
+   "blank": [
+    "bill seen",
+    "approved",
+    "right period",
+    "right account",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Confirmation control",
+   "topics": "confirmation confirmations confirm circularise letters reply replies sent received",
+   "text": "One row per party or bank. Columns: party, balance per books, letter sent on, reply received on, balance confirmed, difference, reason, remarks. Blank until the evidence is in: letter sent on, reply received on, balance confirmed, difference, reason, remarks.",
+   "columns": [
+    "party",
+    "balance per books",
+    "letter sent on",
+    "reply received on",
+    "balance confirmed",
+    "difference",
+    "reason",
+    "remarks"
+   ],
+   "blank": [
+    "letter sent on",
+    "reply received on",
+    "balance confirmed",
+    "difference",
+    "reason",
+    "remarks"
+   ]
+  },
+  {
+   "title": "Lead schedule",
+   "topics": "lead schedule grouping summary trial balance head notes",
+   "text": "One row per account. Columns: account, this year per books, adjustments, this year final, last year, increase or decrease, change in per cent, W/P ref. Blank until the evidence is in: adjustments, W/P ref.",
+   "columns": [
+    "account",
+    "this year per books",
+    "adjustments",
+    "this year final",
+    "last year",
+    "increase or decrease",
+    "change in per cent",
+    "W/P ref"
+   ],
+   "blank": [
+    "adjustments",
+    "W/P ref"
+   ]
+  }
+ ]
+}

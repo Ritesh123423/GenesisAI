@@ -11,7 +11,7 @@ import datetime as dt
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,8 @@ class Note:
     effective_from: str = ""
     effective_to: str = ""
     scope: str = "GENERAL"
+    columns: list[str] = field(default_factory=list)   # of a usual layout: its columns, and which of them wait for evidence
+    blank: list[str] = field(default_factory=list)
 
     def shown(self) -> str:
         return f"- {self.title}{f' ({self.source})' if self.source else ''}: {self.text}"
@@ -37,6 +39,12 @@ class Note:
 @lru_cache(maxsize=1)
 def _shipped() -> tuple[Note, ...]:
     raw = json.loads((Path(__file__).parent / "methods.json").read_text(encoding="utf-8"))
+    return tuple(Note(**n) for n in raw["notes"])
+
+
+@lru_cache(maxsize=1)
+def _layouts() -> tuple[Note, ...]:
+    raw = json.loads((Path(__file__).parent / "layouts.json").read_text(encoding="utf-8"))
     return tuple(Note(**n) for n in raw["notes"])
 
 
@@ -75,6 +83,17 @@ def search(query: str, *, store: Any = None, engagement_id: str | None = None, j
     """The notes that bear on a piece of work, best first (BM25 over title, topics and text; a user's approved note counts more)."""
     notes = [n for n in [*_shipped(), *_approved(store, engagement_id)]
              if applies(n, jurisdiction=jurisdiction, framework=framework, on=on)]
+    return _best(query, notes, limit)
+
+
+def layout(query: str, *, store: Any = None, engagement_id: str | None = None) -> Note | None:
+    """How a working paper on this subject is usually laid out; None when no subject of the list is meant."""
+    found = _best(query, list(_layouts()), 1)
+    return found[0] if found else None
+
+
+def _best(query: str, notes: list[Note], limit: int) -> list[Note]:
+    """The notes that share the most telling words with the query (BM25 over title, topics and text)."""
     docs = [_words(f"{n.title} {n.title} {n.topics} {n.topics} {n.text}") for n in notes]
     if not docs:
         return []

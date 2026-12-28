@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from audit_agent.agent import answering, completion, context_budget, data_tools, events, orchestrator, retrieval, task_router
-from audit_agent.agent import capabilities, chat_inputs, learning, paper_corrections
+from audit_agent.agent import capabilities, chat_inputs, learning, paper_corrections, planned_work
 from audit_agent.finance import chat as finance_chat
 from audit_agent.genesis import gateway
 from audit_agent.data import planner as data_planner
@@ -31,6 +31,8 @@ from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
 from audit_agent.tools import bank_books, formats, loan_review
 from audit_agent.tools.registry import AuditToolRegistry, ToolSpec
 from audit_agent.workpapers import asked, revision
+
+SHEETS = (".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv")   # files read as tables
 
 
 class ScopedAssistantError(Exception):
@@ -79,6 +81,8 @@ class PreparedTurn:
     closed: bool = False
     stop: threading.Event = field(default_factory=threading.Event)   # set when the user presses Stop
     work: completion.Work = field(default_factory=completion.Work)   # what was asked and what was really done
+    looks: list[Any] = field(default_factory=list)                   # how the workbooks of this turn were asked to look (corrections.Look)
+    looked: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))   # which of these looks are in the finished files, and which are not
 
     def save(self) -> None:
         self.service._save(self.session_path, self.session)
@@ -975,6 +979,8 @@ class EngagementAssistantService:
         everything = self._wants_full_review(prepared, prompt)
         if everything and everything.strong and self._run_full_review(prepared, prompt, everything, references, stream):
             return
+        if planned_work.wanted(self, prepared, prompt) and planned_work.run(self, prepared, prompt, references, stream):   # any other work on files is planned by the model
+            return
         if self._wants_team_analysis(prepared, prompt) and self._run_team_analysis(prepared, prompt, references, stream):
             return
         if everything and not everything.strong and self._run_full_review(prepared, prompt, everything, references, stream):
@@ -1042,7 +1048,7 @@ class EngagementAssistantService:
     def _spreadsheets(prepared: PreparedTurn, chosen: set[str]) -> list[tuple[Path, str]]:
         rows = [r for r in prepared.inventory if r["id"] in chosen and r.get("file")]
         return [(Path(prepared.workspace) / r["file"], r["filename"]) for r in rows
-                if Path(str(r["file"])).suffix.lower() in (".xlsx", ".xlsm", ".csv")]
+                if Path(str(r["file"])).suffix.lower() in SHEETS]
 
     _PLAIN_NAME_WORDS = frozenset({"xlsx", "xlsm", "xls", "csv", "sheet", "copy", "final", "file", "data", "excel", "working",
                                    "main", "book", "as", "on", "of", "the", "and", "to", "for", "in", "at", "by", "fy", "st", "nd",
@@ -1248,7 +1254,7 @@ class EngagementAssistantService:
         """(spreadsheets, documents) of this turn, under the names the user gave them."""
         chosen = set(prepared.turn_evidence_ids)
         rows = [(Path(prepared.workspace) / r["file"], str(r["filename"])) for r in prepared.inventory if r["id"] in chosen and r.get("file")]
-        sheets = [x for x in rows if x[0].suffix.lower() in (".xlsx", ".xlsm", ".xls", ".csv", ".tsv")]
+        sheets = [x for x in rows if x[0].suffix.lower() in SHEETS]
         return sheets, [x for x in rows if x not in sheets]
 
     def _wants_assignment(self, prepared: PreparedTurn, prompt: str) -> bool:
@@ -1413,7 +1419,7 @@ class EngagementAssistantService:
             "procedures": [p.title for p in outcome.procedures], "matters": sum(len(p.findings) for p in outcome.procedures)}})
         self._declare(prepared, outcome)
         used = [p for p in papers if p["name"] not in outcome.unused]
-        partly_read = {str(p["name"]): documents.not_read(p["payload"]) for p in used if not str(p["name"]).casefold().endswith((".xlsx", ".xlsm", ".csv", ".tsv"))}
+        partly_read = {str(p["name"]): documents.not_read(p["payload"]) for p in used if not str(p["name"]).casefold().endswith(SHEETS)}
         prepared.work.faults += [f"the rest of {name}: {why}" for name, reasons in partly_read.items() for why in reasons]
         references = self._as_read(references, {str(p["name"]): "" for p in used if not partly_read.get(str(p["name"]))}, [n for n, why in partly_read.items() if why])
         text = checks.reply(outcome.procedures)

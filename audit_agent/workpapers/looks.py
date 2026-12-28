@@ -10,6 +10,7 @@ import copy
 import re
 from typing import Any, Iterable, Sequence
 
+from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Border, PatternFill, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
 
@@ -355,3 +356,38 @@ def sheet_name(wanted: str, taken: Sequence[str]) -> str:
     while free.casefold() in {t.casefold() for t in taken}:
         free, n = f"{name[:27]} ({n})", n + 1
     return free
+
+
+def _snapshot(ws: Any) -> tuple[Any, ...]:
+    """How a sheet looks, to tell whether carrying a look out once more would still change it."""
+    cells = tuple((c.coordinate, str(c.fill.fgColor.rgb) if c.fill.fill_type else "", str(c.font.color.rgb) if c.font.color is not None else "", c.font.b, c.font.i, c.font.u, c.font.sz, c.font.name, c.number_format,
+                   c.border.left.style, c.alignment.wrap_text, c.alignment.horizontal) for row in ws.iter_rows() for c in row if c.value is not None)
+    widths = tuple(sorted((k, d.width, d.hidden) for k, d in ws.column_dimensions.items()))
+    return cells, widths, ws.freeze_panes, ws.auto_filter.ref, ws.sheet_view.showGridLines, ws.page_setup.orientation, str(ws.sheet_properties.tabColor)
+
+
+def dress(path: Any, wished: Sequence[Look]) -> tuple[list[str], list[str]]:
+    """Carry looks out on a saved workbook and read it back: (what was done and is there, what is not)."""
+    if not wished:
+        return [], []
+    book = load_workbook(path)
+    changed = [0] * len(wished)
+    for ws in book:
+        for n, look in enumerate(wished):
+            if not look.sheets or ws.title in look.sheets:
+                changed[n] += apply(ws, look, roles(ws))[0]
+    book.save(path)
+    again = load_workbook(path)
+    done: list[str] = []
+    not_done: list[str] = []
+    for n, look in enumerate(wished):
+        holds = changed[n] > 0
+        if holds and not (look.do in ("size", "width") and isinstance(look.value, str)):   # "bigger" would grow once more
+            for ws in again:
+                if look.sheets and ws.title not in look.sheets:
+                    continue
+                before = _snapshot(ws)
+                apply(ws, look, roles(ws))
+                holds = holds and _snapshot(ws) == before   # a look that is there already changes nothing
+        (done if holds else not_done).append(f"{what(look)}: {value(look)}")
+    return done, not_done

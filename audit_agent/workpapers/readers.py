@@ -232,7 +232,7 @@ class Statement:
     kind = "statement"
 
     def __init__(self, name: str, grid: list[list[Any]], header: int, source: str):
-        self.name, self.source = name, source
+        self.name, self.source, self.grid, self.header = name, source, grid, header
         headings = [(c, period_of(v)) for c, v in enumerate(grid[header]) if _is_period_heading(v)]
         seen, self.columns = set(), []
         for column, period in headings:
@@ -770,6 +770,18 @@ class Inputs:
                     self.hidden.append((source, sheet.title, sum(any(num(v) is not None for v in row) for row in grid)))
                     continue
                 _fill_merged(sheet, grid)
+                self.add(source, sheet.title, grid, f"{source} › {sheet.title}")
+        elif path.suffix.lower() in (".xls", ".xlsb"):
+            from audit_agent.tools import parser
+            book: Any = (parser._load_xls_workbook if path.suffix.lower() == ".xls" else parser._load_xlsb_workbook)(str(path))
+            if isinstance(book, dict):
+                self.unread.append(source)
+                return
+            for sheet in book.worksheets:
+                grid = [list(row) for row in sheet.iter_rows(values_only=True)]
+                if getattr(sheet, "sheet_state", "visible") != "visible":
+                    self.hidden.append((source, sheet.title, sum(any(num(v) is not None for v in row) for row in grid)))
+                    continue
                 self.add(source, sheet.title, grid, f"{source} › {sheet.title}")
 
     def add(self, source: str, name: str, grid: list[list[Any]], called: str = "") -> Any:

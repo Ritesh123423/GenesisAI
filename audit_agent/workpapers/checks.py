@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import asked, documents
-from .maker import SPREADSHEETS, Outcome, _add_procedures, _layout
+from .maker import Outcome, _add_procedures, _layout
 from .procedures import Procedure, relevant
 from .readers import Inputs
 
@@ -117,7 +117,7 @@ def perform(request: str, files: list[tuple[Path, str]], log: Callable[[str], No
     with tempfile.TemporaryDirectory() as tmp:
         for path, name in files:
             safe = re.sub(r"[^\w.\- ]", "_", Path(name).name) or path.name
-            shutil.copyfile(path, Path(tmp) / (safe if Path(safe).suffix.lower() in SPREADSHEETS else safe + path.suffix))
+            shutil.copyfile(path, Path(tmp) / (safe if Path(safe).suffix.lower() == path.suffix.lower() else safe + path.suffix))
         log("Reading your files…")
         data = Inputs(tmp, corrected)
         data.request = request
