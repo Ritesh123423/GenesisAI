@@ -1592,5 +1592,111 @@
 "tests/test_third_set.py::Rows::test_ranked_by_what_is_spoken_of",
 "tests/test_xlsb.py::TheCashAndBankPaper::test_the_request_of_the_brief"
 ]
+},
+{
+"date": "2026-12-30",
+"time": "2026-12-29T20:10:46+00:00",
+"run": "52603483694",
+"url": "https://github.com/Ritesh123423/GenesisAI/actions/runs/52603483694",
+"event": "workflow_dispatch",
+"commit": "96c552c1e01a19e785b6c6e0c5679aff2b971203",
+"checks": {
+"tests": {
+"status": "Failed",
+"counts": {
+"passed": 897,
+"failed": 33,
+"blocked": 67,
+"files": 57
+}
+},
+"lint": {
+"status": "Warning",
+"counts": {
+"found": 459,
+"known": 463,
+"serious": 0
+}
+},
+"types": {
+"status": "Warning",
+"counts": {
+"found": 600,
+"known": 601,
+"serious": 0
+}
+},
+"dependencies": {
+"status": "Warning",
+"counts": {
+"found": 1,
+"fixable": 0,
+"packages": 29,
+"unchecked": 0
+}
+},
+"secrets": {
+"status": "Passed",
+"counts": {
+"found": 0,
+"commits": 56
+}
+},
+"client-data": {
+"status": "Passed",
+"counts": {
+"files": 0,
+"private_commits": 0,
+"commits": 56
+}
+},
+"practice": {
+"status": "Blocked",
+"counts": {}
+},
+"live-server": {
+"status": "Blocked",
+"counts": {}
+},
+"ai-review": {
+"status": "Blocked",
+"counts": {}
+}
+},
+"failed_tests": [
+"tests/test_amend.py::WithoutTheModel::test_a_missed_column_is_added_without_the_model",
+"tests/test_amend.py::WithoutTheModel::test_a_question_that_is_not_answered_is_dropped_and_a_column_is_not_made_twice",
+"tests/test_amend.py::WithoutTheModel::test_the_last_change_is_taken_back",
+"tests/test_amend.py::WithoutTheModel::test_the_three_corrections_of_every_day",
+"tests/test_amend.py::InAnyWording::test_a_blank_column_takes_the_users_figure_and_the_difference_follows",
+"tests/test_amend.py::InAnyWording::test_a_column_nobody_spoke_of_is_not_lost",
+"tests/test_amend.py::InAnyWording::test_a_column_that_was_forgotten_is_worked_out",
+"tests/test_amend.py::InAnyWording::test_a_figure_of_many_entries_stands_and_the_reply_says_it_no_longer_agrees",
+"tests/test_amend.py::InAnyWording::test_a_rate_in_the_message_that_stands_in_the_rule_is_understood",
+"tests/test_amend.py::InAnyWording::test_a_sheet_about_the_listed_entries_takes_in_no_others",
+"tests/test_amend.py::InAnyWording::test_a_sheet_that_holds_its_limit_in_its_name_only_goes_back",
+"tests/test_amend.py::InAnyWording::test_a_wish_that_can_mean_one_thing_only_needs_no_second_answer",
+"tests/test_amend.py::InAnyWording::test_a_wish_the_changes_do_not_carry_out_is_said_first",
+"tests/test_amend.py::InAnyWording::test_order_rows_and_a_sheet_more",
+"tests/test_amend.py::InAnyWording::test_when_the_model_does_not_answer_nothing_is_changed",
+"tests/test_checker.py::TheStatusFollowsTheCheck::test_a_chart_is_drawn_from_the_finished_table",
+"tests/test_checker.py::TheStatusFollowsTheCheck::test_a_check_that_breaks_down_is_said",
+"tests/test_checker.py::TheStatusFollowsTheCheck::test_a_look_that_is_not_in_the_file_makes_it_partial",
+"tests/test_checker.py::TheStatusFollowsTheCheck::test_a_total_that_does_not_hold_makes_it_partial_and_stands_first",
+"tests/test_checker.py::TheStatusFollowsTheCheck::test_the_checks_sheet_says_where_each_wish_is",
+"tests/test_code_runner.py::ARuleInWordsBecomesTests::test_a_test_that_makes_no_sense_is_given_back_once_and_never_run",
+"tests/test_code_runner.py::ARuleInWordsBecomesTests::test_the_tests_are_run_by_the_program_and_read_a_second_time",
+"tests/test_code_runner.py::ARuleInWordsBecomesTests::test_where_the_readings_do_not_agree_the_row_is_named",
+"tests/test_full_review.py::InTheChat::test_each_file_alone_gives_every_right_answer",
+"tests/test_honest_checker.py::InTheReply::test_a_cash_credit_goes_under_borrowings_and_the_user_is_asked",
+"tests/test_honest_checker.py::InTheReply::test_the_answer_moves_the_account_and_is_not_undone",
+"tests/test_planner.py::InTheChat::test_a_table_answers_when_the_ready_made_check_does_not_fit",
+"tests/test_second_thoughts.py::RulesWrittenWithoutAModel::test_the_biggest_whichever_sign_they_have",
+"tests/test_stage1_2_procedures.py::Stage12HTTPTests::test_scanned_pdf_uses_ocr_and_requires_review",
+"tests/test_third_set.py::Rows::test_bands_of_what_is_owed",
+"tests/test_third_set.py::Rows::test_only_the_wrong_ones",
+"tests/test_third_set.py::Rows::test_ranked_by_what_is_spoken_of",
+"tests/test_xlsb.py::TheCashAndBankPaper::test_the_request_of_the_brief"
+]
 }
 ]
