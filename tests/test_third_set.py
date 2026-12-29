@@ -11,7 +11,7 @@ import pandas as pd
 
 sys.path[:0] = [str(Path(__file__).parent)]
 from test_checks_and_status import book  # noqa: E402
-from test_planner import Scripted, files  # noqa: E402
+from test_planner import Scripted, ask, column, files, plan, sheet  # noqa: E402
 
 from audit_agent.genesis import checker, planner, runner, wording  # noqa: E402
 from audit_agent.genesis.evidence import Evidence  # noqa: E402
@@ -141,6 +141,9 @@ class Rows(unittest.TestCase):
         for request in ("सबसे ज़्यादा तनख्वाह वाला कौन", "who has the highest salary", "sabse zyada wages kiska"):
             made, shown = self.settled(of, request, copies("Name", "Allowance", "Salary"), planner._ranked_by, order="Allowance, highest first", first=1)
             self.assertEqual(self.table(made, shown, of)["Name"].tolist(), ["B"], request)
+            made.asks, made.sheets[0].order, made.sheets[0].columns = [Ask(request, "the one with the highest Allowance")], "Allowance, highest first", copies("Name", "Allowance", "Salary")
+            planner._ranked_by(made.sheets[0], request, shown, made)
+            self.assertEqual((made.asks[0].means, checker.doubtful(made)), ("the one with the highest Salary", []))
 
     def test_classes_kept_out(self):
         for words, only, met in (("no mills and shops", "Kind is in ['Depot', 'Yard']", True), ("mill aur shop nahi chahiye", "Kind = 'Depot' or Kind = 'Yard'", True), ("without the yard", "Kind != 'Yard'", True),
@@ -150,11 +153,48 @@ class Rows(unittest.TestCase):
             self.assertEqual(planner._met_by_rows(made, words, shown, pd.Timestamp(END)), met, (words, only))
 
     def test_two_totals_are_two_columns(self):
+        for text in ("sum of Billed + Collected for the month", "sum of (Billed + Collected)", "total of Billed + sum of Collected"):
+            made, _ = self.settled(self.charges, "दोनों का जोड़ महीने के हिसाब से", works(Month="month of Raised On", All=text), planner._each_beside, each_row="month")
+            self.assertEqual([c.name for c in made.sheets[0].columns], ["Month", "Billed", "Collected", "All"], text)
         rule = {"All": "sum of Billed + Collected"}
         made, _ = self.settled(self.charges, "tenant wise total of billed and collected", [*copies("Tenant"), *works(**rule)], planner._each_beside, each_row="each Tenant", only="Raised On in the month")
         self.assertEqual(([c.name for c in made.sheets[0].columns], made.sheets[0].only), (["Tenant", "Billed", "Collected", "All"], ""))
         made, _ = self.settled(self.charges, "tenant wise billed plus collected", [*copies("Tenant"), *works(**rule)], planner._each_beside, each_row="each Tenant", only="Billed > 5000")
         self.assertEqual(([c.name for c in made.sheets[0].columns], made.sheets[0].only), (["Tenant", "All"], "Billed > 5000"))
+
+
+    def test_no_sheet_for_the_day_alone(self):
+        request = "tenant wise total billed, 31 March 2026 tak"
+        said = plan(asks=[ask("tenant wise total billed", "total billed per tenant"), ask("31 March 2026 tak", "up to 31 March 2026")],
+                    sheets=[sheet("Billed", [column("Tenant", "copy", "Tenant"), column("Billed", "work out", "sum of Billed")], each_row="each Tenant"), sheet("Period End", [column("Period End", "work out", "2026-03-31")])])
+        made, _ = planner.make(request, self.charges, gateway=Scripted(said, said))
+        self.assertEqual(([s.name for s in made.sheets], made.uncovered), (["Billed"], []))
+
+
+    def test_the_day_the_user_names(self):
+        for text, day in (("tenant wise dues, 30 June 2025 tak", (2025, 6, 30)), ("dues as on 15.09.2025", (2025, 9, 15)), ("30 जून 2025 तक का बकाया", (2025, 6, 30)), ("31 दिसंबर 2025 को कितना बाकी था", (2025, 12, 31)), ("ageing upto 30-09-25", (2025, 9, 30)),
+                          ("5 June 2025 ko jo payment hua", None), ("bills of June 2025", None), ("rows 12 to 15 tak", None), ("31 February 2026 tak", None)):
+            self.assertEqual(planner.day_said(text), day and datetime(*day).date(), text)
+            self.assertEqual(planner._the_day_alone(text, day and pd.Timestamp(*day)), False, text)
+        self.assertEqual(planner.counted_to(self.charges, "outstanding per tenant 30 June 2025 tak"), (datetime(2025, 6, 30).date(), ""))
+        self.assertTrue(planner._the_day_alone("30 June 2025 tak", pd.Timestamp(2025, 6, 30)))
+        self.assertFalse(planner._the_day_alone("30 June 2025 tak", pd.Timestamp(2026, 3, 31)))
+
+    def test_a_condition_nobody_asked_for_goes(self):
+        request = "the three units with the highest turnover, of every sort"
+        stubborn = plan(asks=[ask(request)], sheets=[sheet("Top units", [column("Unit", "copy", "Unit"), column("Turnover", "copy", "Turnover")], each_row="each Unit", only="Kind is Mill", order="Turnover, highest first", first=3)])
+        made, _ = planner.make(request, self.levy, gateway=Scripted(stubborn, stubborn))
+        self.assertEqual(made.sheets[0].only, "")
+        self.assertTrue(any("not limited to Mill" in r for r in made.remarks))
+        request = "the three mills with the highest turnover"
+        made, _ = planner.make(request, self.levy, gateway=Scripted(plan(asks=[ask(request)], sheets=stubborn["sheets"])))
+        self.assertEqual(made.sheets[0].only, "Kind is Mill")
+
+    def test_a_list_of_one_answer_answers_the_wish_for_it(self):
+        columns = [*copies("Unit"), *works(Right="if Levy = Turnover then 'Yes' else 'No'", Difference="Levy - Turnover")]
+        for only, words, done in (("Right is No", "list the ones where it does not", True), ("Difference > 0 or Difference < 0", "jo galat hain wahi dikhao", True), ("", "list the ones where it does not", False),
+                                  ("Kind is Mill", "list the ones where it does not", False), ("Right is No", "show those above 500", False), ("Right is No", "add the owner of each unit", False)):
+            self.assertEqual(planner._rows_chosen(Plan(words, sheets=[Sheet("T", columns=columns, only=only)]), words), done, (only, words))
 
 
 class TheLook(unittest.TestCase):

@@ -15,7 +15,7 @@ import json
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from difflib import get_close_matches
 from typing import Any, Callable, Sequence
 
@@ -376,10 +376,31 @@ def year_end(evidence: Evidence, request: str) -> Any:
 _AHEAD = re.compile(r"\b(?:due|maturity|matures|expiry|expires|valid|renewal|end|upto|till)\b", re.I)      # dates that may lie after the period
 
 
+_MONTHS_SAID = {name: n for n, names in enumerate(("jan जनवरी", "feb फरवरी फ़रवरी", "mar मार्च", "apr अप्रैल", "may मई", "jun जून", "jul जुलाई", "aug अगस्त", "sep सितंबर सितम्बर", "oct अक्टूबर", "nov नवंबर नवम्बर", "dec दिसंबर दिसम्बर"), 1)
+                for name in names.split()}
+_A_DAY = rf"(\d{{1,2}})(?:st|nd|rd|th)?[\s./-]+(\d{{1,2}}|{wording.LETTER}+)\.?[\s,./-]+(\d{{4}}|\d{{2}})(?![\d.])"
+_TO_A_DAY = re.compile(rf"\b(?:as (?:on|at|of)|up ?to|till|until|ending|ended(?: on)?)\s+(?:the )?{_A_DAY}|(?<![\d./-]){_A_DAY}\s+(tak|ko|तक|को)(?!{wording.LETTER})", re.I)
+
+
+def day_said(text: str) -> Any:
+    """The day a message says everything is counted to ("as on 30 June 2025", "30 June 2025 tak", "30 जून 2025 तक"), or None."""
+    for m in _TO_A_DAY.finditer(unicodedata.normalize("NFC", text)):
+        d, month, y = (m.group(n) or m.group(n + 3) for n in (1, 2, 3))
+        n = int(month) if month.isdigit() else next((n for name, n in _MONTHS_SAID.items() if month.casefold().startswith(name)), 0)
+        try:
+            day = date(int(y) + (2000 if len(y) == 2 else 0), n, int(d))
+        except ValueError:
+            continue
+        if (m.group(7) or "").casefold() in ("ko", "को") and (day + timedelta(days=1)).day != 1:
+            continue                                     # "5 June 2025 ko jo payment hua" is the day of something, not that of the paper
+        return day
+    return None
+
+
 def counted_to(evidence: Evidence, request: str) -> tuple[Any, str]:
     """(the day everything is counted to, what has to be said about it). Where neither the files nor the message name a period, it is
     the year end after the last entry, and the reply says so: a day nobody named must not pass for a known one."""
-    ends = year_end(evidence, request)
+    ends = day_said(request) or year_end(evidence, request)
     if ends:
         return ends, ""
     last = max((d for f in evidence.frames.values() for c, kind in f.kinds.items() if kind == "date" and not _AHEAD.search(c) for d in [f.df[c].max()] if d == d and d is not None), default=None)
@@ -922,7 +943,7 @@ def _only_wrong(sheet: Sheet, request: str, plan: Plan) -> None:
 _RANK_WORDS = re.compile(rf"(?:\b(?:highest|largest|biggest|greatest|most|lowest|smallest|least|sabse (?:zyada|jyada|adhik|bad[aei]|kam|chhot[aei]))|सबसे (?:ज़्यादा|ज्यादा|अधिक|बड़[ािीे]+|कम|छोट[ािीे]+))\s+(?:paid\s+)?({wording.LETTER}+(?: {wording.LETTER}+)?)", re.I)
 
 
-def _ranked_by(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+def _ranked_by(sheet: Sheet, request: str, frames: Sequence[Frame], plan: Plan | None = None) -> None:
     """"The three with the highest salary" are ranked by what they are paid, not by another column that stands beside it."""
     f = next((f for f in frames if f.name in sheet.tables), None)
     said = _RANK_WORDS.search(unicodedata.normalize("NFC", request))
@@ -938,6 +959,8 @@ def _ranked_by(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
     if by is None or by.how != "copy" or len(others) != 1:
         return
     sheet.order = sheet.order.replace(by.name, others[0].name, 1)
+    for a in plan.asks if plan is not None else ():      # what the model took the wish for was the same slip
+        a.means = re.sub(rf"(?<!\w){re.escape(by.name)}(?!\w)", others[0].name, a.means)
     sheet.name = re.sub(rf"(?<!\w){re.escape(by.name)}(?!\w)", others[0].name, sheet.name)
     if not set(wording.split(by.source)) & set(wording.split(request)):
         sheet.columns.remove(by)
@@ -987,7 +1010,7 @@ def _each_beside(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
         sheet.only = ""
     figures = {idkey(k): k for k, kind in f.kinds.items() if kind == "number"}
     for c in list(sheet.columns):
-        m = re.fullmatch(r"\s*sum of \(?([^()+*/<>=]+?) \+ ([^()+*/<>=]+?)\)?\s*", c.rule, re.I) if c.how == "work out" else None
+        m = re.fullmatch(r"\s*(?:the )?(?:sum|total) of \(?([^()+*/<>=]+?) \+ (?:(?:the )?(?:sum|total) of )?([^()+*/<>=]+?)\)?(?:\s+(?:for|per|of|in) (?:the|each|every) [\w ]+)?\s*", c.rule, re.I) if c.how == "work out" else None
         both = [figures.get(idkey(x)) for x in m.groups()] if m else []
         if len(both) != 2 or not all(both) or any(k in f"{x.source} {x.rule}" for x in sheet.columns if x is not c for k in both if k) or re.search(r"\+|\b(?:plus|combined|together|milakar|jodkar)\b|मिलाकर|जोड़कर", request, re.I):
             continue
@@ -1262,6 +1285,42 @@ _LET = wording.LETTER
 _BY = re.compile(rf"({_LET}+(?: {_LET}+)?)[\s-]*(?:wise\b|ke hisaa?b se|ke mutabi[qk]|के हिसाब से|के अनुसार|के मुताबिक|वार(?!{_LET}))|(?<!{_LET})(?:by|per|for each|each|every|har|prati|हर|प्रति)\s+({_LET}+(?: {_LET}+)?)", re.I)
 
 
+def _invented(sheet: Sheet, plan: Plan, request: str, used: Sequence[Frame]) -> list[str]:
+    """Classes a condition picks although the user does not speak of them. In Hindi letters it cannot be told."""
+    if re.search(r"[\u0900-\u097F]", request):
+        return []
+    spoken = idkey(f"{request} {plan.wants} " + " ".join(a.means for a in plan.asks))
+    words = {checker._stem(w) for w in wording.split(f"{request} " + " ".join(a.means for a in plan.asks))}
+    return [str(v) for u in used for c, kind in u.kinds.items() if kind == "text" and u.df[c].nunique() <= 40 for v in u.df[c].dropna().unique()
+            if len(str(v)) > 3 and re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", sheet.only, re.I) and idkey(str(v)).rstrip("s") not in spoken
+            and not any(checker._stem(w) in group and group & words for w in wording.split(str(v)) for group in checker._ALIKE)]
+
+
+def _without_the_invented(plan: Plan, request: str, frames: Sequence[Frame]) -> None:
+    """A condition nobody asked for that the model holds on to is left out, and the reply says so."""
+    for sheet in plan.sheets:
+        names = _invented(sheet, plan, request, [f for f in frames if f.name in sheet.tables])
+        if not names:
+            continue
+        parts = [sheet.only] if re.search(r"\bor\b|\[", sheet.only) else re.split(r"\s+and\s+", sheet.only)
+        sheet.only = " and ".join(p for p in parts if not any(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", p, re.I) for v in names))
+        plan.remarks.append(f"“{sheet.name}” is not limited to {' and '.join(dict.fromkeys(names))}, because you did not ask for that. Tell me if you want only those.")
+
+
+def _rows_chosen(plan: Plan, words: str) -> bool:
+    """Whether "list the ones where it does not" is answered: the list holds only rows with one answer of a test that stands in the table."""
+    if not (_SOME.search(words) or _WRONG_ONES.search(words)) or re.search(r"\d", words):
+        return False
+    return any(c.how == "work out" and re.match(rf"\s*{re.escape(c.name)}\s*(?:is (?:yes|no)\b|=|[<>])", s.only, re.I) and re.search(r"\bif\b| (?:-|–|minus|less) ", c.rule) for s in plan.sheets for c in s.columns)
+
+
+def _the_day_alone(words: str, ends: Any) -> bool:
+    """Whether the words only name the day everything is counted to, and it is."""
+    day = day_said(words)
+    rest = _TO_A_DAY.sub(" ", unicodedata.normalize("NFC", words))
+    return bool(day and ends is not None and pd.Timestamp(day) == pd.Timestamp(ends) and not [w for w in wording.split(rest) if w not in _LITTLE])
+
+
 def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any) -> dict[str, str]:
     """What a look at the tables shows to be wrong with a plan that is well formed: in words the model can act on -> what the user is told
     when the second answer is no better."""
@@ -1278,9 +1337,8 @@ def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any
         if empty and not re.search(r"blank|empty|missing|not filled|\bnull\b", " ".join([sheet.only, *(c.rule for c in sheet.columns)]), re.I) and (met == [] or not sheet.only and _NOT_THERE.search(said)):
             out[(f'No row of the table meets "{sheet.only}". ' if met == [] else "") + f"The user asks for what is not there or not done. These columns are empty in some rows: {where}. "
                 f'For such rows the condition is only = "<column> is blank".'] = f"which rows are wanted: I could not tell which of the empty columns ({where}) decides it"
-        invented = [str(v) for u in used for c, kind in u.kinds.items() if kind == "text" and u.df[c].nunique() <= 40 for v in u.df[c].dropna().unique()
-                    if len(str(v)) > 3 and re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", sheet.only, re.I) and idkey(str(v)).rstrip("s") not in idkey(f"{request} {plan.wants} " + " ".join(a.means for a in plan.asks))]
-        if invented and not re.search(r"[\u0900-\u097F]", request):
+        invented = _invented(sheet, plan, request, used)
+        if invented:
             out[f'The condition "{sheet.only}" picks "{invented[0]}", which the user does not speak of. Leave out what he did not ask for.'] = ""
         if not sheet.only and not sheet.first and len(plan.sheets) == 1 and not any(re.search(r"\bsum of\b|\bcount\b|\btotal\b", c.rule, re.I) for c in sheet.columns) and (some := _SOME.search(request)):
             answer = next((c.name for c in sheet.columns if re.search(r"\bif\b.*\belse\b|\bif\b.*\botherwise\b", c.rule, re.I) and re.search(r"\bno\b", c.rule, re.I)), "")
@@ -1346,6 +1404,10 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
 
     settled: list[Plan] = []
 
+    def answered(plan: Plan, words: str) -> bool:
+        """What the rows of the tables and the day of the paper show to be done, without a model."""
+        return _met_by_rows(plan, words, shown, ends) or _rows_chosen(plan, words) or _the_day_alone(words, ends)
+
     def finished(plan: Plan) -> Plan:
         """What follows from the plan and the files by themselves; once is enough."""
         if any(plan is x for x in settled):
@@ -1367,7 +1429,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _answering(sheet, request)
             _only_wrong(sheet, request, plan)
             _each_beside(sheet, request, shown)
-            _ranked_by(sheet, request, shown)
+            _ranked_by(sheet, request, shown, plan)
             _still_to_run(sheet, request, shown, ends)
             _still_owed(sheet, request, shown)
             _year_said(sheet, request, shown, ends)
@@ -1375,6 +1437,8 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             if sheet.order and (first := _BY_TIME.search(request)):        # the order answers these words
                 plan.uncovered = [x for x in plan.uncovered if not set(_bare(x)) <= set(_bare(first.group()))]
             _says_which(sheet, plan, shown)
+        if len(plan.sheets) > 1:                         # a sheet that only says which day it is
+            plan.sheets = [s for s in plan.sheets if not all(c.how == "work out" and re.fullmatch(r"[\s'\"]*(?:period[_ ]end|\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})[\s'\"]*", c.rule, re.I) for c in s.columns)] or plan.sheets
         plan.sheets = [s for s in plan.sheets if not any(s is not o and s.tables == o.tables and s.only == o.only and s.first == o.first and idkey(s.each_row) == idkey(o.each_row)
                                                          and {_spelt(c.name) for c in s.columns} < {_spelt(c.name) for c in o.columns} for o in plan.sheets)]      # the same rows with fewer columns
         for sheet in plan.sheets:
@@ -1389,7 +1453,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _waits(sheet)
         if re.search(r"\bwh(?:at|ich)\b.*\bmonth", plan.question, re.I) and any(re.search(r"\bmonth", s.each_row, re.I) for s in plan.sheets):
             plan.question = ""                               # every month has its row
-        plan.uncovered = [x for x in plan.uncovered if not _met_by_rows(plan, x, shown, ends)]
+        plan.uncovered = [x for x in plan.uncovered if not answered(plan, x)]
         return plan
 
     def missed(plan: Plan) -> list[Ask]:
@@ -1397,7 +1461,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         if not (plan.sheets or plan.procedures) or "explain" in plan.procedures or "read_documents" in plan.procedures:
             return []
         grid = any(sum(bool(re.search(r"^sum of .+ where .+ = '", c.rule)) for c in s.columns) > 1 for s in plan.sheets)      # the classes stand across the top already
-        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id) if not (grid and _ACROSS.search(a.words) or _met_by_rows(plan, a.words, shown, ends))]
+        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id) if not (grid and _ACROSS.search(a.words) or answered(plan, a.words))]
     reply = ask(messages)
     plan, wrong = check(reply.data or {}, request, shown, before)
     doubts: dict[str, str] = {} if wrong else second_thoughts(finished(plan), request, shown, ends)
@@ -1421,9 +1485,11 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             pass
     plan.doubts = [x for x in doubts.values() if x]
     for a in [*(a for a, _ in _limits_lost(plan, request)), *lost]:      # still lost after the second answer: it is said, not passed over
-        if a.words not in plan.uncovered:
+        if a.words not in plan.uncovered and not answered(plan, a.words):
             plan.uncovered.append(a.words)
-    return finished(plan), shown
+    plan = finished(plan)
+    _without_the_invented(plan, request, shown)
+    return plan, shown
 
 
 # ------------------------------------------------------------------------------------------- a plan that is changed later
