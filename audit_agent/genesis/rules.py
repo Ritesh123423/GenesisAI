@@ -174,6 +174,37 @@ def _moment(text: str, kinds: dict[str, str], ends: Any, said: str) -> str:
     return f"({base} {shift.group(2)} pd.DateOffset({(shift.group(4) or 'days').lower().rstrip('s')}s={int(shift.group(3))}))"
 
 
+def day_range(where: str) -> tuple[float, float] | None:
+    """(first day, last day) of a condition on days alone ("days > 60 and days <= 120", "days is between 61 and 120", "days is 180 or more"), or None."""
+    low, high = float("-inf"), float("inf")
+    text = re.sub(r"\b(?:the |number of |overdue |past |past due )*days(?: (?:overdue|past due|late|old|outstanding))?\b", "days", where.strip().rstrip("."), flags=re.I)
+    text = re.sub(r"\s+", " ", text)
+    whole = re.fullmatch(r"(\d+) ?(<=?) ?days ?(<=?) ?(\d+)", text, re.I)                                          # "60 < days <= 120"
+    if whole:
+        return int(whole[1]) + (whole[2] == "<"), int(whole[4]) - (whole[3] == "<")
+    both = re.fullmatch(r"days (?:is |are )?(?:between|from) (-?\d+) (?:and|to|-) (-?\d+)(?: days)?", text, re.I)
+    if both:
+        return int(both[1]), int(both[2])
+    for part in re.split(r" (?:and|but) ", text, flags=re.I):
+        m = re.fullmatch(r"(?:days )?(?:is |are )?(<=|>=|<|>|=<|=>|≤|≥|more than|greater than|over|above|less than|below|under|at least|at most|up to|not more than) ?(-?\d+)(?: days)?", part, re.I)
+        after = re.fullmatch(r"(?:days )?(?:is |are )?(-?\d+)(?: days)? or (more|above|over|less|fewer|below)", part, re.I)
+        if m:
+            sign, day = m[1].casefold(), int(m[2])
+            if sign in (">", "more than", "greater than", "over", "above"):
+                low = max(low, day + 1)
+            elif sign in (">=", "=>", "≥", "at least"):
+                low = max(low, day)
+            elif sign in ("<", "less than", "below", "under"):
+                high = min(high, day - 1)
+            else:
+                high = min(high, day)
+        elif after:
+            low, high = (max(low, int(after[1])), high) if after[2].casefold() in ("more", "above", "over") else (low, min(high, int(after[1])))
+        else:
+            return None
+    return (low, high) if low <= high else None
+
+
 def broken(only: str, f: Frame, ends: Any, said: str, taken: Sequence[int], finished: Sequence[str] = ()) -> list[str]:
     """The parts of a condition that can be read and that rows taken in do not meet. A part about a column of the finished table is not about one entry."""
     out = []

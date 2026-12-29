@@ -1,6 +1,7 @@
 """What the third set of unseen requests taught: the user's own rule goes before a ready-made check, Hindi words stay whole, bands of what is
 owed, lists of the wrong ones, what is ranked by. Names, figures and wordings are made up here; no model is asked."""
 
+import math
 import sys
 import unittest
 from datetime import datetime
@@ -13,7 +14,7 @@ sys.path[:0] = [str(Path(__file__).parent)]
 from test_checks_and_status import book  # noqa: E402
 from test_planner import Scripted, ask, column, files, plan, sheet  # noqa: E402
 
-from audit_agent.genesis import checker, planner, runner, wording  # noqa: E402
+from audit_agent.genesis import checker, planner, rules, runner, tracing, wording  # noqa: E402
 from audit_agent.genesis.evidence import Evidence  # noqa: E402
 from audit_agent.genesis.planner import Ask, Column, Plan, Sheet  # noqa: E402
 from audit_agent.workpapers import checks, corrections, readers  # noqa: E402
@@ -195,6 +196,44 @@ class Rows(unittest.TestCase):
         for only, words, done in (("Right is No", "list the ones where it does not", True), ("Difference > 0 or Difference < 0", "jo galat hain wahi dikhao", True), ("", "list the ones where it does not", False),
                                   ("Kind is Mill", "list the ones where it does not", False), ("Right is No", "show those above 500", False), ("Right is No", "add the owner of each unit", False)):
             self.assertEqual(planner._rows_chosen(Plan(words, sheets=[Sheet("T", columns=columns, only=only)]), words), done, (only, words))
+
+
+    def test_the_day_is_no_limit_on_the_rows(self):
+        policies = Evidence(files(c=book(S=[["Cover", "Start Date", "Expiry Date", "Paid"], *[[f"C-{n}", datetime(2025, 4 + n, 1), datetime(2026, n, 28), 1200 * n] for n in range(1, 7)]])), quick=True)
+        ends = pd.Timestamp(2026, 3, 31)
+        for request, only, left in (("30 September ko sab ka hisaab, har cover ka", "Expiry Date <= 2026-03-31", ""), ("how much is prepaid as on 31 March 2026 for every cover", "Expiry Date > 2026-03-31", ""),
+                                    ("prepaid for the year ended 31 March 2026", "Expiry Date is on or before period_end and Paid > 100", "Paid > 100"),
+                                    ("which covers expired by 31 March 2026", "Expiry Date <= 2026-03-31", "Expiry Date <= 2026-03-31"), ("31 March 2026 tak kaun se cover khatam ho gaye", "Expiry Date <= 2026-03-31", "Expiry Date <= 2026-03-31"),
+                                    ("every cover as on 31 March 2026", "Expiry Date <= 2026-01-31", "Expiry Date <= 2026-01-31"), ("every cover as on 31 March 2026", "Start Date <= 2026-03-31", "Start Date <= 2026-03-31")):
+            _, shown = planner.outline(policies, request)
+            table = Sheet("Covers", tables=[shown[0].name], columns=copies("Cover", "Paid"), only=only)
+            planner._the_day_is_no_condition(table, request, shown, ends)
+            self.assertEqual(table.only, left, request)
+
+    def test_bands_leave_no_day_out_and_take_none_twice(self):
+        for text, span in (("days <= 60", (-math.inf, 60)), ("days is between 61 and 120", (61, 120)), ("days > 60 and days <= 120", (61, 120)), ("60 < days <= 120", (61, 120)), ("the number of days is 180 or more", (180, math.inf)),
+                           ("days overdue is more than 90", (91, math.inf)), ("days from 0 to 30", (0, 30)), ("days < 0", (-math.inf, -1)), ("days > 60 and Kind = 'Mill'", None), ("Billed > 60", None)):
+            self.assertEqual(rules.day_range(text), span, text)
+        joined = ["days <= 30", "days > 30 and days <= 60", "days > 60"]
+        for bands, wanted in ((("days is between 0 and 30", "days is between 31 and 60", "days is 60 or more"), joined), (("days >= 0 and days <= 30", "days between 30 and 60", "days over 60"), joined),
+                              (("days < 0", "days between 0 and 30", "days > 30"), ["days <= -1", "days > -1 and days <= 30", "days > 30"]),
+                              (("days between 31 and 60", "days between 91 and 120"), ["days between 31 and 60", "days between 91 and 120"])):
+            table = Sheet("Age", columns=works(**{f"b{n}": f"sum of Billed where {rule}" for n, rule in enumerate(bands)}))
+            planner._touching(table)
+            self.assertEqual([c.rule.removeprefix("sum of Billed where ") for c in table.columns], wanted, bands)
+
+    def test_bands_that_do_not_add_up_are_a_fault(self):
+        rows = [["Tenant", "Due On", "Billed"], ["Asha", datetime(2025, 10, 2), 900], ["Asha", datetime(2026, 3, 1), 400], ["Bala", datetime(2026, 4, 20), 700], ["Bala", datetime(2026, 2, 1), 300]]
+        dues = Evidence(files(c=book(S=rows)), quick=True)
+        frame = next(iter(dues.frames.values()))
+        good = {"up to 90": "sum of Billed where days <= 90", "older": "sum of Billed where days > 90"}
+        for rule, total, fault in ((good, {"up to 90": [400.0, 1000.0], "older": [900.0, 0.0]}, False), ({**good, "older": "sum of Billed where days is 30 or more"}, {"up to 90": [400.0, 1000.0], "older": [1300.0, 300.0]}, True),
+                                   ({**good, "up to 90": "sum of Billed where days is between 0 and 90"}, {"up to 90": [400.0, 300.0], "older": [900.0, 0.0]}, True)):
+            made = runner.Made(Sheet("Age", tables=[frame.name], columns=[*copies("Tenant"), *works(**rule)]), table=pd.DataFrame({"Tenant": ["Asha", "Bala"], **total}))
+            made.traces = {n: tracing.Trace("part", "") for n in rule}
+            found = tracing.Rows(taken=[0, 1, 2, 3], of=[[0, 1], [2, 3]])
+            tracing._by_days(made, frame, found)
+            self.assertEqual(bool(made.faults), fault, (rule, made.faults))
 
 
 class TheLook(unittest.TestCase):

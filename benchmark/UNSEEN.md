@@ -86,3 +86,18 @@ Written after the causes of the second set were fixed, on 2 new made-up files an
 | 50 | debtors.csv | customer wise unpaid amount ko due date se 0-60, 61-120, 121-180 aur 180 se upar din me baanto, 31 March 2026 tak | wrong | no table after 4 tries; said so |
 | 51 | purchase_bills.csv | महीने के हिसाब से खरीद की नेट रकम और GST का जोड़ दो, साथ में एक लाइन चार्ट | wrong | one row for each bill instead of each month; the reply says Completed |
 | 52 | travel_claims.xlsx | average claim and the highest single claim for every expense head, with thin borders everywhere | partly | all 4 lines and the borders right, but the reply says the borders are missing |
+
+## Asked again after the fixes
+
+**These are no longer unseen requests.** The causes behind the wrong answers were fixed in general code, tested with other names and other wordings, and then the same 52 requests were asked again of the real 7B model. This shows that the causes found are gone. It does not show how a wording nobody has tried yet will fare: for that, only the first tries above count.
+
+| Set | First try, unseen | Asked again |
+|---|---|---|
+| First 30 | 7 right, 11 partly, 12 wrong; 4 said Completed wrongly | 30 right |
+| 12 more | 4 right, 1 partly, 7 wrong; 1 said Completed wrongly | 12 right |
+| 10 more | 3 right, 4 partly, 3 wrong; 2 said Completed wrongly | 10 right |
+
+- "Right" means: every figure worked out from the list without the application is in the table, every look asked for is in the workbook, and the reply says Completed.
+- In between, the first 30 had been asked again once: 22 were right, 6 had every figure right but were called Partial, 28 was Partial, and 22 was wrong and said Completed.
+- The 52 were asked again over several rounds while the last causes were being fixed, not all of them on the last version of the code. The last round found two that a late change had not covered (30 and 50, both wrong and called Completed). Both were fixed and asked once more. Since then bands of days that do not add up to the whole figure count as a fault.
+- For 26 the reply names the month (Mar 2026) with the total of its two open payments, not one row for each payment. The request asks for the months, so this counts as right.

@@ -577,9 +577,32 @@ def _days(goal: np.ndarray, f: Frame, rows: Rows, made: Any) -> Trace | None:
     return None
 
 
+def _by_days(made: Any, f: Frame, rows: Rows) -> None:
+    """Bands of days that cover every day hold the whole figure between them. A bill in two bands, or in none, is a fault, although every
+    band is a sum of bills of the file."""
+    from audit_agent.genesis import rules
+    groups: dict[str, list[tuple[str, tuple[float, float]]]] = {}
+    for c in made.sheet.columns:
+        m = re.fullmatch(r"\s*sum of (.+?) (?:where|when|if) (.+)", c.rule, re.I) if c.how == "work out" and c.name in made.traces else None
+        if m and (span := rules.day_range(m[2])):
+            groups.setdefault(m[1].strip(" ()"), []).append((c.name, span))
+    dated = [k for k, kind in f.kinds.items() if kind == "date"]
+    known = ~f.df[dated].isna().any(axis=1).to_numpy() if dated else np.ones(len(f.df), dtype=bool)
+    for what, bands in groups.items():
+        whole = next(((k, v) for k, v in _figures_in(what, f).items() if idkey(k) == idkey(re.sub(r"\s(?:-|–|minus)\s", " less ", what))), None)
+        if len(bands) < 2 or whole is None or not rows.of or min(s[0] for _, s in bands) > 1 or max(s[1] for _, s in bands) < float("inf"):
+            continue
+        together = np.sum([np.nan_to_num(numbers(made.table[n])) for n, _ in bands], axis=0)
+        name, figures = whole
+        if not agree(together, np.array([math.fsum(figures[of]) for of in rows.of])) and not agree(together, np.array([math.fsum(figures[of] * known[of]) for of in rows.of])):
+            made.faults.append(f"the {len(bands)} columns by days add up to {math.fsum(together):,.2f}, but {name} of these rows is {math.fsum(math.fsum(figures[of]) for of in rows.of):,.2f}: "
+                               "a row stands in two of the columns or in none")
+
+
 def _bands(made: Any, f: Frame, rows: Rows) -> None:
     """Columns that split one figure between them (the ageing bands of a balance): each part was seen in the file, and together
     they must be the whole figure. Checked once more as a sum, since a row put into two bands would look right in each."""
+    _by_days(made, f, rows)
     parts = [n for n, t in made.traces.items() if t.kind in ("part", "not found")]
     if len(parts) < 2 or not rows.of:
         return

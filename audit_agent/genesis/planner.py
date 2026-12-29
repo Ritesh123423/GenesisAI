@@ -971,6 +971,27 @@ _OWED = re.compile(r"\b(?:unpaid|outstanding|balance|pending|baa?k[iy]a?|un(?:re
 _SETTLED = re.compile(r"\b(?:received|paid|collected|settled|recovered|receipts?|adjusted)\b", re.I)
 
 
+def _touching(sheet: Sheet) -> None:
+    """Bands of days that follow on one another leave no day out and take none twice: "0-60, 61-120, 180 or more" starts with everything
+    up to 60 days, what is not yet due among it, and the last band begins the day after the one before it ends."""
+    groups: dict[str, list[tuple[float, float, Column, str]]] = {}
+    for c in sheet.columns:
+        m = re.fullmatch(r"\s*(.+?) (where|when|if) (.+)", c.rule, re.I) if c.how == "work out" else None
+        if m and re.search(r"\bdays\b", m[3], re.I) and (span := rules.day_range(m[3])):
+            groups.setdefault(m[1].casefold(), []).append((*span, c, f"{m[1]} {m[2]}"))
+    for bands in groups.values():
+        bands.sort(key=lambda b: (b[0], b[1]))
+        if len(bands) < 2 or not all(b[0] in (a[1], a[1] + 1) for a, b in zip(bands, bands[1:])):
+            continue
+        before = float("-inf")
+        for n, (low, high, c, what) in enumerate(bands):
+            low = (float("-inf") if low in (0, 1) else low) if n == 0 else before + 1
+            tests = ([f"days > {low - 1:.0f}"] if low > float("-inf") else []) + ([f"days <= {high:.0f}"] if high < float("inf") else [])
+            if tests:
+                c.rule = f"{what} {' and '.join(tests)}"
+            before = high
+
+
 def _own_bands(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
     """The columns of an ageing hold what is owed, by days and by nothing else, and no labels that belong to single entries stand beside them."""
     f = next((f for f in frames if f.name in sheet.tables), None)
@@ -1296,9 +1317,33 @@ def _invented(sheet: Sheet, plan: Plan, request: str, used: Sequence[Frame]) -> 
             and not any(checker._stem(w) in group and group & words for w in wording.split(str(v)) for group in checker._ALIKE)]
 
 
-def _without_the_invented(plan: Plan, request: str, frames: Sequence[Frame]) -> None:
+_OVER = re.compile(r"\b(?:expir\w*|end(?:s|ed|ing)?|matur\w*|(?:over)?due|lapsed?|renew\w*|valid|run(?:s|ning)? out|kh?at[ae]?m|samapt|poor[aie] ho)\b|खत्म|ख़त्म|समाप्त|देय|मियाद", re.I)
+
+
+def _the_day_is_no_condition(sheet: Sheet, request: str, frames: Sequence[Frame], ends: Any) -> str:
+    """"What is prepaid on 31 March, for every policy" names the day the figures are worked out for. It does not ask for the policies that end by
+    then, so such a condition of the model is left out. Returns the column it was put on."""
+    spoken = re.sub(r"\b(?:year|period|month|quarter)[ -]?(?:end(?:ed|ing)?)\b", " ", _TO_A_DAY.sub(" ", unicodedata.normalize("NFC", request)), flags=re.I)
+    if not sheet.only or ends is None or _OVER.search(spoken) or re.search(r"(?<!\bon )\bor\b", sheet.only, re.I):
+        return ""
+    ahead = [k for f in frames if f.name in sheet.tables for k, kind in f.kinds.items() if kind == "date" and _AHEAD.search(k)]
+    for part in re.split(r"\s+and\s+", sheet.only):
+        m = re.fullmatch(r"\s*(.+?)\s*(?:is |are )?(?:<=|>=|<|>|on or before|on or after|before|after|up to|till)\s*(?:the )?(period[_ ]end|.*\d.*)", part, re.I)
+        column = next((k for k in ahead if m and idkey(k) == idkey(m[1])), "")
+        if not m or not column:
+            continue
+        day = ends if re.match("period", m[2], re.I) else pd.to_datetime(m[2].strip(" '\""), errors="coerce", dayfirst=not re.match(r"\W*\d{4}", m[2]))
+        if day is not None and day == day and pd.Timestamp(day) == pd.Timestamp(ends):
+            sheet.only = " and ".join(p for p in re.split(r"\s+and\s+", sheet.only) if p is not part and p != part)
+            return column
+    return ""
+
+
+def _without_the_invented(plan: Plan, request: str, frames: Sequence[Frame], ends: Any = None) -> None:
     """A condition nobody asked for that the model holds on to is left out, and the reply says so."""
     for sheet in plan.sheets:
+        if column := _the_day_is_no_condition(sheet, request, frames, ends):
+            plan.remarks.append(f"“{sheet.name}” has every row, whatever its {column}: I took {ends:%d-%m-%Y} as the day the figures are worked out for, not as a limit on the rows.")
         names = _invented(sheet, plan, request, [f for f in frames if f.name in sheet.tables])
         if not names:
             continue
@@ -1447,6 +1492,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _base_shown(sheet, shown)
             _listed(sheet)
             _own_bands(sheet, request, shown)
+            _touching(sheet)
             _both_ways(sheet, plan)
             _spread_bands(sheet, plan, shown)
             _band_total(sheet)
@@ -1488,7 +1534,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         if a.words not in plan.uncovered and not answered(plan, a.words):
             plan.uncovered.append(a.words)
     plan = finished(plan)
-    _without_the_invented(plan, request, shown)
+    _without_the_invented(plan, request, shown, ends)
     return plan, shown
 
 
@@ -1755,6 +1801,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
             _runs_with_time(sheet, plan, shown)
             _listed(sheet)
             _own_bands(sheet, f"{old.request} {message}", shown)
+            _touching(sheet)
             _both_ways(sheet, plan)
             _spread_bands(sheet, plan, shown)
             _band_total(sheet)
