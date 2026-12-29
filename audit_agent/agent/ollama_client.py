@@ -1,6 +1,7 @@
-"""The chat assistant's way to the local model: tool calls, usage and plain error categories.
+"""The chat assistant's way to a model: tool calls, usage and plain error categories.
 
-The connection itself, and the limits on what may be loaded, are the gateway's (``genesis/gateway.py``).
+The connection itself, the limits on what may be loaded and the choice between the local model and a provider the user has switched on are
+the gateway's (``genesis/gateway.py``). A call with tools always stays on this computer, and so does everything that holds client evidence.
 """
 
 from __future__ import annotations
@@ -72,6 +73,10 @@ class OllamaClient:
         self.num_ctx = num_ctx if num_ctx is not None else _runtime_options["num_ctx"]
         self.keep_alive = keep_alive if keep_alive is not None else _runtime_options["keep_alive"]
         self.last_usage: dict[str, Any] | None = None
+        self.confidential: bool | None = None            # True: what is asked here holds client evidence; None: the messages are looked at
+        self.engagement_id = ""
+        self.instruction = ""                            # the program's own words in the system message, which hold nothing of a client
+        self.answered_by = ""                            # "ollama", or the external provider that gave the last answer
 
     def check_health(self) -> dict[str, Any]:
         """Check if Ollama server is running and whether the configured model is available."""
@@ -136,8 +141,9 @@ class OllamaClient:
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
         timeout_seconds: int | None = None,
+        confidential: bool | None = None,
     ) -> dict[str, Any]:
-        """Send a chat completion request to Ollama `/api/chat`."""
+        """Ask for one reply. With tools the local model is called; without, the gateway chooses who answers."""
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -153,11 +159,12 @@ class OllamaClient:
         if response_format is not None:
             payload["format"] = response_format
         wait = timeout_seconds if timeout_seconds is not None else self.timeout_seconds
-        self.last_usage: dict[str, Any] | None = None
-        if tools:
-            payload["tools"] = tools
+        self.last_usage, self.answered_by = None, "ollama"
 
         try:
+            if not tools:
+                return self._ask(payload, wait, confidential if confidential is not None else self.confidential)
+            payload["tools"] = tools
             raw = gateway.chat_local(payload, base=self.base_url, timeout=wait)
             try:
                 data = json.loads(raw)
@@ -187,8 +194,10 @@ class OllamaClient:
                 raise OllamaError("Ollama returned neither assistant text nor a tool selection.", "invalid_response")
             self.last_usage = self._check_window(data, payload)
             return data
-        except gateway.NotPermitted as exc:
-            raise OllamaError(str(exc), "not_permitted") from exc
+        except gateway.GatewayError as exc:
+            if isinstance(exc, gateway.NotPermitted):
+                raise OllamaError(str(exc), "not_permitted") from exc
+            raise OllamaError(f"The model gave no usable answer: {exc}", "invalid_response") from exc
         except gateway.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
             counts = overflow_counts(err_body)
@@ -210,6 +219,43 @@ class OllamaClient:
             raise
         except Exception as exc:
             raise OllamaError(f"Ollama request failed: {type(exc).__name__}: {exc}", "request_failed") from exc
+
+
+    def _ask(self, payload: dict[str, Any], wait: float, confidential: bool | None) -> dict[str, Any]:
+        """One question without tools, through the gateway. The answer has the shape of Ollama's."""
+        messages, options = payload["messages"], {**payload["options"], "keep_alive": payload["keep_alive"]}
+        if confidential is None:
+            confidential = any(gateway.holds_rows(str(m.get("content") or "")) for m in messages if m.get("content") != self.instruction)
+        call = gateway.Call("chat", messages, confidential=confidential, engagement_id=self.engagement_id, timeout=wait, retries=0,
+                            options=options, prefer_local=confidential, schema=payload.get("format"), instruction=self.instruction)
+        ways: list[gateway.Provider] = [gateway.OllamaProvider(self.base_url, self.model)]
+        if not confidential:                             # evidence never goes out as text, not even when the engagement is approved for a provider
+            ways += [p for p in gateway.default_providers() if not p.local]
+        try:
+            reply = gateway.Gateway(providers=ways).ask(call)
+        except gateway.GatewayError as exc:
+            raise self._cause(exc) from exc
+        if not reply.text.strip():
+            raise OllamaError("Ollama returned neither assistant text nor a tool selection.", "invalid_response")
+        self.answered_by = reply.provider
+        data = {"model": reply.model, "provider": reply.provider, "message": {"role": "assistant", "content": reply.text}, "done": True,
+                "prompt_eval_count": reply.usage.get("prompt_tokens"), "eval_count": reply.usage.get("output_tokens"), "done_reason": reply.usage.get("ended")}
+        if reply.provider == "ollama":
+            self.last_usage = self._check_window(data, payload)
+        return data
+
+    def _cause(self, problem: gateway.GatewayError) -> BaseException:
+        """What the local model or the connection to it said, so that every kind of failure keeps its own plain name."""
+        if gateway.too_large(self.model):
+            return gateway.NotPermitted(gateway.refusal(self.model))
+        if not problem.failed:
+            return OllamaError(str(problem), "model_unavailable")
+        first: BaseException = problem.failed[-1]
+        while isinstance(first, gateway.GatewayError) and first.__cause__ is not None:
+            first = first.__cause__
+        if isinstance(first, ValueError):
+            return OllamaError("Ollama returned an invalid JSON response.", "invalid_response")
+        return first
 
 
 def extract_tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:

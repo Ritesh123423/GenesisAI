@@ -2235,7 +2235,7 @@ class PlatformAPI:
         client = OllamaClient(model=self.app_state.model if self.app_state else None,
                               base_url=getattr(self.app_state, "base_url", None))
         try:
-            response = client.chat(messages)   # no tools: the model cannot reach anything
+            response = client.chat(messages, confidential=True)   # the client's own records: they stay here. No tools: the model cannot reach anything
         except OllamaError as exc:
             return {"route": None, "answer": None, "fallback": "message_team", "error": str(exc)}
         answer = ((response.get("message") or {}).get("content") or "").strip()

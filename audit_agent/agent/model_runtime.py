@@ -231,7 +231,7 @@ class ModelRuntime:
                 category = "model_unavailable"
             else:
                 try:
-                    reply = client.chat(_TEST_PROMPT, temperature=0.0, max_tokens=8)
+                    reply = client.chat(_TEST_PROMPT, temperature=0.0, max_tokens=8, confidential=True)      # it is the local model that is tested
                     if not str(reply["message"].get("content") or "").strip():
                         category = "inference_failed"
                 except OllamaError as exc:

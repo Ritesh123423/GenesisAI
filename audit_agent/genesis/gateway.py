@@ -49,7 +49,9 @@ HTTPError, URLError = urllib.error.HTTPError, urllib.error.URLError
 
 
 class GatewayError(RuntimeError):
-    """A model call could not be made or did not return a usable answer."""
+    """A model call could not be made or did not return a usable answer. ``failed`` holds what went wrong at each try, the last one last."""
+
+    failed: tuple[Exception, ...] = ()
 
 
 class NotPermitted(GatewayError):
@@ -256,12 +258,38 @@ def _ready(body: dict[str, Any], base: str) -> dict[str, Any]:
     return {**body, "model": model, "stream": False, "keep_alive": stay, "options": options}
 
 
-def chat_local(body: dict[str, Any], *, base: str | None = None, timeout: float = 120) -> Any:
-    """Send one chat request to the local model and return Ollama's answer as text.
-    Raises what the connection raises (OSError and its kinds), or NotPermitted."""
-    where = base_url(base)
-    with _one:
-        return _send(f"{where}/api/chat", _ready(body, where), timeout=timeout)
+def chat_local(body: dict[str, Any], *, base: str | None = None, timeout: float = 120, role: str = "") -> Any:
+    """Send one chat request to the local model and return Ollama's answer as text. For the calls no other model may answer: those with tools,
+    and those of the programs the model writes. Raises what the connection raises (OSError and its kinds), or NotPermitted."""
+    where, start, outcome, usage = base_url(base), time.monotonic(), "ok", {}
+    try:
+        with _one:
+            answer = _send(f"{where}/api/chat", _ready(body, where), timeout=timeout)
+        try:
+            data = json.loads(answer)
+            usage = {"prompt_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")}
+        except (TypeError, ValueError, AttributeError):
+            outcome = "unreadable"
+        return answer
+    except Exception as exc:
+        outcome = "not_permitted" if isinstance(exc, NotPermitted) else type(exc).__name__
+        raise
+    finally:
+        note(None, {"provider": "ollama", "model": str(body.get("model") or local_model()), "role": role or ("tools" if body.get("tools") else "code"), "local": True, "engagement": "",
+                    "seconds": round(time.monotonic() - start, 2), "outcome": outcome, "prompt_chars": sum(len(m.get("content") or "") for m in body.get("messages") or []), **usage})
+
+
+def note(home: Path | None, entry: dict[str, Any]) -> None:
+    """One line for one model call in model_usage.jsonl: how long, how much and how it ended, never what was said."""
+    place = home or (_local.policy.parent if _local.policy else None)
+    if place is None:
+        return
+    try:
+        place.mkdir(parents=True, exist_ok=True)
+        with (place / "model_usage.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": _now(), **entry}) + "\n")
+    except OSError:
+        pass                                             # an answer is not lost because its line could not be written
 
 
 # --------------------------------------------------------------------------------------------------- policy
@@ -351,6 +379,11 @@ class Outline:
         return _COMPANY.sub("(name)", _IDS.sub("(id)", text))[:_MOST_REQUEST]
 
 
+def holds_rows(text: str) -> bool:
+    """Whether a text holds rows of a file: a line with two figures, or with the separators of a table."""
+    return any(len(re.findall(r"\d[\d,.]*", line)) >= 2 or line.count("|") > 1 or "\t" in line for line in text.splitlines())
+
+
 def outgoing(call: "Call") -> list[dict[str, str]]:
     """The messages of a call as an external provider gets them, or NotPermitted when they cannot be made safe.
     With an outline they are built anew from the program's own instruction, the user's covered words and the outline.
@@ -358,11 +391,11 @@ def outgoing(call: "Call") -> list[dict[str, str]]:
     if call.outline is not None:
         return [{"role": "system", "content": call.instruction},
                 {"role": "user", "content": f"REQUEST: {call.outline.cover(call.request)}\n\nTABLES\n{call.outline.shown()}"}]
-    said = [m.get("content") or "" for m in call.messages]
-    rows = sum(len(re.findall(r"\d[\d,.]*", line)) >= 2 or line.count("|") > 1 or "\t" in line for text in said for line in text.splitlines())
-    if sum(map(len, said)) > _MOST_REQUEST or rows:
+    own = [bool(call.instruction) and m.get("role") == "system" and m.get("content") == call.instruction for m in call.messages]     # the program's own words
+    said = [m.get("content") or "" for m, ours in zip(call.messages, own) if not ours]
+    if sum(map(len, said)) > _MOST_REQUEST or any(map(holds_rows, said)):
         raise NotPermitted("This request holds the contents of a file, and those never leave this computer.")
-    return [{**m, "content": Outline().cover(m.get("content") or "")} for m in call.messages]
+    return [{"role": m["role"], "content": call.instruction if ours else Outline().cover(m.get("content") or "")} for m, ours in zip(call.messages, own)]
 
 
 # ------------------------------------------------------------------------------------------------ providers
@@ -396,14 +429,16 @@ def _post(url: str, body: dict, headers: dict[str, str], timeout: float) -> dict
 class OllamaProvider(Provider):
     name, local = "ollama", True
 
-    def __init__(self, base: str | None = None):
-        self._base = base
+    def __init__(self, base: str | None = None, only: str = ""):
+        self._base, self._only = base, only              # ``only``: the one model a client was set to; the call itself tells whether it is there
 
     @property
     def base_url(self) -> str:
         return base_url(self._base)
 
     def reachable(self) -> tuple[bool, str]:
+        if self._only:
+            return True, ""
         try:
             ask_ollama("/api/tags", self._base)
             return True, ""
@@ -411,6 +446,8 @@ class OllamaProvider(Provider):
             return False, f"Ollama is not reachable at {self.base_url} ({type(exc).__name__})."
 
     def models(self) -> list[dict[str, Any]]:
+        if self._only:
+            return [{"provider": self.name, "model": self._only, "size_gb": 0.0, "parameters": "", "family": "", "local": True}]
         out = []
         for m in installed(self._base):
             details = m.get("details") or {}
@@ -425,7 +462,7 @@ class OllamaProvider(Provider):
                                 "options": {"num_ctx": options.get("num_ctx", MAX_CONTEXT), "temperature": options.get("temperature", 0.1)}}
         if options.get("num_predict"):
             body["options"]["num_predict"] = options["num_predict"]
-        if json_mode:
+        if json_mode or options.get("schema"):
             body["format"] = options.get("schema") or "json"
         if model.startswith("qwen3"):
             body["think"] = False
@@ -435,7 +472,7 @@ class OllamaProvider(Provider):
         text = (data.get("message") or {}).get("content")
         if not isinstance(text, str):
             raise GatewayError("empty_reply")
-        return text, {"prompt_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")}
+        return text, {"prompt_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count"), **({"ended": data["done_reason"]} if data.get("done_reason") else {})}
 
 
 class OpenAICompatibleProvider(Provider):
@@ -648,7 +685,7 @@ class Gateway:
                 continue
             models = provider.models()
             wanted = call.model or local_model()
-            chosen = [m for m in models if m["model"] == wanted] if provider.local or call.model else models
+            chosen = [m for m in models if m["model"] == wanted] if provider.local and not getattr(provider, "_only", "") or call.model else models
             if call.model and not chosen:
                 continue
             for model in chosen or models:
@@ -671,7 +708,8 @@ class Gateway:
         options = self.candidates(call)
         if not options:
             raise GatewayError(self.status().get("message") or "No permitted model is available for this task.")
-        errors = []
+        errors: list[str] = []
+        failed: list[Exception] = []
         for provider, model in options[:3]:  # fallback policy: the next suitable model if one fails
             for attempt in range(call.retries + 1):
                 start = time.monotonic()
@@ -690,24 +728,23 @@ class Gateway:
                 except NotPermitted as exc:  # asking again changes nothing
                     self._log(provider, model["model"], call, 0.0, "not_permitted", {})
                     errors.append(str(exc))
+                    failed += [exc] if provider.local else []
                     break
                 except GatewayError as exc:
                     seconds = time.monotonic() - start
                     self._log(provider, model["model"], call, seconds, str(exc), {})
                     errors.append(f"{provider.name}/{model['model']}: {exc}")
+                    failed += [exc] if provider.local else []
                     if str(exc) == "rate_limited":
                         time.sleep(min(2 ** attempt, 8))
-        raise GatewayError("Every suitable model failed: " + "; ".join(errors[-4:]))
+        every = GatewayError("Every suitable model failed: " + "; ".join(errors[-4:]))
+        every.failed = tuple(failed)
+        raise every from (failed[-1] if failed else None)
 
     def _log(self, provider: Provider, model: str, call: Call, seconds: float, outcome: str, usage: dict) -> None:
-        if not self.home:
-            return
-        self.home.mkdir(parents=True, exist_ok=True)
-        entry = {"at": _now(), "provider": provider.name, "model": model, "role": call.role, "local": provider.local,
-                 "engagement": call.engagement_id, "seconds": round(seconds, 2), "outcome": outcome,
-                 "prompt_chars": sum(len(m.get("content", "")) for m in call.messages), **{k: v for k, v in usage.items()}}
-        with (self.home / "model_usage.jsonl").open("a") as handle:
-            handle.write(json.dumps(entry) + "\n")
+        note(self.home, {"provider": provider.name, "model": model, "role": call.role, "local": provider.local,
+                         "engagement": call.engagement_id, "seconds": round(seconds, 2), "outcome": outcome,
+                         "prompt_chars": sum(len(m.get("content") or "") for m in call.messages), **usage})
 
     # ------------------------------------------------------------------ benchmarks
     def benchmark(self, cases: list[dict[str, Any]], models: list[str] | None = None) -> dict[str, dict[str, float]]:
