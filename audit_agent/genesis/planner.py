@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from difflib import get_close_matches
@@ -20,7 +21,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import amounts, checker, knowledge, rules
+from audit_agent.genesis import amounts, checker, knowledge, rules, wording
 from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline, Reply
 from audit_agent.workpapers import corrections
@@ -362,7 +363,7 @@ _STRAY = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+")   # the model
 
 
 def _bare(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+", text.casefold())
+    return wording.split(text)
 
 
 def year_end(evidence: Evidence, request: str) -> Any:
@@ -780,7 +781,9 @@ def _limits_lost(plan: Plan, request: str) -> list[tuple[Ask, str]]:
     return out
 
 
-_DAYLIKE = re.compile(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\bfy\b|\b\d{4}-\d{2}\b", re.I)
+_MONTH_NAME = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर"
+_AS_ON = re.compile(rf"\b(?:as (?:on|at|of)|up ?to|till|until|ending|ended(?: on)?)\s+(?:the )?\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_NAME})\S*(?:\s+\d{{2,4}})?|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_NAME})\S*(?:\s+\d{{2,4}})?\s+(?:tak|ko|ki|तक|को|की)(?!\w)", re.I)      # the day everything is counted to
+_DAYLIKE = re.compile(rf"\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|\bfy\b|\b\d{{4}}-\d{{2}}\b|{_AS_ON.pattern}", re.I)
 
 
 _MOVED = re.compile(r"\bmov(?:ed|ements?|ing|es)\b|\bchang(?:e|ed|es|ing)\b|\bdiffer\w*|\bvar(?:iances?|iations?|ied|ies|y)\b|\bfluctuat\w*|\bdeviat\w*", re.I)
@@ -870,8 +873,8 @@ def _whole_series(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
         return
 
 
-_ACROSS = re.compile(r"((?:[^\W\d_]+ ){1,4}?)(?:(?:should |to |ko |को )?(?:run(?:ning)? |going |go |put |spread )?(?:across\b|along the top|on top\b|at the top|as (?:the |separate )?columns?\b|in (?:the |separate )?columns?\b|(?:alag |separate )?columns? (?:me|mein|main)\b|column[- ]?wise|(?:अलग )?कॉलम में))"
-                     r"|\b(?:a|one|separate|alag) columns? (?:for|per|of) (?:each |every |the )?((?:[^\W\d_]+ ?){1,3})", re.I)
+_ACROSS = re.compile(r"((?:(?:[^\W\d_]|[\u0900-\u0963])+ ){1,4}?)(?:(?:should |to |ko |को )?(?:run(?:ning)? |going |go |put |spread )?(?:across\b|along the top|on top\b|at the top|as (?:the |separate )?columns?\b|in (?:the |separate )?columns?\b|(?:alag |separate )?columns? (?:me|mein|main)\b|column[- ]?wise|(?:अलग )?कॉलम में))"
+                     r"|\b(?:a|one|separate|alag) columns? (?:for|per|of) (?:each |every |the )?((?:(?:[^\W\d_]|[\u0900-\u0963])+ ?){1,3})", re.I)
 
 
 def _across(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
@@ -896,6 +899,122 @@ def _across(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
         return
     sheet.each_row = "each " + " and ".join(c.source for c in spoken)
     sheet.columns = [*spoken, *(Column(v, "work out", "", f"sum of {used[0]} where {of} = '{v}'") for v in held[of]), Column("Total", "work out", "", f"sum of {used[0]}")]
+
+
+_WRONG_ONES = re.compile(r"\b(?:wrong|incorrect|mismatch\w*|differing|unequal|galat|faulty)\b|\b(?:do|does|did)(?: not|n't) (?:match|agree|tally|tie)\b|\bnot (?:matching|agreeing|tallying)\b|\b(?:fark|farak|farq|antar)\b[^.;\n]{0,12}\b(?:hai|ho|aaya|wal[aei])\b|गलत|ग़लत|(?:फर्क|फ़र्क|अंतर) (?:है|हो|वाल)", re.I)
+_LISTS = re.compile(r"\b(?:list|only|show|give|which|who|sirf|kaun\w*|kin\w*|jin\w*|batao|dikhao|nikalo)\b|सूची|सिर्फ|केवल|कौन|किन|जिन|दिखा|बता", re.I)
+_MARKS = re.compile(r"\b(?:mark|flag|tick|highlight|indicate)\w*\b", re.I)
+
+
+def _only_wrong(sheet: Sheet, request: str, plan: Plan) -> None:
+    """"List the wrong ones with the difference": the rows without a difference are left out."""
+    gaps_ = [c for c in sheet.columns if c.how == "work out" and re.search(r"\bdiffer\w*|\bvariance|\bshort\w*|\bexcess|\bgap\b|mismatch", c.name, re.I) and re.fullmatch(r"[^<>=]+? (?:-|–|minus|less) [^<>=]+", c.rule.strip())]
+    said = _WRONG_ONES.search(request)
+    if len(gaps_) != 1 or sheet.only or sheet.first or said is None or not _LISTS.search(request) or _MARKS.search(request):
+        return
+    rough = any(c.how == "work out" and re.search(r"[*/%]", c.rule) and c.name in gaps_[0].rule for c in sheet.columns) or bool(re.search(r"[*/%]", gaps_[0].rule))
+    limit = "1" if rough else "0"                        # a product is seldom a whole rupee
+    sheet.only = f"{gaps_[0].name} > {limit} or {gaps_[0].name} < {'-' if rough else ''}{limit}"
+    if rough:
+        plan.remarks.append(f"“{sheet.name}” leaves out differences of up to 1.00, which come from rounding.")
+
+
+_RANK_WORDS = re.compile(rf"(?:\b(?:highest|largest|biggest|greatest|most|lowest|smallest|least|sabse (?:zyada|jyada|adhik|bad[aei]|kam|chhot[aei]))|सबसे (?:ज़्यादा|ज्यादा|अधिक|बड़[ािीे]+|कम|छोट[ािीे]+))\s+(?:paid\s+)?({wording.LETTER}+(?: {wording.LETTER}+)?)", re.I)
+
+
+def _ranked_by(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """"The three with the highest salary" are ranked by what they are paid, not by another column that stands beside it."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    said = _RANK_WORDS.search(unicodedata.normalize("NFC", request))
+    if f is None or not sheet.first or said is None:
+        return
+    spoken = {checker._stem(x) for w in wording.split(said.group(1)) if w not in _LITTLE for x in corrections.in_english(w).split()}
+
+    def alike(name: str) -> int:
+        return sum(checker._held(w, {checker._stem(x) for x in wording.split(name)}) for w in spoken)
+    by = next((c for c in sorted(sheet.columns, key=lambda c: -len(c.name)) if c.name and re.match(rf"{re.escape(c.name)}(?!\w)", sheet.order, re.I)), None)
+    now = alike(f"{by.name} {by.source}") if by is not None else 0
+    others = [c for c in sheet.columns if c is not by and c.how == "copy" and f.kinds.get(c.source) == "number" and alike(c.source) > now]
+    if by is None or by.how != "copy" or len(others) != 1:
+        return
+    sheet.order = sheet.order.replace(by.name, others[0].name, 1)
+    sheet.name = re.sub(rf"(?<!\w){re.escape(by.name)}(?!\w)", others[0].name, sheet.name)
+    if not set(wording.split(by.source)) & set(wording.split(request)):
+        sheet.columns.remove(by)
+
+
+_BAND_DAYS = re.compile(r"\b(?:the )?(?:number of )?days\b(?: \w+){0,3}?\s*(?:[<>]|between|more|less|over|above|up to)", re.I)
+_OWED = re.compile(r"\b(?:unpaid|outstanding|balance|pending|baa?k[iy]a?|un(?:received|collected|settled|recovered)|still (?:due|owed)|owed|overdue|receivables?|dues?)\b|बाकी|बकाया|शेष", re.I)
+_SETTLED = re.compile(r"\b(?:received|paid|collected|settled|recovered|receipts?|adjusted)\b", re.I)
+
+
+def _own_bands(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """The columns of an ageing hold what is owed, by days and by nothing else, and no labels that belong to single entries stand beside them."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    bands = [(c, m) for c in sheet.columns if c.how == "work out" and (m := _BAND.fullmatch(c.rule)) and _BAND_DAYS.search(m.group(2))]
+    if f is None or len(bands) < 2 or not rules.adds_up(sheet, f):
+        return
+    figures = [k for k, kind in f.kinds.items() if kind == "number"]
+    dates = [k for k, kind in f.kinds.items() if kind == "date"]
+    paid = next((k for k in figures if _SETTLED.search(k)), "")
+    open_ = next((k for k in figures if k != paid and re.search(r"balance|outstanding|unpaid|pending|\bdue\b", k, re.I)), "")
+    whole = {m.group(1)[len("sum of "):].strip(" ()") for _, m in bands}
+    owed = len(whole) == 1 and _OWED.search(request) and (one := next(iter(whole))) in figures and one not in (paid, open_) and (open_ or paid)
+    now = (open_ or f"({one} - {paid})") if owed else ""
+    for c, m in bands:
+        parts = re.split(r"\s+and\s+(?=(?:the )?(?:number of )?days\b)|(?<=\d)\s+and\s+(?!\d)", m.group(2))
+        by_days = [p.strip() for p in parts if re.match(r"(?:the )?(?:number of )?days\b", p.strip(), re.I)]
+        rest = [p for p in parts if p.strip() not in by_days]
+        if by_days and all(any(k in p for k in [*dates, *([paid] if owed and paid else [])]) for p in rest):
+            c.rule = f"{f'sum of {now}' if now else m.group(1)} where {' and '.join(by_days)}"
+    for c in list(sheet.columns):
+        if any(c is b for b, _ in bands) or c.how != "work out":
+            continue
+        if re.match(r"\s*if\b", c.rule, re.I) and re.search(r"\bdays\b|\bperiod_end\b", c.rule) and re.search(r"['\"]", c.rule):
+            sheet.columns.remove(c)
+        elif now and re.fullmatch(rf"sum of {re.escape(one)}(?: for .+)?", c.rule.strip(), re.I):
+            c.rule = f"sum of {now}"
+            c.name = "Total unpaid" if re.match(r"total\b", c.name, re.I) else c.name
+
+
+def _each_beside(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """"The totals of net amount and GST" are two figures. When only the two added up stand in the plan, each comes beside them. And a condition
+    that says no more than "in the month" is the grouping over again, no condition."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is None:
+        return
+    if re.fullmatch(r"(?:.+? )?(?:is |falls? |lies )?(?:in|within|of|for) (?:the|that|each|every|this|same) (?:month|quarter|year|week|day|group)", sheet.only.strip(), re.I):
+        sheet.only = ""
+    figures = {idkey(k): k for k, kind in f.kinds.items() if kind == "number"}
+    for c in list(sheet.columns):
+        m = re.fullmatch(r"\s*sum of \(?([^()+*/<>=]+?) \+ ([^()+*/<>=]+?)\)?\s*", c.rule, re.I) if c.how == "work out" else None
+        both = [figures.get(idkey(x)) for x in m.groups()] if m else []
+        if len(both) != 2 or not all(both) or any(k in f"{x.source} {x.rule}" for x in sheet.columns if x is not c for k in both if k) or re.search(r"\+|\b(?:plus|combined|together|milakar|jodkar)\b|मिलाकर|जोड़कर", request, re.I):
+            continue
+        at = sheet.columns.index(c)
+        sheet.columns[at:at] = [Column(str(k), "work out", "", f"sum of {k}") for k in both]
+
+
+_WITHOUT = re.compile(r"\b(?:no|not|without|exclud\w*|except\w*|leav\w+ out|omit\w*|skip\w*|ignor\w*|drop|bina|chh?od\w*|nahi\w*|nhi)\b|नहीं|बिना|छोड़|मत", re.I)
+
+
+def _met_by_rows(plan: Plan, words: str, frames: Sequence[Frame], ends: Any) -> bool:
+    """Whether a wish about which classes stand in the table ("no income or expenses", "only assets and equity") is fulfilled by the rows that are taken."""
+    for sheet in plan.sheets:
+        f = next((f for f in frames if f.name in sheet.tables), None)
+        rows = rules.rows_met(sheet.only, f, ends, plan.request) if f is not None and sheet.only and len(sheet.tables) == 1 else None
+        if f is None or not rows:
+            continue
+        for k, kind in f.kinds.items():
+            held = {str(v).strip() for v in f.df[k].dropna()} if kind == "text" else set()
+            if not 1 < len(held) <= 40:
+                continue
+            said = {v for v in held if set(wording.split(v)) and all(any(checker._held(w, {checker._stem(x)}) for x in wording.split(words)) for w in wording.split(v))}
+            kept = {str(v).strip() for v in f.df[k].iloc[rows].dropna()}
+            other = [w for w in wording.split(words) if len(w) > 2 and w not in _LITTLE and not _WITHOUT.fullmatch(w) and not any(checker._held(w, {checker._stem(x) for x in wording.split(v)}) for v in said)]
+            if said and not other and (not said & kept if _WITHOUT.search(words) else said == kept):
+                return True
+    return False
 
 
 def _as_one(sheet: Sheet, shown: Sequence[Frame]) -> None:
@@ -1139,7 +1258,8 @@ _A_MONTH = re.compile(r"months?|mahin[ea]?|maah|महीन[ेा]|माह",
 # "list the ones where it does not": some of the rows, not all of them
 _SOME = re.compile(r"\b(?:the ones|those|only the|only those|which ones) (?:\w+ ){0,3}?(?:that|which|where|who|whose|with|not|over|above|below|under)\b|\bwhere it (?:does|is|has)(?: not|n't)\b|\b(?:which|kaun\w*|kin|jin|jinka|jinki|jinke|jinme\w*)\b(?=.{0,60}\b(?:late|der[ie]?|overdue|exceed\w*|over|above|below|under|before|after|not|nahi|nhi|zyada|kam|more|less|pending|unpaid|short|missing|wrong|differ\w*|galat|far?a?k|alag)\b)|(?:जिन|किन|कौन)\S*(?=.{0,60}(?:देर|नहीं|ज़्यादा|ज्यादा|कम|गलत|बाकी|फर्क|फ़र्क|अलग))", re.I)
 _NOT_THERE = re.compile(r"\b(?:not|nobody|none|never|nothing|without|missing|pending|nahi[n]?|nhi|bina|baaki|baki)\b|\bun(?!i|der|til)\w+ed\b|नहीं|नही|बिना|बाकी", re.I)
-_BY = re.compile(r"([^\W\d_]+(?: [^\W\d_]+)?)[\s-]*(?:wise\b|ke hisaa?b se|ke mutabi[qk]|के हिसाब से|के अनुसार|वार\b)|\b(?:by|per|for each|each|every|har|prati|हर|प्रति)\s+([^\W\d_]+(?: [^\W\d_]+)?)", re.I)
+_LET = wording.LETTER
+_BY = re.compile(rf"({_LET}+(?: {_LET}+)?)[\s-]*(?:wise\b|ke hisaa?b se|ke mutabi[qk]|के हिसाब से|के अनुसार|के मुताबिक|वार(?!{_LET}))|(?<!{_LET})(?:by|per|for each|each|every|har|prati|हर|प्रति)\s+({_LET}+(?: {_LET}+)?)", re.I)
 
 
 def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any) -> dict[str, str]:
@@ -1191,10 +1311,14 @@ def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any
         if same and not rules.REPEATS.search(" ".join([plan.sheets[0].only, *(c.rule for c in plan.sheets[0].columns)])):
             out[f'The user looks for entries that stand there twice: one row per entry, the columns of the table, only = "same {same[0]} and same {same[1]} more than once", no rule for the figures.'] = "the entries that stand there twice"
     clause = max(re.split(r"[:;\n]|\.\s", request), key=lambda x: len(listed(x)), default="")
-    if len(listed(clause)) >= 4:
+    classes = {idkey(str(v)) for f in frames for k, kind in f.kinds.items() if kind == "text" and f.df[k].nunique() <= 40 for v in f.df[k].dropna().unique()}
+    if len(listed(clause)) >= 4 and sum(idkey(re.sub(r"^(?:only|no|not|just|sirf|without)\s+", "", x.strip(), flags=re.I)) in classes for x in listed(clause)) < 2:      # classes of rows are no columns
         heads = checker.words_of([f"{c.name} {c.source} {c.rule}" for s in plan.sheets for c in s.columns] + [s.name for s in plan.sheets])
+        bands = [c for s in plan.sheets for c in s.columns if (split := _BAND.fullmatch(c.rule)) and _BAND_DAYS.search(split.group(2))]
         for a in plan.asks:
             for item in dict.fromkeys(listed(a.means)) if a.words.strip(" .") in clause and not looks_said(a.words) else ():
+                if _AS_ON.search(item) or len(bands) > 1 and re.search(r"\d+\s*(?:-|–|to|se)\s*\d+|\bdays?\b|\bbands?\b", item, re.I):
+                    continue                             # the day of the paper and the bands that stand there already
                 if gone := [w for w in checker._words(item) if not checker._held(w, heads) and w not in ("mark", "flag", "tick", "compar", "change", "add", "give", "make")]:
                     out[f'The user lists the columns himself, and "{item}" is not among those of the plan ("{gone[0]}" stands nowhere). Add a column for it with the rule by which it is worked out from the table, and leave out the columns he does not list.'] = f"the column “{item}”"
     return out
@@ -1241,6 +1365,9 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _entry_by_entry(sheet, shown, request)
             _only_late(sheet, request)
             _answering(sheet, request)
+            _only_wrong(sheet, request, plan)
+            _each_beside(sheet, request, shown)
+            _ranked_by(sheet, request, shown)
             _still_to_run(sheet, request, shown, ends)
             _still_owed(sheet, request, shown)
             _year_said(sheet, request, shown, ends)
@@ -1255,10 +1382,14 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _runs_with_time(sheet, plan, shown)
             _base_shown(sheet, shown)
             _listed(sheet)
+            _own_bands(sheet, request, shown)
             _both_ways(sheet, plan)
             _spread_bands(sheet, plan, shown)
             _band_total(sheet)
             _waits(sheet)
+        if re.search(r"\bwh(?:at|ich)\b.*\bmonth", plan.question, re.I) and any(re.search(r"\bmonth", s.each_row, re.I) for s in plan.sheets):
+            plan.question = ""                               # every month has its row
+        plan.uncovered = [x for x in plan.uncovered if not _met_by_rows(plan, x, shown, ends)]
         return plan
 
     def missed(plan: Plan) -> list[Ask]:
@@ -1266,7 +1397,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         if not (plan.sheets or plan.procedures) or "explain" in plan.procedures or "read_documents" in plan.procedures:
             return []
         grid = any(sum(bool(re.search(r"^sum of .+ where .+ = '", c.rule)) for c in s.columns) > 1 for s in plan.sheets)      # the classes stand across the top already
-        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id) if not (grid and _ACROSS.search(a.words))]
+        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id) if not (grid and _ACROSS.search(a.words) or _met_by_rows(plan, a.words, shown, ends))]
     reply = ask(messages)
     plan, wrong = check(reply.data or {}, request, shown, before)
     doubts: dict[str, str] = {} if wrong else second_thoughts(finished(plan), request, shown, ends)
@@ -1464,8 +1595,8 @@ def _only_in_name(plan: Plan) -> list[str]:
     return out
 
 
-_PASSED = re.compile(r"\b(?:over|above|exceed\w*|more than|greater than|higher than|beyond|cross(?:ed|es|ing)?|surpass\w*|outside) (?:the |their |its |of )*((?:[^\W\d_]+ ?){1,3})|((?:[^\W\d_]+ ){1,3})(?:se|से) (?:upar|ooper|zyada|jyada|zyaada|adhik|bad[ae]|aage|ऊपर|ज़्यादा|ज्यादा|अधिक|बड़\w*|आगे)(?!\w)", re.I)
-_SHORT_OF = re.compile(r"\b(?:under|below|less than|lower than|smaller than|within|short of) (?:the |their |its |of )*((?:[^\W\d_]+ ?){1,3})|((?:[^\W\d_]+ ){1,3})(?:se|से) (?:kam|neeche|niche|nichey|chhot\w*|कम|नीचे|छोट\w*)(?!\w)", re.I)
+_PASSED = re.compile(r"\b(?:over|above|exceed\w*|more than|greater than|higher than|beyond|cross(?:ed|es|ing)?|surpass\w*|outside) (?:the |their |its |of )*((?:(?:[^\W\d_]|[\u0900-\u0963])+ ?){1,3})|((?:(?:[^\W\d_]|[\u0900-\u0963])+ ){1,3})(?:se|से) (?:upar|ooper|zyada|jyada|zyaada|adhik|bad[ae]|aage|ऊपर|ज़्यादा|ज्यादा|अधिक|बड़\w*|आगे)(?!\w)", re.I)
+_SHORT_OF = re.compile(r"\b(?:under|below|less than|lower than|smaller than|within|short of) (?:the |their |its |of )*((?:(?:[^\W\d_]|[\u0900-\u0963])+ ?){1,3})|((?:(?:[^\W\d_]|[\u0900-\u0963])+ ){1,3})(?:se|से) (?:kam|neeche|niche|nichey|chhot\w*|कम|नीचे|छोट\w*)(?!\w)", re.I)
 
 
 def _right_way(sheet: Sheet, said: Sequence[str]) -> None:
@@ -1557,6 +1688,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
             _like_with_like(sheet, shown)
             _runs_with_time(sheet, plan, shown)
             _listed(sheet)
+            _own_bands(sheet, f"{old.request} {message}", shown)
             _both_ways(sheet, plan)
             _spread_bands(sheet, plan, shown)
             _band_total(sheet)

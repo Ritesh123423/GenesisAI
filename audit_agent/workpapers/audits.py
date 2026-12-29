@@ -334,6 +334,9 @@ def payroll_review(t: Table, data: Inputs) -> Procedure | None:
     pf_ceiling: float | None = 15000.0
     pf_max: float | None = None
     rule = _rule(lines, r"\be?pf\b|provident\s+fund")
+    own = re.search(r"\b(?:e?pf|provident\s+fund)\b[^.;\n]{0,40}?\d+(?:\.\d+)?\s*(?:%|per\s*cent)[^.;\n]*", getattr(data, "request", "") or "", re.I)
+    if own:                                              # the rate the user names goes before every other rule
+        rule = (own.group().strip(), "your message")
     if rule:
         percent, amounts = _numbers_in(rule[0])
         pf_rate = percent[0] if percent else pf_rate
@@ -351,6 +354,16 @@ def payroll_review(t: Table, data: Inputs) -> Procedure | None:
         value = capped * pf_rate / 100
         value = min(value, pf_max) if pf_max else value
         return [value, wage * pf_rate / 100] if pf_open else [value]
+    # where the law leaves two ways open, the way most of the register follows is the one the others are held against
+    ways = [0, 0]
+    for r in t.records if pf and pf_open else ():
+        both = pf_of(r)
+        if abs(both[0] - both[1]) > 1.0:
+            for n, x in enumerate(both):
+                ways[n] += abs(x - (_figure(r, pf) or 0.0)) <= 1.0
+    usual = int(ways[1] > ways[0])
+    if usual:
+        basis[-1] = basis[-1].replace("; no PF rule was found", f"; {ways[1]} employees are on their full basic wage, so the others are held to that; no PF rule was found")
     # employees' state insurance
     esi_rate, esi_limit, esi_up = 0.75, 21000.0, True
     rule = _rule(lines, r"\besi[cs]?\b|state\s+insurance")
@@ -402,7 +415,7 @@ def payroll_review(t: Table, data: Inputs) -> Procedure | None:
             if not able:
                 continue
             shown, options = _figure(r, column) or 0.0, work_out()
-            right = min(options, key=lambda x: abs(x - shown)) if min(abs(x - shown) for x in options) <= 1.0 else options[0]
+            right = min(options, key=lambda x: abs(x - shown)) if min(abs(x - shown) for x in options) <= 1.0 else options[usual if word == "PF" else 0]
             if abs(shown - right) > 1.0:
                 right = float(round(right)) if word == "PF" else right
                 wrong.append(f"{word} shown {_money(shown)}, should be {_money(right)} ({'too much' if shown > right else 'short'} by {_money(abs(shown - right))})")

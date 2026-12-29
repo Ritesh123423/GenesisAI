@@ -470,6 +470,12 @@ def adds_up(sheet: Sheet, f: Frame) -> bool:
     return _keys(sheet, f) is not None
 
 
+def _counted_from(choices: Sequence[str], said: str) -> str:
+    """The one count of days whose date column the user names himself ("due date se 0-60 din"); empty when he names none or several."""
+    spoken = [k for k in choices if k.endswith("the period end") and (m := re.match(r"days from (.+) to the period end$", k)) and idkey(m.group(1)) in idkey(said)]
+    return spoken[0] if len(spoken) == 1 else ""
+
+
 def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str, list[str], dict[str, str]], tuple[str, str]], meaning: Callable[[str, list[str]], str]) -> Draft:
     """The program for one table. ``ask(what, rule, classes, more)`` reads a rule in free words into tests, ``meaning(word, choices)``
     what a bare word such as "days" counts; both ask the model."""
@@ -481,7 +487,7 @@ def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str,
             kinds[c.name] = kinds[c.source]
     if any(c.how == "work out" and OVERDUE in c.rule for c in sheet.columns) and OVERDUE not in kinds:
         choices = {k: code for k, (_, code) in _subjects(f, {}, ends).items() if k.startswith("days from ") and k.endswith("the period end")}
-        chosen = meaning(OVERDUE, list(choices)) if len(choices) > 1 else next(iter(choices), "")
+        chosen = (_counted_from(list(choices), said) or meaning(OVERDUE, list(choices))) if len(choices) > 1 else next(iter(choices), "")
         if chosen in choices:
             out.lines.append(f"df[{OVERDUE!r}] = {choices[chosen]}.clip(lower=0).fillna(0)")
             kinds[OVERDUE], out.decided[OVERDUE] = "number", f"{OVERDUE} = {chosen}, nil before that"
@@ -612,7 +618,7 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         if where:
             if re.search(r"\b(?:days|age|ageing|overdue)\b", where, re.I) and not days:
                 choices = {k: code for k, (_, code) in _subjects(f, {}, ends).items() if k.startswith("days from ")}
-                chosen = meaning(where, list(choices)) if len(choices) > 1 else next(iter(choices), "")
+                chosen = (_counted_from(list(choices), said) or meaning(where, list(choices))) if len(choices) > 1 else next(iter(choices), "")
                 days = choices.get(chosen, "")
                 if days:
                     out.decided["days"] = f"days = {chosen}"

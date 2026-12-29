@@ -21,7 +21,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
-from audit_agent.genesis import checker, paper, planner, rules, runner, tracing
+from audit_agent.genesis import checker, paper, planner, rules, runner, tracing, wording
 from audit_agent.genesis.evidence import Evidence, Frame, idkey
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.genesis.planner import Ask, Plan
@@ -197,8 +197,8 @@ class Amended(revision.Revision):
         """Empty cells are meant only when the message names their column ("the confirmation of SBI is 12,50,000")."""
         if not f.heading:
             clues = {c.rstrip("s") for c in f.clues}
-            pool = [s for s in pool if not s.empty or clues & {w.rstrip("s") for w in re.findall(r"[^\W_]+", s.heading.casefold())}]
-            heads = {s.heading: {w.rstrip("s") for w in re.findall(r"[^\W_]+", s.heading.casefold())} for s in pool}
+            pool = [s for s in pool if not s.empty or clues & {w.rstrip("s") for w in wording.split(s.heading)}]
+            heads = {s.heading: {w.rstrip("s") for w in wording.split(s.heading)} for s in pool}
             told = {h: sum(1 for c in clues & words if sum(c in w for w in heads.values()) == 1) for h, words in heads.items()}
             named = [h for h, n in told.items() if n]
             if len(named) == 1:                          # a word that stands in one heading only names that column
@@ -416,7 +416,7 @@ def _same_program(old: planner.Sheet, new: planner.Sheet) -> bool:
 
 
 def idkey_words(name: str) -> list[str]:
-    return [w for w in re.findall(r"[^\W_]+", name.casefold()) if w not in ("the", "a", "an", "of", "for", "column", "per", "as")]
+    return [w for w in wording.split(name) if w not in ("the", "a", "an", "of", "for", "column", "per", "as")]
 
 
 def _by_hand(wish: Change) -> str:

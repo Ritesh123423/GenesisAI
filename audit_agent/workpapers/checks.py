@@ -27,8 +27,25 @@ PIECES = GENERAL | INVOICE | RATIOS | {"contents", "tally", "wrong_side", "depre
 _PAPER = re.compile(r"\bwork(?:ing)?\s*-?\s*pap\w*\b|\bwp\b|\bschedule\b(?!\s*(?:ii|2))|\blead\s+sheet\b", re.I)
 
 
+_OWN_RULE = re.compile(r"\d(?:\.\d+)?\s*(?:%|per\s*cent|percent|pct|pratishat|fees?di|प्रतिशत|फीसदी|परसेंट)\s+(?:of|on|ka|ke|ki|का|के|की)\b(?!\s*(?:total|materiality))|\d(?:\.\d+)?\s*(?:%|प्रतिशत|फीसदी)\s*(?:का|के|की)\s"
+                       r"|\s(?:ka|ke|ki|का|के|की)\s+\d+(?:\.\d+)?\s*(?:%|per\s*cent|percent|pct|pratishat|प्रतिशत|फीसदी|परसेंट)", re.I)
+
+
+_SHOULD_BE = re.compile(r"\b(?:should|must|ought|supposed|has to|have to|hon[ai]|hot[ai]|chah?iye|chaiye)\b|चाहिए|होना|होता|होनी", re.I)
+
+
+_EVERYTHING = re.compile(r"\b(?:everything|full|fully|complete|entire|whole|thorough\w*|statutory|poor[aie]|pur[aie]|sab ?kuch|all (?:the )?(?:files|data|documents|records|areas|workpapers))\b|पूरा|पूरी|पूरे|सब कुछ|सबकुछ", re.I)
+
+
+def own_rule(request: str) -> bool:
+    """Whether the user says himself how a figure is worked out ("levy should be 7% of turnover"): that is what is tested then, not everything."""
+    return bool(_OWN_RULE.search(request) and _SHOULD_BE.search(request) and not _EVERYTHING.search(request))
+
+
 def complete(request: str, planned: list[Procedure], names: list[str] | tuple[str, ...] = ()) -> bool:
     """Whether these procedures are all the request asks for: every piece carried out, or found impossible with its reason."""
+    if _OWN_RULE.search(request):                        # "PF should be 12% of basic": his rule decides, not the one of the ready-made check
+        return False
     wanted = set(asked.keys(request))
     settled = {k for p in planned for k in (*p.covers, *p.unable)}
     if not wanted or not wanted <= settled or _PAPER.search(request) and wanted <= GENERAL:

@@ -165,7 +165,9 @@ class WriterSpeedAndProgressTests(unittest.TestCase):
         target = Path(tempfile.mkdtemp()) / "x.bin"
 
         def slow(path):
-            time.sleep(0.35)
+            until = time.monotonic() + 20                # as long as three signs of life take, however slow the machine is
+            while sum(name == "status" for name, _ in stream.events) < 3 and time.monotonic() < until:
+                time.sleep(0.02)
             path.write_bytes(b"ok")
         data_tools._with_progress(stream, "x.bin", slow, every=0.1)(target)
         self.assertGreaterEqual(len([e for e in stream.events if e[0] == "status"]), 3)

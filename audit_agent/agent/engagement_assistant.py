@@ -1453,7 +1453,8 @@ class EngagementAssistantService:
     def _wants_full_review(self, prepared: PreparedTurn, prompt: str) -> Any:
         """The message read as "look at everything" (task_router.FullReview), or None. New limits alone ("flag above 5%") mean the review
         that was made before, or one of every file, with those limits."""
-        found = task_router.full_review(prompt)
+        from audit_agent.workpapers import checks
+        found = None if checks.own_rule(prompt) else task_router.full_review(prompt)
         before = prepared.session.get("full_review")
         limits = task_router.new_limits(prompt, again=bool(before)) if found is None else None
         if limits is not None:

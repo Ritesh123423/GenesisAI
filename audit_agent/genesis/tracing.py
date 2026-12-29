@@ -513,6 +513,17 @@ def _split(name: str, goal: np.ndarray, f: Frame, rows: Rows, made: Any) -> Trac
     return None
 
 
+def _figures_in(rule: str, f: Frame) -> dict[str, np.ndarray]:
+    """The number columns of the file, those a rule names first, and what the rule takes from one another ("Billed - Collected")."""
+    known = sorted((k for k, kind in f.kinds.items() if kind == "number"), key=lambda k: (k not in rule, -len(k)))
+    out = {k: np.nan_to_num(numbers(f.df[k])) for k in known}
+    for a in known:
+        for b in known:
+            if a != b and re.search(rf"(?<!\w){re.escape(a)}\s*(?:-|–|\bless\b|\bminus\b)\s*{re.escape(b)}(?!\w)", rule, re.I):
+                out = {f"{a} less {b}": out[a] - out[b], **out}
+    return out
+
+
 def _chosen(goal: np.ndarray, c: Any, f: Frame, rows: Rows, made: Any) -> Trace | None:
     """A sum over the rows a condition holds for: every row went in with its own figure of the file, or not at all."""
     used, taken = made.used, _positions(made.used, f)
@@ -523,9 +534,7 @@ def _chosen(goal: np.ndarray, c: Any, f: Frame, rows: Rows, made: Any) -> Trace 
         went[taken] = np.nan_to_num(numbers(used[put_in]))
         if not agree(goal, np.array([went[of].sum() for of in rows.of])):
             continue
-        order = [k for k in f.kinds if k in c.rule] + [k for k in f.kinds if k not in c.rule]
-        for source in [k for k in order if f.kinds[k] == "number"]:
-            whole = np.nan_to_num(numbers(f.df[source]))
+        for source, whole in _figures_in(c.rule, f).items():
             inside = np.abs(went) > 1e-9
             if inside.any() and np.all(np.abs(went[inside] - whole[inside]) <= 0.011):
                 return Trace("part", f"{source} of {int(inside.sum())} of the {len(rows.taken)} rows, each row wholly or not at all")
@@ -575,11 +584,8 @@ def _bands(made: Any, f: Frame, rows: Rows) -> None:
     if len(parts) < 2 or not rows.of:
         return
     together = np.sum([np.nan_to_num(numbers(made.table[n])) for n in parts], axis=0)
-    for source, kind in f.kinds.items():
-        if kind != "number":
-            continue
-        whole = numbers(f.df[source])
-        put = np.array([math.fsum(x for x in whole[of] if x == x) for of in rows.of])
+    for source, whole in _figures_in(" ; ".join(c.rule for c in made.sheet.columns if c.name in parts), f).items():
+        put = np.array([math.fsum(whole[of]) for of in rows.of])
         if np.any(put) and agree(together, put):
             for n in parts:
                 made.traces[n] = Trace("part", f"part of {source}; the {len(parts)} columns add up to it in every row", "", source)

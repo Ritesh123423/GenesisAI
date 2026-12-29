@@ -154,7 +154,7 @@ _HINDI_PHRASES = [(re.compile(pattern), plain) for pattern, plain in (
 _HINDI_WORDS = {w: plain for plain, group in {
     "wrong": "गलत ग़लत", "correct": "सही ठीक", "header": "हेडर शीर्षक हेडिंग", "title": "टाइटल", "blue": "नीला नीली नीले", "red": "लाल", "green": "हरा हरी हरे", "yellow": "पीला पीली पीले", "black": "काला काली काले", "white": "सफेद सफ़ेद", "orange": "नारंगी", "purple": "बैंगनी जामुनी", "brown": "भूरा भूरी भूरे", "sky blue": "आसमानी", "gold": "सुनहरा सुनहरी सुनहरे",
     "pink": "गुलाबी", "grey": "ग्रे स्लेटी", "bold": "बोल्ड मोटा मोटी मोटे", "bigger": "बड़ा बड़ी बड़े", "smaller": "छोटा छोटी छोटे", "wider": "चौड़ा चौड़ी चौड़े", "row": "पंक्ति लाइन रो कतार", "column": "कॉलम स्तंभ", "sheet": "शीट", "cell": "सेल", "figure": "आंकड़ा फिगर संख्या",
-    "amount": "राशि रकम अमाउंट", "check": "जांच जाँच चेक", "tds": "टीडीएस", "gst": "जीएसटी", "payroll": "वेतन पेरोल सैलरी", "depreciation": "मूल्यह्रास डेप्रिसिएशन", "bank": "बैंक", "total": "कुल टोटल योग", "font": "फॉन्ट फ़ॉन्ट", "text": "टेक्स्ट", "colour": "रंग कलर",
+    "amount": "राशि रकम अमाउंट", "check": "जांच जाँच चेक", "tds": "टीडीएस", "gst": "जीएसटी", "payroll": "वेतन पेरोल सैलरी तनख्वाह तनख़्वाह पगार", "depreciation": "मूल्यह्रास डेप्रिसिएशन", "bank": "बैंक", "total": "कुल टोटल योग", "font": "फॉन्ट फ़ॉन्ट", "text": "टेक्स्ट", "colour": "रंग कलर",
     "in": "में", "also": "भी", "and": "और तथा", "name": "नाम", "client": "क्लाइंट ग्राहक", "year": "साल वर्ष", "previous": "पिछले पिछला", "current": "चालू", "this": "यह ये इस इसमें", "light": "हल्का हल्के", "dark": "गहरा गहरे", "want": "चाहिए", "workpaper": "वर्कपेपर कार्यपत्र",
     "": "का की के को से है हैं था थी थे कृपया जी पर तो दो मुझे वाला वाली वाले",
 }.items() for w in group.split()}
@@ -215,6 +215,11 @@ def plain(text: str, known: set[str] = frozenset()) -> str:   # type: ignore[ass
     text = re.sub(r"(?<![@#\w])[a-z][a-z'’]*\.?(?!\w)", lambda m: _spelt(m.group(), known) if not m.group().endswith(".") or m.group() in _SHORT else _spelt(m.group()[:-1], known) + ".", text)
     text = re.sub(r"\b(?:last|prior|earlier)\s+year\b(?!'?s?\s+(?:format|work))", "previous year", text)
     return " ".join(text.split())
+
+
+def in_english(word: str) -> str:
+    """A Hindi word as the plain English word it stands for; any other word as it is."""
+    return _HINDI_WORDS.get(word) or _router_word(word)
 
 
 def _router_word(token: str) -> str:
@@ -857,8 +862,36 @@ def _as_typed(message: str, clause: str) -> str:
     return m.group() if m else clause
 
 
+_NAMES_SHEET = re.compile(
+    r"(?:\b(?:is|iss|the|this)\s+)?\b(?:sheet|tab)\s+k[aie]\s+(?:naa?m|name)\s+(?:badal\s?kar\s+)?(?P<a>\S.*?)\s+(?:rakh\w*(?:\s+d\w+)?|kar\s?d\w+|kar\w*|do|dijiye)(?!\w)"
+    r"|\b(?:re)?(?:name|call)\s+(?:the\s+|this\s+)?(?:sheet|tab)\s+(?:to\s+|as\s+)?(?P<b>\S.*?)(?=\s+(?:and|aur|then|&)\s|\s*[,.;]|\s*$)"
+    r"|(?:इस\s+)?(?:शीट|टैब)\s+का\s+नाम\s+(?P<c>\S.*?)\s+(?:रख\S*(?:\s+द\S+)?|कर\S*(?:\s+द\S+)?|दो|दें)", re.I)
+_NOT_THE_PAPER = ("Checks", "Index", "Not done and why", "Revision log")
+
+
+def _named_sheet(message: str, known: Known) -> tuple[list[Wish], str]:
+    """"Sheet ka naam Wrong levy rakh do aur header hara karo": the new name, whatever words it is made of, and the rest of the message."""
+    said = _NAMES_SHEET.search(message)
+    main = [s for s in known.sheets if s not in _NOT_THE_PAPER]
+    if said is None or len(main) != 1:
+        return [], message
+    name = next(x for x in said.groups() if x).strip(" \"'“”‘’")
+    if not name or len(name) > 31 or re.search(r"[\[\]:*?/\\]", name) or re.fullmatch(r"(?:kya|what|something|better|proper|new|naya)(?:\s.*)?", name, re.I):
+        return [], message
+    rest = re.sub(r"^\s*(?:and|aur|then|&|,|और|तथा)\s+|\s+(?:and|aur|then|&|,|और|तथा)\s*$", "", f"{message[:said.start()].strip()} {message[said.end():].strip()}".strip(" ,.;")).strip(" ,.;")
+    return [Look("sheet", "rename", name, main, words=message.strip())], rest
+
+
 def read(message: str, known: Known) -> list[Wish]:
     """The corrections a message asks for, in its order; an empty list when it is not about the workpaper."""
+    renamed, rest = _named_sheet(message, known)
+    if renamed:
+        more = read(rest, known) if rest else []
+        if rest and not more:                            # the rest is work for the planner, and so is the name with it
+            return []
+        for one in more:
+            one.words = message.strip()
+        return [*renamed, *more]
     taken = take(message, known.words)
     if not taken.text:
         return []

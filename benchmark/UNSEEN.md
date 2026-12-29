@@ -70,15 +70,19 @@ Written after the causes behind the first score were fixed, on 3 new made-up fil
 
 ## A third set of 10 new requests
 
-| No. | File | Request |
-|---|---|---|
-| 43 | staff_salaries.xlsx | department wise kitne log hain aur basic plus HRA ka total kitna hai, header purple rang ka |
-| 44 | staff_salaries.xlsx | PF should be 12% of basic. Check it for each employee and list the wrong ones with the difference |
-| 45 | ↳ | sheet ka naam PF errors rakho aur header laal kar do |
-| 46 | staff_salaries.xlsx | सबसे ज़्यादा तनख्वाह वाले तीन कर्मचारी कौन हैं? नेट पे के साथ दिखाओ |
-| 47 | fixed_assets.csv | har asset ka depreciation nikalo opening WDV par given rate se, closing WDV bhi dikhao |
-| 48 | fixed_assets.csv | Which assets were bought during April 2025 to March 2026? Show the cost with a total and give the header a light green fill |
-| 49 | two_year_tb.xlsx | only assets, liabilities and equity, totals for both years side by side, no income or expenses |
-| 50 | debtors.csv | customer wise unpaid amount ko due date se 0-60, 61-120, 121-180 aur 180 se upar din me baanto, 31 March 2026 tak |
-| 51 | purchase_bills.csv | महीने के हिसाब से खरीद की नेट रकम और GST का जोड़ दो, साथ में एक लाइन चार्ट |
-| 52 | travel_claims.xlsx | average claim and the highest single claim for every expense head, with thin borders everywhere |
+Written after the causes of the second set were fixed, on 2 new made-up files and 4 of the earlier ones, and asked once before anything was changed for them.
+
+**3 right, 4 partly right, 3 wrong.** Two replies said Completed although they were wrong (44, 51).
+
+| No. | File | Request | First try | What came out |
+|---|---|---|---|---|
+| 43 | staff_salaries.xlsx | department wise kitne log hain aur basic plus HRA ka total kitna hai, header purple rang ka | right | 3 departments, head count and total, purple header |
+| 44 | staff_salaries.xlsx | PF should be 12% of basic. Check it for each employee and list the wrong ones with the difference | wrong | held PF against the 1,800 ceiling instead of the 12% the request names, and listed all 14 employees; the reply says Completed |
+| 45 | ↳ | sheet ka naam PF errors rakho aur header laal kar do | partly | name and red header done, but the reply says something is not in the workbook |
+| 46 | staff_salaries.xlsx | सबसे ज़्यादा तनख्वाह वाले तीन कर्मचारी कौन हैं? नेट पे के साथ दिखाओ | partly | the 3 right employees with their net pay, but ranked by HRA and the sheet is named after HRA |
+| 47 | fixed_assets.csv | har asset ka depreciation nikalo opening WDV par given rate se, closing WDV bhi dikhao | right | 8 assets, depreciation and closing value |
+| 48 | fixed_assets.csv | Which assets were bought during April 2025 to March 2026? Show the cost with a total and give the header a light green fill | right | the 3 assets, total, light green header |
+| 49 | two_year_tb.xlsx | only assets, liabilities and equity, totals for both years side by side, no income or expenses | partly | all 3 totals right, but the reply calls three parts of the request unanswered |
+| 50 | debtors.csv | customer wise unpaid amount ko due date se 0-60, 61-120, 121-180 aur 180 se upar din me baanto, 31 March 2026 tak | wrong | no table after 4 tries; said so |
+| 51 | purchase_bills.csv | महीने के हिसाब से खरीद की नेट रकम और GST का जोड़ दो, साथ में एक लाइन चार्ट | wrong | one row for each bill instead of each month; the reply says Completed |
+| 52 | travel_claims.xlsx | average claim and the highest single claim for every expense head, with thin borders everywhere | partly | all 4 lines and the borders right, but the reply says the borders are missing |

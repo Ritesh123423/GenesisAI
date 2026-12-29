@@ -22,7 +22,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import rules, sandbox, tracing
+from audit_agent.genesis import rules, sandbox, tracing, wording
 from audit_agent.genesis.evidence import Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 from audit_agent.genesis.planner import Plan, Sheet
@@ -231,8 +231,8 @@ def _sorted(sheet: Sheet, out: pd.DataFrame, table: pd.DataFrame) -> pd.DataFram
     said = sheet.order or ("highest first" if sheet.first else "")
     if said and len(out) > 1:
         named = sorted((c for c in out.columns if len(str(c)) > 1 and str(c).casefold() in said.casefold()), key=lambda c: -len(str(c)))
-        words = set(re.findall(r"[^\W_]{3,}", said.casefold())) - {"first", "highest", "lowest", "largest", "smallest", "order", "sorted"}
-        alike = [c for c in out.columns if words & set(re.findall(r"[^\W_]{3,}", str(c).casefold()))]
+        words = {w for w in wording.split(said) if len(w) > 2} - {"first", "highest", "lowest", "largest", "smallest", "order", "sorted"}
+        alike = [c for c in out.columns if words & set(wording.split(str(c)))]
         figures = [c.name for c in sheet.columns if tracing.is_figure(list(out[c.name]))]
         by = (named or [c for c in alike if c in figures] or alike or (figures if _DOWN.search(said) or _UP.search(said) else []))[:1]
         if by:
@@ -495,7 +495,7 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
     answered = dict(answered or {})
 
     def meaning(word: str, choices: list[str]) -> str:
-        key = "count of " + " ".join(sorted({w for w in re.findall(r"[^\W\d_]+", word.casefold())} - {"and", "or", "not"}))
+        key = "count of " + " ".join(sorted({w for w in wording.split(word) if not w.isdigit()} - {"and", "or", "not"}))
         if answered.get(key) not in choices:
             answered[key] = rules.meaning_of(word, choices, plan.request, f=frames[0], gateway=gateway, engagement_id=engagement_id)
         return str(answered[key])

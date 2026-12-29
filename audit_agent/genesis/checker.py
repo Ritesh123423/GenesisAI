@@ -24,7 +24,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter, range_boundaries
 
-from audit_agent.genesis import amounts
+from audit_agent.genesis import amounts, wording
 from audit_agent.genesis.evidence import Evidence
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError
 from audit_agent.genesis.xlformula import Evaluator, XLError
@@ -269,7 +269,7 @@ def _plain_numbers(text: str) -> str:
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[^\W_]+", _plain_numbers(text)) if w not in _LOOSE and (len(w) > 2 or w.isdigit())]
+    return [w for w in wording.split(_plain_numbers(text)) if w not in _LOOSE and (len(w) > 2 or w.isdigit())]
 
 
 def _held(word: str, there: set[str]) -> bool:
@@ -300,7 +300,7 @@ def places(plan: Any) -> dict[str, str]:
     for chart in plan.charts:
         out[f"{chart.kind} chart of “{chart.sheet}”"] = f"{chart.kind} chart graph diagram picture {chart.sheet} {chart.of}"
     for look in plan.looks:
-        out[f"look: {looks.what(look)}, {looks.value(look)}"] = f"{looks.what(look)} {looks.value(look)} {look.part} {look.do} colour color font format cell around line box"
+        out[f"look: {looks.what(look)}, {looks.value(look)}"] = f"{looks.what(look)} {looks.value(look)} {look.part} {look.do} colour color font format cell around line box" + (" thin fine single grid everywhere every all whole" if look.do == "borders" else "")
     return out
 
 
@@ -311,7 +311,7 @@ def words_of(texts: Iterable[str]) -> set[str]:
         text += " " + meant if re.search(sign, text) else ""
     if len(re.findall(r"\bwhere [^=]{2,40} = '", text)) > 1:             # a column for every class, a row for each of the others
         text += " across along down side cell grid matrix columns"
-    return {_stem(w) for w in re.findall(r"[^\W_]+", text)}
+    return {_stem(w) for w in wording.split(text)}
 
 
 def doubtful(plan: Any) -> list[tuple[Any, list[str]]]:
@@ -359,7 +359,7 @@ def undone(plan: Any, changed: Sequence[tuple[str, str, Any, Any]], gateway: Gat
     if not asks or not changed:
         return asks
     lines = {f"{what}, on “{where}”" + (f": {now}" if now else ""): f"{what} {where} {was or ''} {now or ''}" for what, where, was, now in changed}
-    open_ = [a for a in asks if any(not _held(w, {_stem(x) for x in re.findall(r"[^\W_]+", _plain_numbers(" ".join(lines.values())))}) for w in _words(re.sub(r"\b(?:remov|delet|chang|miss|forg|sort|only|keep|order|new|extra)\w*", " ", a.means)))]
+    open_ = [a for a in asks if any(not _held(w, {_stem(x) for x in wording.split(_plain_numbers(" ".join(lines.values())))}) for w in _words(re.sub(r"\b(?:remov|delet|chang|miss|forg|sort|only|keep|order|new|extra)\w*", " ", a.means)))]
     for a in asks:
         if a not in open_:
             plan.answers[a.words] = next(iter(lines))
@@ -398,7 +398,7 @@ def where_answered(plan: Any) -> list[tuple[str, str]]:
             out.append((a.words, "not done, see the top of the reply"))
             continue
         said = {_stem(w) for w in _words(f"{a.means} {a.words}")}
-        weight = {name: sum(_held(w, {_stem(x) for x in re.findall(r"[^\W_]+", words.casefold())}) for w in said) for name, words in parts.items()}
+        weight = {name: sum(_held(w, {_stem(x) for x in wording.split(words.casefold())}) for w in said) for name, words in parts.items()}
         best = max(weight, key=lambda name: weight[name], default="")
         out.append((a.words, plan.answers.get(a.words) or (best if best and weight[best] else next(iter(parts), ""))))
     return out
