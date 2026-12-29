@@ -1,0 +1,85 @@
+{
+  "_about": "Rates and limits of tax deducted at source on five kinds of payment to residents, by financial year. The program holds none of them in its code: a change of the law is a change of this file. 'heads' says what a payment is for and which section that is; 'periods' says what the law asked for in each year. A rate is a percentage. 'single' is the limit for one payment, 'month' for the payments of one month and 'year' for those of the financial year; tax is due once a limit is passed, not when it is reached.",
+  "sources": {
+    "chart-2025": {"title": "TDS and TCS rate chart, FY 2025-26 (AY 2026-27)", "by": "TDSMAN", "url": "https://blog.tdsman.com/2025/05/tds-tcs-rate-chart-fy-2025-26-ay-2026-27/", "also": "Understanding TDS and TCS Rates for FY 2025-26, RMPS Audit, https://sndt.ac.in/pdf/downloads/fao-section/circular/2025/tds-tcs-chart-with-amendment.pdf", "read_on": "2026-12-29"},
+    "chart-2024": {"title": "TDS and TCS rate chart, FY 2024-25", "by": "TDSMAN", "url": "https://blog.tdsman.com/2024/04/tds-tcs-rate-chart-fy-2024-25/", "also": "TDS under section 194H, https://blog.tdsman.com/2024/09/tds-under-section-194h-brokerage-and-commission/", "read_on": "2026-12-29"},
+    "chart-2026": {"title": "Income-tax Act 2025: TDS rates and thresholds, tax year 2026-27", "by": "TaxGuru", "url": "https://taxguru.in/income-tax/income-tax-act-2025-tds-rates-thresholds-compliance-ty-2026-27.html", "also": "Memorandum to the Finance Bill 2026, clause 72, for the rates of contractors and of professional and technical fees", "read_on": "2026-12-29"}
+  },
+  "to_check": "These are published charts, not the Act itself: the official pages could not be read when the table was made. Compare the rate with the Act before a demand is worked out from it.",
+  "without_pan": {"rate": 20, "rule": "section 206AA"},
+  "heads": [
+    {"key": "commission", "section": "194H", "for": "commission or brokerage",
+     "words": "commission|brokerage|brokers?|dalali", "not": "bank\\s+(?:charges|commission)|guarantee\\s+commission",
+     "stated": "\\b194\\s*-?\\s*H\\b|\\b1\\s*\\(ii\\)|\\b1006\\b"},
+    {"key": "plant", "section": "194I(a)", "for": "rent of plant, machinery or equipment",
+     "words": "(?:machine\\w*|plant|equipment|generator|dg\\s+set|crane|forklift|computer|laptop|scaffolding)\\W+(?:\\w+\\W+){0,2}(?:rent|rental|hire|hiring|lease)\\b|(?:rent|rental|hire|hiring|lease)\\W+(?:\\w+\\W+){0,3}(?:machine\\w*|plant|equipment|generator|dg\\s+set|crane|forklift|computers?|laptops?|scaffolding)",
+     "stated": "\\b194\\s*-?\\s*I\\s*\\(\\s*a\\s*\\)|\\b1008\\b"},
+    {"key": "building", "section": "194I(b)", "for": "rent of land, building or furniture",
+     "words": "rent|rental|rentals|lease\\s+rent(?:al)?|kiraya|kiraye|warehousing\\s+charges", "not": "rent\\s+a\\s+cab",
+     "stated": "\\b194\\s*-?\\s*I\\s*\\(\\s*b\\s*\\)|\\b1009\\b"},
+    {"key": "director", "section": "194J", "for": "a director's fee",
+     "words": "director'?s?'?\\s+(?:sitting\\s+)?(?:fees?|remuneration|commission)|sitting\\s+fees?",
+     "stated": "\\b1028\\b"},
+    {"key": "technical", "section": "194J(a)", "for": "technical services or a call centre",
+     "words": "technical\\s+(?:services?|fees?|support|consultancy)|fees?\\s+for\\s+technical|call\\s+cent(?:re|er)",
+     "stated": "\\b194\\s*-?\\s*J\\s*(?:\\(\\s*a\\s*\\)|A\\b)|\\b1026\\b"},
+    {"key": "professional", "section": "194J(b)", "for": "professional services",
+     "words": "professional|consult(?:ancy|ants?|ing)|legal|advocates?|lawyers?|audit(?:ors?)?\\s+(?:fees?|remuneration)|audit|accounting\\s+(?:fees?|charges|services?)|architects?|valuation|valuer|medical\\s+fees?|doctors?|retainer(?:ship)?|royalty|secretarial|engineering\\s+services?|interior\\s+design\\w*|non\\s*-?\\s*compete",
+     "stated": "\\b194\\s*-?\\s*J\\s*(?:\\(\\s*b\\s*\\)|B\\b)|\\b1027\\b"},
+    {"key": "transport", "section": "194C", "for": "carriage of goods", "limit_with": "contract", "nil_with": "a declaration that the transporter owns ten or fewer goods carriages (section 194C(6)) and a PAN",
+     "words": "transport(?:ation|ers?|ing)?|freight|lorry|trucks?|cartage|goods\\s+carriage|carriage\\s+(?:inwards?|outwards?)|logistics?|bhada|bhaada"},
+    {"key": "contract", "section": "194C", "for": "contract work",
+     "words": "contract(?:s|ors?|ual)?|sub\\s*-?\\s*contract\\w*|job\\s*-?\\s*work|labour|labor|housekeeping|security\\s+(?:services?|charges|guards?|agency)|man\\s*-?\\s*power|staffing|catering|caterers?|advertis\\w+|printing|courier|repairs?|amc|annual\\s+maintenance|maintenance|construction|civil\\s+works?|fabrication|painting|installation|pest\\s+control|cleaning|event\\s+management|loading|cab\\s+hire|taxi|vehicle\\s+hire|car\\s+hire|travels?\\s+agency",
+     "not": "society\\s+maintenance",
+     "stated": "\\b194\\s*-?\\s*C\\b|\\b6\\s*\\(i\\)|\\b102[34]\\b"},
+    {"key": "goods", "section": "194Q", "for": "purchase of goods",
+     "words": "purchases?|raw\\s+materials?|goods|materials?|stock\\s*-?\\s*in\\s*-?\\s*trade|packing\\s+materials?|consumables|stores\\s+and\\s+spares", "not": "purchase\\s+(?:returns?|of\\s+(?:fixed\\s+)?assets?)|goods\\s+and\\s+services?\\s+tax",
+     "stated": "\\b194\\s*-?\\s*Q\\b|\\b8\\s*\\(ii\\)|\\b1031\\b"}
+  ],
+  "sections_with_two_rates": [
+    {"stated": "\\b194\\s*-?\\s*J\\b|\\b6\\s*\\(iii\\)", "section": "194J", "heads": ["professional", "technical"]},
+    {"stated": "\\b194\\s*-?\\s*I\\b|\\b2\\s*\\(ii\\)", "section": "194I", "heads": ["building", "plant"]}
+  ],
+  "periods": [
+    {"year": "2024-25", "from": "2024-04-01", "to": "2025-03-31", "act": "Income-tax Act 1961", "source": "chart-2024",
+     "heads": {
+       "contract": {"rate": {"individual or HUF": 1, "other": 2}, "single": 30000, "year": 100000},
+       "transport": {"rate": {"individual or HUF": 1, "other": 2}, "single": 30000, "year": 100000},
+       "professional": {"rate": 10, "year": 30000},
+       "technical": {"rate": 2, "year": 30000},
+       "director": {"rate": 10, "year": 0, "note": "That a director's fee has no limit is taken from the chart for 2026-27 and is to be checked for this year"},
+       "building": {"rate": 10, "year": 240000},
+       "plant": {"rate": 2, "year": 240000},
+       "commission": {"rate": 5, "rate_from": [["2024-10-01", 2]], "year": 15000},
+       "goods": {"rate": 0.1, "year": 5000000, "only_the_excess": true, "without_pan": 5, "only_if": "the client's turnover in the year before was above Rs 10 crore"}
+     }},
+    {"year": "2025-26", "from": "2025-04-01", "to": "2026-03-31", "act": "Income-tax Act 1961", "source": "chart-2025",
+     "heads": {
+       "contract": {"rate": {"individual or HUF": 1, "other": 2}, "single": 30000, "year": 100000},
+       "transport": {"rate": {"individual or HUF": 1, "other": 2}, "single": 30000, "year": 100000},
+       "professional": {"rate": 10, "year": 50000},
+       "technical": {"rate": 2, "year": 50000},
+       "director": {"rate": 10, "year": 0, "note": "That a director's fee has no limit is taken from the chart for 2026-27 and is to be checked for this year"},
+       "building": {"rate": 10, "month": 50000},
+       "plant": {"rate": 2, "month": 50000},
+       "commission": {"rate": 2, "year": 20000},
+       "goods": {"rate": 0.1, "year": 5000000, "only_the_excess": true, "without_pan": 5, "only_if": "the client's turnover in the year before was above Rs 10 crore"}
+     }},
+    {"year": "2026-27", "from": "2026-04-01", "to": "2027-03-31", "act": "Income-tax Act 2025, section 393(1)", "source": "chart-2026",
+     "without_pan": {"rate": 20, "rule": "section 397", "note": "The rate without a PAN under section 397 of the Income-tax Act 2025 is taken over from section 206AA of the Act of 1961 and is to be checked"},
+     "called": {"contract": "393(1) Sl. 6(i), before 194C", "transport": "393(1) Sl. 6(i), before 194C", "professional": "393(1) Sl. 6(iii), before 194J(b)", "technical": "393(1) Sl. 6(iii), before 194J(a)", "director": "393(1) Sl. 6(iii), before 194J",
+                "building": "393(1) Sl. 2(ii), before 194I(b)", "plant": "393(1) Sl. 2(ii), before 194I(a)", "commission": "393(1) Sl. 1(ii), before 194H", "goods": "393(1) Sl. 8(ii), before 194Q"},
+     "heads": {
+       "contract": {"rate": {"individual or HUF": 1, "other": 2}, "single": 30000, "year": 100000},
+       "transport": {"rate": {"individual or HUF": 1, "other": 2}, "single": 30000, "year": 100000},
+       "professional": {"rate": 10, "year": 50000},
+       "technical": {"rate": 2, "year": 50000},
+       "director": {"rate": 10, "year": 0},
+       "building": {"rate": 10, "month": 50000},
+       "plant": {"rate": 2, "month": 50000},
+       "commission": {"rate": 2, "year": 20000},
+       "goods": {"rate": 0.1, "year": 5000000, "only_the_excess": true, "without_pan": 5, "only_if": "the client's turnover in the year before was above Rs 10 crore"}
+     }}
+  ],
+  "not_confirmed": ["That tax is worked out without the GST shown separately on a bill rests on a published note on section 194C (https://blog.tdsman.com/2025/01/section-194c-tds-on-payments-to-contractors/); the circular behind it (23/2017) was not read."]
+}

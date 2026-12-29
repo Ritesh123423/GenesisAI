@@ -14,6 +14,7 @@ The figures are computed here, in Python, so they do not depend on the model get
 from __future__ import annotations
 
 import datetime as dt
+import importlib
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -1452,14 +1453,11 @@ TEAM_WORK = [
 ]
 
 
-def _rule(name: str) -> Any:
-    """A check of audits.py, looked up when it is needed (that module builds on this one)."""
+def _rule(name: str, module: str = "audits") -> Any:
+    """A check of audits.py or tds.py, looked up when it is needed (those modules build on this one)."""
     def perform(t: Table, data: Inputs) -> Procedure | None:
-        try:
-            from . import audits
-        except ImportError:
-            import audits  # type: ignore[no-redef]
-        return getattr(audits, name)(t, data)
+        held = importlib.import_module(f"{__package__}.{module}" if __package__ else module)
+        return getattr(held, name)(t, data)
     return perform
 
 
@@ -1471,6 +1469,7 @@ RULES = [
     Agent("Payments agent", "Payments: the same bill paid more than once", _rule("double_payments")),
     Agent("Cash payments agent", "Cash paid to one person in a day over the limit of section 40A(3)", _rule("cash_payments")),
     Agent("GST credit agent", "GSTR-2B and purchase registers: credit available, invoices without credit, tax against the rate", _rule("gst_credit_review")),
+    Agent("TDS agent", "Payments and expenses: tax deducted from each party against the rate and the limit of its section", _rule("tds_review", "tds")),
 ]
 TEAM = MAIN + [CONSISTENCY] + RULES + TEAM_WORK
 
@@ -1514,7 +1513,7 @@ def run_all(data: Inputs, everything: bool = False, failed: list | None = None) 
         for agent in RULES:
             p = _attempt(agent, t, data, failed=failed)
             if p:
-                p.agent, p.table = agent.name, t
+                p.agent, p.table = agent.name, t if p.table is None else p.table
                 found.append(p)
     for agent in TEAM_WORK:
         for p in _attempt(agent, data, found, failed=failed) or []:

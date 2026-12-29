@@ -416,7 +416,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
             ask += "\n\nTHE REQUEST ASKS FOR (include every one):\n" + "\n".join(f"{n}. {p}" for n, p in enumerate(asked, 1))
         if house_format:
             ask += f"\n\nFORMAT TO FOLLOW (use only the parts relevant to the request):\n{house_format}"
-        for helper in ("wp.py", "readers.py", "procedures.py", "asked.py", "audits.py"):
+        for helper in ("wp.py", "readers.py", "procedures.py", "asked.py", "audits.py", "tds.py", "tds_rates.json"):
             shutil.copyfile(HERE / helper, folder / helper)
         if not data.statements:
             ask += ("\n\nTHESE FILES HAVE NO BALANCE SHEET OR P&L: they are listings. Work from data.table(...) with the "

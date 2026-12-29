@@ -37,6 +37,7 @@ CATALOGUE = (
     ("bank", "Bank reconciliation", "Books matched with the bank statement entry by entry, and the difference explained", "a bank statement and the ledger or bank book of that account"),
     ("payments", "Bills paid twice", "The same bill paid more than once", "a list of payments"),
     ("cash", "Cash payments", "Cash paid to one person in a day over the limit of section 40A(3)", "a ledger or cash book with cash payments"),
+    ("tds", "TDS", "Tax deducted from each party against the rate and limit of sections 194C, 194H, 194I, 194J and 194Q", "a list of payments or expenses, or a ledger, with the party, the amount and the TDS deducted"),
     ("payroll", "Payroll", "PF, ESI, professional tax and net pay worked out again", "a salary register"),
     ("depreciation", "Depreciation", "The year's depreciation worked out again", "a fixed asset register"),
     ("gst", "GST credit", "Input tax credit available and not available; tax against the rate", "a GSTR-2B or a purchase register with tax columns"),
@@ -899,7 +900,10 @@ def perform(ask: Any, files: Sequence[tuple[Path, str]], papers: Sequence[dict[s
         review, "Unusual entries, sample and control totals", _on_listings, [p for p in review.parts if isinstance(p.item, Table)], int(size.group(1) or size.group(2)) if size else None, default=[])
     for key, _, _, _ in CATALOGUE:
         for k, p in results:
-            if k == key:
+            if k == key and k == "tds" and not p.covers:        # a check that could not be made at all has no sheet; its reason is on the list of what was not done
+                where = ", ".join(x.called for x in review.parts if any(x.item is i for i in _on(p)))
+                review.gaps += [Gap(SHEET[key], where or p.source, str(why), not isinstance(why, Absent)) for why in p.unable.values()]
+            elif k == key:
                 review.groups.setdefault(key, []).append(p)
                 review.procedures.append(p)
     _settle(review, data)

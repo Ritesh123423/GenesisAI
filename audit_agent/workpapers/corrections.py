@@ -364,6 +364,7 @@ _CHECKS = (   # keys of full_review.CATALOGUE by the words an auditor uses for t
     ("gst_2b", r"\b(?:gstr?\s*-?\s*)?2\s?-?[ab]\b|\bpurchases?\s+registers?\s+(?:with|against|vs|and|to|reconciliation)\b|\bitc\s+reconciliation\b|\bgst\s+reconciliation\b"),
     ("gst_returns", r"\bgstr?\s*-?\s*1\b|\b(?:gstr?\s*-?\s*)?3\s?-?b\b|\bgst\s+returns?\b"),
     ("gst", r"\bgst\b|\bitc\b|\binput\s+(?:tax\s+)?credits?\b|\bblocked\s+credits?\b"),
+    ("tds", r"\btds\b|\btax\s+deduct(?:ed|ion)(?:\s+at\s+source)?\b|\b194\s*-?\s*[chijq]\b"),
     ("cash", r"\b40\s*-?\s*a\b(?:\s*\(\s*3\s*\))?|\bcash\s+(?:payments?|expenses?|limits?|expenditure)\b"),
     ("payments", r"\b(?:paid|billed)\s+twice\b|\b(?:duplicate|double)\s+(?:payments?|bills?|invoices?|paid)\b"),
     ("trial balance", r"\btrial\s+balances?\b"),
@@ -515,7 +516,7 @@ shown = _shown
 
 
 def named_checks(phrase: str) -> tuple[list[str], str]:
-    """(keys of the checks a phrase names, words left that no check of the program is about: "tds")."""
+    """(keys of the checks a phrase names, words left that no check of the program is about: "gratuity")."""
     from .full_review import CATALOGUE
     keys: list[str] = []
     left = phrase

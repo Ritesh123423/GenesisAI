@@ -99,6 +99,10 @@ _END_MONTH = re.compile(r"\bfor\s+(?:the\s+month\s+of\s+)?([a-z]{3,9})[\s,'-]+(2
 _END_YEAR = re.compile(r"(?:f\.?y\.?|financial\s+year|year)\s*[:\-]?\s*(?:(20\d\d)\s*[-–/]\s*(\d{2,4})|'?(\d\d)\s*[-–/]\s*'?\d\d(?!\s*[-–/.]\s*\d))\b", re.I)
 
 
+_MONTH_NAME = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_END_MONTHS = re.compile(rf"\b{_MONTH_NAME}\b[\s.,/'’-]*(?:\d{{4}}|\d{{2}})?\s*(?:to|till|until|upto|up\s+to|-|–|—)\s*({_MONTH_NAME})\b(?:[\s.,/'’-]*(?=\d{{4}})|\s*[-'’/.]\s*)(\d{{4}}|\d{{2}})(?!\d)", re.I)
+
+
 def period_end_in(texts) -> Any:
     """The latest date on which a period ends among these titles or words; None when none names one."""
     import calendar
@@ -127,6 +131,11 @@ def period_end_in(texts) -> Any:
             if named and named.group(1)[:3].lower() in _MONTHS:
                 y, mo = int(named.group(2)), _MONTHS[named.group(1)[:3].lower()]
                 found.append(_dt.date(y, mo, calendar.monthrange(y, mo)[1]))
+    if not any(found):  # "April 2025 to March 2026", "Apr-25 to Mar-26", "from April to June 2025": the last day of the second month
+        for t in texts:
+            for m in _END_MONTHS.finditer(t):
+                last = day(m.group(2), m.group(1), 1)
+                found.append(last and last.replace(day=calendar.monthrange(last.year, last.month)[1]))
     if not any(found):  # "FY 2025-26", "Financial year 2025-2026": the Indian financial year ends on 31 March
         found = [_dt.date(int(m.group(1) or "20" + m.group(3)) + 1, 3, 31) for t in texts for m in [_END_YEAR.search(t)] if m]
     return max((d for d in found if d), default=None)

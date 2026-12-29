@@ -111,8 +111,9 @@ class InTheChat(base.PhaseAServer):
             ("Inventories should be 4,52,000 not 4,25,000", "Figure corrected: Inventories", figure("Analytical review", "Inventories", 452000)),
             ("Bharat's PF is typed wrong, it should be 1,620", "Figure corrected: Bharat Kulkarni", figure("Payroll", "Bharat", 1620)),
             ("भरत नहीं, पंक्ति %d का आंकड़ा गलत है, 4,52,000 होना चाहिए" % inventories, "Figure corrected: Inventories", figure("Analytical review", "Inventories", 452000)),
-            ("you missed the TDS check", "Asked for, not done: TDS check", lambda b, chat: self.assertIn("TDS", str(values(b["Not done and why"])))),
+            ("you missed the TDS check", "Asked for, not done: TDS", lambda b, chat: self.assertIn("TDS", str(values(b["Not done and why"])))),
             ("TDS check reh gaya hai", "Asked for, not done: TDS", lambda b, chat: self.assertIn("TDS", str(values(b["Not done and why"])))),
+            ("you missed the gratuity check", "Asked for, not done: Gratuity check", lambda b, chat: self.assertIn("Gratuity", str(values(b["Not done and why"])))),
             ("use 5% and Rs 10,000 instead", "Large change means", lambda b, chat: self.assertIn("Inventories: 400,000.00 to 425,000.00", str(values(b["Analytical review"])))),
         )
         for wording, what, holds in wordings:
@@ -123,7 +124,7 @@ class InTheChat(base.PhaseAServer):
                 self.assertIsNotNone(line, chat.final["content"] + str(chat.log()))
                 self.assertEqual(line["What you said"], wording)
                 self.assertTrue(str(line["Date"]).startswith(datetime.now().strftime("%d/%m/%Y")), line)
-                self.assertEqual(chat.final["status"], "PARTIAL" if "TDS" in wording else "COMPLETED", chat.final["content"])
+                self.assertEqual(chat.final["status"], "PARTIAL" if "TDS" in wording or "gratuity" in wording else "COMPLETED", chat.final["content"])
                 holds(chat.book(), chat)
                 self.assertEqual(chat.book().sheetnames, [*chat.first.sheetnames, "Revision log"])
 
@@ -219,12 +220,12 @@ class InTheChat(base.PhaseAServer):
 
     def test_a_check_the_program_does_not_have_stays_open(self):
         chat = Conversation(self)
-        final = chat.say("you missed the TDS check")
+        final = chat.say("you missed the gratuity check")
         self.assertEqual(final["status"], "PARTIAL")
-        self.assertIn("no check for TDS", final["content"])
+        self.assertIn("no check for gratuity", final["content"].casefold())
         index = str(values(chat.book()["Index"]))
         self.assertIn("Not finished", index)
-        self.assertIn("TDS check", index)
+        self.assertIn("Gratuity check", index)
         chat.say("make the header blue")                              # a later change does not hide what is open
         self.assertIn("Not finished", str(values(chat.book()["Index"])))
 
@@ -247,7 +248,7 @@ class InTheChat(base.PhaseAServer):
         final = chat.say("Make the header green, Bharat's PF should be 1,620, and you missed the TDS check")
         self.assertEqual(final["status"], "PARTIAL")                   # the third cannot be done, and the first two are
         said = [x["What changed"] for x in chat.log()]
-        for start in ("Header rows: fill colour", "Figure corrected: Bharat Kulkarni", "Asked for, not done: TDS check"):
+        for start in ("Header rows: fill colour", "Figure corrected: Bharat Kulkarni", "Asked for, not done: TDS"):
             self.assertTrue(any(s.startswith(start) for s in said), (start, said))
 
     def test_a_chat_changes_only_its_own_workbook(self):
