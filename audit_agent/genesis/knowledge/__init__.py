@@ -3,6 +3,10 @@
 ``methods.json`` holds general methods. The versioned ``KnowledgeStore`` (agent/knowledge.py) holds what users add; only
 APPROVED records are used, engagement-scoped ones only in their own engagement. A note may carry a jurisdiction, a
 framework and the dates it is in force; notes that do not apply to the assignment are left out, not merely ranked lower.
+
+``standards_catalogue.json`` holds the numbers and titles of standards and of the law, never their text. ``references`` finds
+the ones that govern a subject; ``passages`` gathers what an answer to a question without files may cite, and ``sourced``
+writes under the answer which of it was really cited.
 """
 
 from __future__ import annotations
@@ -15,6 +19,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from audit_agent.agent.knowledge import telling
+from audit_agent.agent.rag import bm25
+
+CATALOGUE: dict[str, Any] = json.loads((Path(__file__).parent.parent / "standards_catalogue.json").read_text(encoding="utf-8"))
+NO_SOURCE = "No source was found"
 
 
 @dataclass
@@ -33,6 +43,7 @@ class Note:
     blank: list[str] = field(default_factory=list)
     rules: dict[str, str] = field(default_factory=dict)
     cautions: list[dict[str, str]] = field(default_factory=list)
+    called: tuple[str, ...] = ()       # of a standard: its numbers, as ``named`` writes them
 
     def shown(self) -> str:
         return f"- {self.title}{f' ({self.source})' if self.source else ''}: {self.text}"
@@ -63,7 +74,10 @@ def _approved(store: Any, engagement_id: str | None) -> list[Note]:
 
 
 def _stem(word: str) -> str:
-    return re.sub(r"(?:ies|es|s|ing|ed)$", "", word) if len(word) > 4 else word
+    """ "inventories" and "inventory", "sampling" and "sample", "expenses" and "expense" come to the same."""
+    if len(word) <= 4:
+        return word[:-1] if len(word) == 4 and word.endswith("s") and not word.endswith("ss") else word
+    return re.sub(r"(?:es|s|ing|ed|e)$", "", re.sub(r"ies$", "y", word))
 
 
 def _words(text: str) -> list[str]:
@@ -117,3 +131,144 @@ def _best(query: str, notes: list[Note], limit: int) -> list[Note]:
     scored.sort(key=lambda x: -x[0])
     best = scored[0][0] if scored else 0
     return [n for score, n in scored[:limit] if score >= 0.35 * best]
+
+
+# ------------------------------------------------------------------------------------- standards by number and title
+_ROMAN = {r: i for i, r in enumerate("i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx xxi".split(), 1)}
+_NUMBER = r"\(?(?:\d{1,3}|[ivx]+)\)?(?![\w(])"
+_RUN = rf"({_NUMBER}(?:\s*(?:,|&|/|and|or|aur|to)\s*{_NUMBER})*)"
+_KINDS = (  # how a text names a standard: the kind, and what stands before its number
+    ("sa", re.compile(r"\bsas?[\s-]*((?:\d{3})(?:\s*(?:,|&|/|and|or|aur)\s*\d{3})*)\b", re.I)),
+    ("ind as", re.compile(rf"\bind[\s.-]*as[\s-]*{_RUN}", re.I)),
+    ("ifrs", re.compile(rf"\bifrs[\s-]*{_RUN}", re.I)),
+    ("ias", re.compile(rf"\bias[\s-]*{_RUN}", re.I)),
+    ("nfrs", re.compile(rf"\bnfrs[\s-]*{_RUN}", re.I)),
+    ("nas", re.compile(rf"\bnas[\s-]*{_RUN}", re.I)),
+    ("as", re.compile(r"(?<!Ind )(?<!IND )(?<!ind )\bAS[\s-]*(\d{1,2})\b")),          # "as 5 of them" is no standard
+    ("division", re.compile(rf"\bdivisions?\s*{_RUN}", re.I)),
+    ("section", re.compile(r"(?:\bsections?|\bsec\.?|\bu/s|\bs\.)\s*((?:\d{3})(?:\s*(?:,|&|/|and|or|aur)\s*\d{3})*)(?![A-Z\d])", re.I)),
+)
+_CARO = re.compile(rf"(?:\bclauses?|\bcl\.?|\bcaro(?:\s*,?\s*2020)?|\b3)\s*{_RUN}", re.I)
+_OTHER_LAW = re.compile(r"\b(?:income[\s-]*tax|i\.?t\.?\s*act|c?gst|tds|fema|sebi|contract\s+act)\b", re.I)
+
+
+def _names(text: str) -> list[tuple[str, re.Match[str]]]:
+    found = [(kind, m) for kind, pattern in _KINDS for m in pattern.finditer(text) if kind != "section" or not _OTHER_LAW.search(text)]
+    if re.search(r"\bcaro\b", text, re.I):
+        found += [("caro", m) for m in _CARO.finditer(text)]
+    return sorted(found, key=lambda x: x[1].start())
+
+
+def named(text: str) -> list[str]:
+    """The standards and provisions a text names by number: "SA 570", "clause (vii) of CARO", "sections 186 and 188"."""
+    out = []
+    for kind, m in _names(text):
+        for word in re.findall(r"\d+|\b[ivx]+\b", m.group(1).casefold()):
+            number = int(word) if word.isdigit() else _ROMAN.get(word)
+            if number:
+                out.append(f"{kind} {number}")
+    return list(dict.fromkeys(out))
+
+
+@lru_cache(maxsize=1)
+def _accounting() -> tuple[Note, ...]:
+    out = []
+    for t in CATALOGUE["topics"]:
+        numbers = [(name, str(t[name])) for name in CATALOGUE["frameworks"] if t.get(name)]
+        shown = ", ".join(n if name != "Indian GAAP (AS)" else f"{n} under Indian GAAP" for name, n in numbers)
+        out.append(Note(f"{t['topic']}: {shown}", "", "standard", "accounting standards, number and title only", f"{t['topic']} {t['words'].replace('|', ' ')}",
+                        called=tuple(named(", ".join(n for _, n in numbers)))))
+    return tuple(out)
+
+
+@lru_cache(maxsize=1)
+def _audit() -> tuple[Note, ...]:
+    book = CATALOGUE["audit"]
+    return tuple(Note(f"{e['reference']}: {e['title']}", "", "standard", f"{book['issuers'][e['body']]}; number and title only", f"{e['body']} {e['title']} {e['words']}",
+                      book["jurisdiction"], called=(e["called"],)) for e in book["entries"])
+
+
+def references(area: str) -> list[Note]:
+    """What an audit in India looks at for an area of the accounts: the auditing standard, the CARO clause and the section."""
+    by_title = {n.title: n for n in _audit()}
+    return [by_title[f"{e['reference']}: {e['title']}"] for e in CATALOGUE["audit"]["entries"] if e.get("areas") and re.search(e["areas"], area, re.I)]
+
+
+# ------------------------------------------------------------------------------ sources for an answer without files
+def _roots(text: str) -> list[str]:
+    return [_stem(w) for w in re.findall(r"[a-z0-9]{2,}", text.casefold())]
+
+
+def _about(question: str, notes: list[Note], limit: int) -> list[Note]:
+    """The notes that are really about the question, best first. One word in common ("population", "capital") counts only when it is nearly
+    the whole question; two or three words count sooner, and later in a long text than in a title. (Limits set on 18 audit questions and 18 about anything else.)"""
+    asked = _roots(" ".join(telling(question)))
+    docs = [_roots(f"{n.topics} {n.topics}" if n.authority == "standard" and not n.text else f"{n.title} {n.title} {n.topics} {n.text}") for n in notes]
+    scores = bm25(" ".join(asked), [" ".join(d) for d in docs])
+    good = [(s, n) for s, n, d in zip(scores, notes, docs) if s >= {0: 1, 1: 0.35, 2: 0.3 if n.text else 0.22}.get(len(set(asked) & set(d)), 0.2 if n.text else 0.14)]
+    good.sort(key=lambda x: -x[0])
+    return [n for s, n in good[:limit] if s >= 0.55 * good[0][0]]
+
+
+def passages(question: str, *, store: Any = None, engagement_id: str | None = None, limit: int = 4) -> list[Note]:
+    """What the library holds on a question: standards by number and title, methods, and the notes the firm approved.
+    (The playbooks of ``knowledge_base`` tell the program which of its tools to use. They support no answer to an auditor.)"""
+    exact = [n for ref in named(question) for n in (*_audit(), *_accounting()) if ref in n.called]
+    if exact:                                            # "CARO clause vii" says all; what else it asks may have a source of its own
+        for _, m in reversed(_names(question)):
+            question = question[:m.start()] + " " + question[m.end():]
+        question = re.sub(r"\b(?:caro|2020|companies\s+act|2013|schedule\s+iii|paragraph|para|clauses?|sections?)\b", " ", question, flags=re.I)
+    elsewhere = not exact and _OTHER_LAW.search(question) and re.search(r"\b(?:sections?|sec|u/s|rule)\b", question, re.I)     # a section of a law the catalogue does not hold
+    rest = _about(question, [*(() if elsewhere else (*_audit(), *_accounting())), *_shipped(), *_approved(store, engagement_id)], limit)
+    return list({n.title: n for n in [*exact, *rest]}.values())[:max(limit, len(exact[:8]))]
+
+
+def instruction(found: list[Note]) -> str:
+    """What the model is told about its sources. Notes of the firm are no words of the program: they go with the question."""
+    own = "\n".join(f"[{i}] {n.title}" + (f" ({n.source})" if n.source else "") + (f": {n.text[:900]}" if n.text else "")
+                    for i, n in enumerate(found, 1) if n.authority != "approved")
+    if not found:
+        return (f"SOURCES: the library holds nothing on this question. Say in one sentence: {NO_SOURCE}. Then answer from general "
+                "knowledge only what you are sure of.")
+    return ("SOURCES for this question, which comes without a file, so there is no evidence ID to cite. After each statement a source supports, "
+            "put its number in square brackets, like [1]. A source given by number and title only tells which standard or provision governs the "
+            f"matter: name it, and never quote it. Cite only what fits. If none fits, say in one sentence: {NO_SOURCE}.\n" + own).rstrip()
+
+
+# The last thing the model reads before it answers. No figures: a line with two of them would be taken for a row of a file.
+REMINDER = "Answer in at most two hundred words. Put the number of the source in square brackets after what it supports, like [1]."
+
+
+def firm_notes(found: list[Note]) -> str:
+    return "\n".join(f"[{i}] {n.title} (note approved by the firm): {n.text[:900]}" for i, n in enumerate(found, 1) if n.authority == "approved")
+
+
+def sourced(answer: str, found: list[Note]) -> tuple[str, bool]:
+    """The answer with its sources written under it, and whether it cites one of them. Whatever the model claims, a number that stands
+    for no source is taken out, and a standard it names from memory is shown with its real title, so a wrong one is seen."""
+    marks = {int(n) for run in re.findall(r"\[(?:sources?\s*)?(\d+(?:\s*[,;&]\s*\d+)*)\]", answer, re.I) for n in re.findall(r"\d+", run)}
+    answer = re.sub(r"\s*\[(?:source\s*)?(\d+)\]", lambda m: m.group(0) if 1 <= int(m.group(1)) <= len(found) else "", answer, flags=re.I).rstrip()
+    names = named(answer)
+    cited = [i for i, n in enumerate(found, 1) if i in marks or set(n.called) & set(names)]
+    lines = [f"[{i}] {found[i - 1].title}" + (f" ({found[i - 1].source})" if found[i - 1].source else "") for i in cited]
+    known = {ref: n for n in (*_audit(), *_accounting()) for ref in n.called}
+    covered = {ref for i in cited for ref in found[i - 1].called}
+    others = [known[ref].title for ref in names if ref in known and ref not in covered]
+    unknown = [ref.upper() if " as" not in ref else "Ind AS" + ref[6:] for ref in names if ref not in known]
+    out = answer
+    if cited:
+        out += "\n\n**Sources**\n" + "\n".join(f"- {line}" for line in lines)
+        if any(found[i - 1].authority == "standard" for i in cited):
+            out += "\n\nThe library holds only the number and title of a standard. What is said about its content is the model's general knowledge, so read the standard itself."
+    elif found:                                          # the library has something to say, even when the model does not
+        out += "\n\n**Sources the library holds on this subject** (the answer itself cites none of them)\n" + \
+            "\n".join(f"- {n.title}" + (f" ({n.source})" if n.source else "") for n in found) + \
+            "\n\nThe answer is the model's general knowledge, so check it against them before you rely on it."
+    else:
+        out += ("" if NO_SOURCE.casefold() in answer.casefold() else f"\n\n**{NO_SOURCE}** in the program's library for this answer.") + \
+            "\n\nThis is the model's general knowledge, so check it before you rely on it."
+    if others:
+        out += "\n\nAlso named, with the real title so you can see whether it fits: " + "; ".join(dict.fromkeys(others)) + "."
+    if unknown:
+        out += f"\n\nNot in the program's list of standards, so check that it exists: {', '.join(unknown)}."
+    return out, bool(cited)

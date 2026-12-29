@@ -160,12 +160,15 @@ def write(path: Path, context: dict[str, Any], results: dict[str, AgentResult], 
         _widths(ws, [20, 40, 30, 8, 90])
 
     # ---- standards
-    if standards and standards.output.get("standards"):
+    if standards and (standards.output.get("standards") or standards.output.get("audit")):
         ws = wb.create_sheet("Standards")
         _header(ws, 1, ["Area", "Topic", "Standard", "Source"])
-        for i, s in enumerate(standards.output["standards"], 2):
-            ws.cell(i, 1, s["area"]); ws.cell(i, 2, s["topic"]); ws.cell(i, 3, s["standard"]); ws.cell(i, 4, s["source"])
-        ws.cell(len(standards.output["standards"]) + 3, 1, standards.output["caveat"])
+        named = [(s["area"], s["topic"], s["standard"], s["source"]) for s in standards.output["standards"]]
+        named += [(a["area"], a["title"], a["reference"], a["source"]) for a in standards.output.get("audit") or []]
+        for i, about in enumerate(named, 2):
+            for c, value in enumerate(about, 1):
+                ws.cell(i, c, value)
+        ws.cell(len(named) + 3, 1, standards.output["caveat"])
         _widths(ws, [40, 40, 16, 70])
 
     # ---- findings

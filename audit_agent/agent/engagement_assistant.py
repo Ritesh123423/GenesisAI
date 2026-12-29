@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import uuid
@@ -23,8 +24,9 @@ from typing import Any, Callable
 from audit_agent.agent import answering, completion, context_budget, data_tools, events, orchestrator, retrieval, task_router
 from audit_agent.agent import capabilities, chat_inputs, learning, paper_corrections, planned_work
 from audit_agent.finance import chat as finance_chat
-from audit_agent.genesis import gateway
+from audit_agent.genesis import gateway, knowledge
 from audit_agent.data import planner as data_planner
+from audit_agent.agent.knowledge import KnowledgeStore, telling
 from audit_agent.agent.loop import AuditAgent
 from audit_agent.agent.ollama_client import OllamaError
 from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
@@ -1046,6 +1048,9 @@ class EngagementAssistantService:
             return
         if self._run_checks(prepared, prompt, references, stream, partly=True):
             return
+        if prepared.task_mode == "document_inspection" and not prepared.inventory and not self._OF_A_FILE.search(prompt) and self._sources(prepared, prompt):
+            self._run_general_turn(prepared, prompt, references, stream)     # "what does CARO clause vii ask for?" is about no file
+            return
         if prepared.task_mode == "document_inspection":
             selected = [row for row in prepared.inventory if str(row.get("id")) in set(prepared.turn_evidence_ids)]
             def read_as(row: dict[str, Any]) -> str:
@@ -1340,7 +1345,6 @@ class EngagementAssistantService:
 
     def _run_assignment(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]], stream: events.EventStream) -> bool:
         """Work an unfamiliar assignment through. False (nothing said yet) when no step of it could be done."""
-        from audit_agent.agent.knowledge import KnowledgeStore
         from audit_agent.genesis import mind
         from audit_agent.output import model as output_model
 
@@ -1955,6 +1959,26 @@ class EngagementAssistantService:
         style = re.sub(r"\s*Engagement context:.*$", "", prepared.preferences, flags=re.S).strip()
         return prompt.strip() + (f"\n\nResponse style: {style}" if style else "")
 
+    _OF_A_FILE = re.compile(r"\b(?:(?:this|these|yeh?|inn?|above)\s+(?:\w+\s+)?|is\s+)(?:files?|sheets?|documents?|pdfs?|workbooks?|ledgers?|registers?|statements?|"
+                            r"agreements?|scans?|images?|zip|folder)\b|\b(?:attached|uploaded|enclosed)\b", re.I)
+
+    def _sources(self, prepared: PreparedTurn, prompt: str) -> list[knowledge.Note] | None:
+        """What the library holds on a question without a file; None when the message asks nothing a source could answer:
+        a greeting, or work that waits for its files."""
+        words = telling(re.sub(r"\bgood\s+(?:morning|afternoon|evening|day)\b", "", prompt, flags=re.I))
+        if not words or asked.keys(prompt) and not completion.wants_to_know(prompt):
+            return None
+        question = prompt
+        if len(words) <= 3 and self._FOLLOW_UP.search(prompt):     # "and for a private company?"
+            earlier = [str(m.get("content") or "") for m in prepared.agent.messages if m.get("role") == "user"]
+            question = f"{prompt}\n{earlier[-1].split(chr(10))[0][:300]}" if earlier else prompt
+        path = self.lessons.path.parent / "knowledge.sqlite3" if getattr(self.lessons, "path", None) else None
+        try:
+            store = KnowledgeStore(path) if path and path.exists() else None
+            return knowledge.passages(question, store=store, engagement_id=str(prepared.engagement_id))
+        except (OSError, sqlite3.Error):                 # a damaged store takes away the firm's notes, not the answer
+            return knowledge.passages(question)
+
     def _run_general_turn(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
                           stream: events.EventStream) -> None:
         inventory_text = "\n".join(
@@ -1987,6 +2011,16 @@ class EngagementAssistantService:
             (f"\n\nResponse style: {prepared.preferences}" if prepared.preferences else "") +
             "\n\nUser request: " + prompt.strip()
         ) if prepared.inventory else self._bare_question(prepared, prompt)
+        sources = None if prepared.inventory else self._sources(prepared, prompt)
+        system = str(prepared.agent.messages[0].get("content") or "")
+        if sources is not None:                          # for this question only: the next one gets sources of its own
+            prepared.agent.client.instruction = SESSION_PROMPT + "\n\n" + knowledge.instruction(sources)
+            prepared.agent.messages[0] = {"role": "system", "content": prepared.agent.client.instruction}
+            if sources:
+                user_message = f"{user_message}\n\n{knowledge.REMINDER}"
+            firm = knowledge.firm_notes(sources)
+            if firm:                                     # the firm's own notes stay on this computer, and out of the next question
+                user_message, prepared.agent.client.confidential = f"{user_message}\n\n{firm}", True
 
         used: set[str] = set()
 
@@ -1996,7 +2030,16 @@ class EngagementAssistantService:
             stream.publish(event, _scrub(payload, prepared.workspace.parent))
 
         try:
-            answer = prepared.agent.run_turn(user_message, on_event=on_agent_event)
+            try:
+                answer = prepared.agent.run_turn(user_message, on_event=on_agent_event)
+            finally:
+                prepared.agent.messages[0] = {"role": "system", "content": system}
+                for said in prepared.agent.messages:
+                    if sources and said.get("content") == user_message:
+                        said["content"] = self._bare_question(prepared, prompt)
+            supported = True
+            if sources is not None:
+                answer, supported = knowledge.sourced(answer, sources)
             by = prepared.agent.client.answered_by
             if by not in ("", "ollama"):
                 answer += f"\n\n_Answered by {by}, the external provider you switched on. Your question was sent to it with names and identity numbers left out, and no file._"
@@ -2026,9 +2069,12 @@ class EngagementAssistantService:
                                  "message": "Some content was shortened to fit the model.", "evidence_id": None})
             warnings += [{"code": "document_not_reviewed", "message": f"{row['filename']} was not reviewed.",
                           "evidence_id": row["evidence_id"]} for row in omitted]
+            if not supported:
+                warnings.append({"code": "no_source", "evidence_id": None, "message": "The answer does not cite the sources the library holds on this subject." if sources
+                                 else f"{knowledge.NO_SOURCE} in the program's library for this answer."})
             final_payload = {
                 "content": _scrub(answer, prepared.workspace.parent), "session_id": prepared.session_id,
-                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED",
+                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported else "COMPLETED_WITH_WARNINGS",
                 "evidence_references": references,
                 "context_truncated": shortened or any(row.get("context_truncated") for row in prepared.inventory),
                 "coverage": {"complete": not coverage_rows, "documents": coverage_rows},

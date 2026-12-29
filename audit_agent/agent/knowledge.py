@@ -9,6 +9,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# Words of a question that say nothing about its subject, in English and in Hinglish.
+STOPWORDS = frozenset("""
+a about above after again all also am an and any are as at be been before being below between both but by calculate calculated can cannot could did do does doing done
+decide define definition describe discuss during each every explain few for from further get give given had has have having he her here him his how i if in into is it its just kindly know let like
+make many may me mean means might more most much must my need no not now of on once only or other our out over please pls put same shall she should
+show so some such tell than that the their them then there these they this those through to too under until up us use very want was we were what when
+where which while who whom whose why will with would yes you your hello hey namaste ok okay thank thanks welcome
+aap aur bata batao bataiye bhi chahiye de do ek hai hain ham hamein hi ho hoga hona hota hote hoti hum hume ismein iska iske iski isme jab jaise
+ka kab kaise kar karna karne kare karein karo karta karte kaun kaunsa kaunse kaunsi ke ki kis kisi kitna kitne kitni ko koi kya kyu kyun liye main matlab mein mera mere
+mujhe na nahi ne padega padta par pe pehle samjhao se tha the ti to toh tum uska uske uski unka wala wale woh ya yah ye yeh
+""".split())
+
+
+def telling(text: str) -> list[str]:
+    """The words of a question that say what it is about, each once, as they were written."""
+    words = (w.strip(".,;:!?()[]{}\"'“”‘’…-") for w in str(text or "").split())
+    return [w for w in dict.fromkeys(words) if w and w.casefold() not in STOPWORDS]
+
+
 STATUSES = {"PENDING", "APPROVED", "REJECTED", "DEPRECATED"}
 SCOPES = {"GENERAL", "ENGAGEMENT"}
 
@@ -96,14 +115,15 @@ class KnowledgeStore:
              engagement_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as db:
             params: list[Any] = []
+            best = ""
             if query.strip():
                 # Quote tokens to avoid exposing FTS operators as syntax errors.
-                terms = [t.replace('"','') for t in query.split() if t.strip('"')]
-                if terms:
-                    match = " OR ".join('"'+t+'"' for t in terms)
-                    sql="SELECT k.* FROM knowledge_fts f JOIN knowledge_records k ON k.id=f.record_id WHERE knowledge_fts MATCH ?"
-                    params.append(match)
-                else: sql="SELECT k.* FROM knowledge_records k WHERE 1=1"
+                terms = [t.replace('"', '') for t in telling(query) if any(c.isalnum() for c in t)]
+                if not terms:
+                    return []                        # nothing but "what is the": no record is about that
+                sql = "SELECT k.* FROM knowledge_fts f JOIN knowledge_records k ON k.id=f.record_id WHERE knowledge_fts MATCH ?"
+                params.append(" OR ".join('"' + t + '"' for t in terms))
+                best = "bm25(knowledge_fts), "       # the smaller, the better the match
             else: sql="SELECT k.* FROM knowledge_records k WHERE 1=1"
             for col,val in (("category",category),("status",status.upper()),("scope",scope.upper())):
                 if val: sql += f" AND k.{col}=?"; params.append(val)
@@ -111,7 +131,7 @@ class KnowledgeStore:
                 sql += " AND (k.scope='GENERAL' OR (k.scope='ENGAGEMENT' AND k.engagement_id=?))"; params.append(engagement_id)
             elif scope.upper() != "ENGAGEMENT":
                 sql += " AND k.scope='GENERAL'"
-            sql += " ORDER BY CASE k.status WHEN 'APPROVED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END, k.updated_at DESC LIMIT ?"
+            sql += " ORDER BY " + best + "CASE k.status WHEN 'APPROVED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END, k.updated_at DESC LIMIT ?"
             params.append(max(1,min(int(limit),500)))
             return [self._record(r) for r in db.execute(sql,params).fetchall()]
 

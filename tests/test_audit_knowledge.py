@@ -1,0 +1,224 @@
+"""What the library knows about auditing, how it finds it, and that an answer without a file cites it or says that nothing was found."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).parent)]
+import test_phase_a as base  # noqa: E402
+from test_one_brain_path import Paths  # noqa: E402
+from test_planner import PAGE  # noqa: E402
+
+from audit_agent.agent.knowledge import KnowledgeStore  # noqa: E402
+from audit_agent.agent.rag import LocalAuditRAG, bm25  # noqa: E402
+from audit_agent.genesis import agents, gateway, knowledge  # noqa: E402
+from audit_agent.genesis.contracts import AgentResult, Finding, Status, TaskContract  # noqa: E402
+
+
+def titles(question, **more):
+    return [n.title for n in knowledge.passages(question, **more)]
+
+
+class Catalogue(unittest.TestCase):
+    def test_it_holds_what_was_asked_for(self):
+        entries = knowledge.CATALOGUE["audit"]["entries"]
+        have = {e["called"] for e in entries}
+        want = {f"sa {n}" for n in (200, 210, 230, 240, 250, 300, 315, 320, 330, 450, 500, 505, 520, 530, 540, 550, 560, 570, 580, 600, 610, 620, 700, 701, 705, 706, 710, 720)}
+        want |= {f"caro {n}" for n in range(1, 22)} | {f"division {n}" for n in (1, 2, 3)} | {f"section {n}" for n in (128, 129, 134, 139, 143, 147, 177, 186, 188)}
+        self.assertEqual(want - have, set())
+        self.assertEqual(len(have), len(entries))
+
+    def test_it_holds_titles_and_no_text_of_a_standard(self):
+        for e in knowledge.CATALOGUE["audit"]["entries"]:
+            self.assertLessEqual(set(e), {"reference", "title", "words", "body", "called", "areas"})
+            self.assertLess(len(e["title"].split()), 26, e["reference"])
+            self.assertIn(e["body"], knowledge.CATALOGUE["audit"]["issuers"])
+
+
+class Search(unittest.TestCase):
+    def test_a_subject_finds_its_standard(self):
+        for question, want in (("going concern", "SA 570"), ("What is going concern?", "SA 570"), ("going concern kya hota hai", "SA 570"), ("materiality kaise nikalte hain", "SA 320"),
+                               ("When should I send balance confirmation letters to debtors?", "SA 505"), ("sample size kaise decide kare", "SA 530"),
+                               ("difference between qualified and adverse opinion", "SA 705"), ("who appoints the first auditor?", "section 139"),
+                               ("What if the client refuses to sign the representation letter?", "SA 580"), ("Can I rely on the valuation done by the client's valuer?", "SA 620"),
+                               ("how many years can an audit firm audit the same company", "section 139"), ("CSR ka unspent paisa report karna padta hai kya", "clause (xx)"),
+                               ("My client is a private company with turnover of 40 crore and they have not deposited PF for 8 months, what should I report?", "clause (vii)"),
+                               ("PF not deposited for 8 months", "clause (vii)"), ("how do I account for a lease", "Ind AS 116")):
+            self.assertIn(want, (titles(question) or ["nothing"])[0], question)
+
+    def test_a_clause_is_found_however_it_is_written(self):
+        for question in ("CARO clause vii", "clause (vii) of CARO", "caro 3(vii)", "CARO 2020 para 3 clause (vii)(a)", "CARO 2020, paragraph 3, clause 7", "caro cl. vii me kya aata hai"):
+            self.assertIn("Statutory dues", (titles(question) or ["nothing"])[0], question)
+
+    def test_a_number_finds_its_standard(self):
+        for question, want in (("What is SA 570?", ["sa 570"]), ("sa-505 and 530", ["sa 505", "sa 530"]), ("SA 700, 705 & 706", ["sa 700", "sa 705", "sa 706"]), ("Ind AS 116 vs IFRS 16", ["ind as 116", "ifrs 16"]),
+                               ("AS 2 stock", ["as 2"]), ("sections 186 and 188", ["section 186", "section 188"]), ("Division II of Schedule III", ["division 2"]), ("clause (xxi) of CARO", ["caro 21"])):
+            self.assertEqual(knowledge.named(question), want, question)
+
+    def test_what_is_no_reference_is_not_taken_for_one(self):
+        for text in ("as 5 of them left", "section 143 of the income tax act", "section 194C TDS", "clause 7 of the agreement", "can I use CARO here", "invoice 570"):
+            self.assertEqual(knowledge.named(text), [], text)
+
+    def test_what_the_library_does_not_hold_finds_nothing(self):
+        for question in ("What is the capital of France?", "what is the population of India", "how do I open a bank account", "how do I share a file with my team", "cricket score", "hello", "write a polite email to the client asking for bank statements", "section 143 of the income tax act"):
+            self.assertEqual(titles(question), [], question)
+
+
+class Ranking(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.store = KnowledgeStore(self.home / "k.sqlite3")
+
+    def add(self, title, content, **more):
+        return self.store.create(title=title, content=content, status="APPROVED", **more)
+
+    def test_a_record_that_shares_one_common_word_comes_after_a_playbook_that_shares_three(self):
+        self.add("Audit tea fund", "The audit team keeps a tea fund.")
+        (self.home / "kb").mkdir()
+        (self.home / "kb" / "goods.md").write_text("Match each purchase invoice with its goods receipt.", encoding="utf-8")
+        hits = LocalAuditRAG(self.home / "kb", self.home / "k.sqlite3").retrieve("How to audit a purchase invoice against the goods receipt?", top_k=8)
+        order = [h["source"] for h in hits]
+        self.assertLess(order.index("goods.md"), next(i for i, s in enumerate(order) if s.startswith("knowledge:")), order)
+        self.assertEqual([h["score"] for h in hits], sorted((h["score"] for h in hits), reverse=True))
+        self.assertTrue(all(0 < h["score"] < 1 for h in hits))
+
+    def test_a_record_that_answers_the_question_comes_before_the_playbooks(self):
+        good = self.add("Purchase invoice without goods receipt", "Ask the store for the goods receipt note of the purchase invoice.")
+        hits = LocalAuditRAG(self.home / "kb", self.home / "k.sqlite3").retrieve("purchase invoice without goods receipt")
+        self.assertEqual(hits[0].get("record_id"), good["id"])
+
+    def test_the_best_record_comes_first_not_the_newest(self):
+        best = self.add("Goods receipt", "A goods receipt is matched with the purchase invoice.")
+        for n in range(6):
+            self.add(f"Note {n}", f"Invoice filing, folder {n}.")
+        self.assertEqual(self.store.list(query="what is the purchase invoice goods receipt")[0]["id"], best["id"])
+
+    def test_small_words_find_nothing(self):
+        self.add("Tea", "What is the tea for? It is for you.")
+        self.assertEqual(self.store.list(query="what is it for"), [])
+        self.assertEqual(self.store.list(query="yeh kya hai"), [])
+        self.assertEqual(len(self.store.list(query="what is the tea?")), 1)
+
+    def test_the_score_has_one_scale(self):
+        few, many = bm25("purchase invoice receipt", ["invoice", "purchase invoice receipt"])
+        self.assertTrue(0 < few < many < 1)
+        self.assertEqual(bm25("what is the", ["what is the"]), [0.0])
+
+
+class ForAnAudit(unittest.TestCase):
+    def run_agent(self, framework):
+        context = {"results": {"a": AgentResult("a", "financial_statements", Status.COMPLETED, "", {"framework": {"framework": framework}}),
+                               "b": AgentResult("b", "variance", Status.COMPLETED, "", {}, [Finding("t", "x", area=a) for a in ("Inventories", "Borrowings", "Other expenses")])}}
+        names = {agents.FinancialStatementAgent.name: "a", agents.VarianceAgent.name: "b"}
+        for name, task in names.items():
+            context["results"][task].agent = name
+        return agents.StandardsAgent().run(TaskContract("c", agents.StandardsAgent.name, "standards", depends_on=["a", "b"]), context).output
+
+    def test_the_standards_agent_looks_in_both_sections(self):
+        got = self.run_agent("Ind AS")
+        self.assertIn(("Inventories", "Ind AS 2"), [(s["area"], s["standard"]) for s in got["standards"]])
+        self.assertEqual([(a["area"], a["reference"]) for a in got["audit"]], [("Borrowings", "CARO 2020, paragraph 3, clause (ix)"), ("Inventories", "CARO 2020, paragraph 3, clause (ii)")])
+
+    def test_indian_law_is_not_named_for_another_country(self):
+        self.assertEqual(self.run_agent("NFRS")["audit"], [])
+
+
+class UnderTheAnswer(unittest.TestCase):
+    found = knowledge.passages("going concern")
+
+    def test_a_cited_source_is_written_out(self):
+        for answer in ("The auditor looks twelve months ahead [1].", "SA 570 deals with it.", "It is so [Source 1]."):
+            text, cited = knowledge.sourced(answer, self.found)
+            self.assertTrue(cited, answer)
+            self.assertIn("[1] SA 570 (Revised): Going Concern", text)
+            self.assertNotIn(knowledge.NO_SOURCE, text)
+
+    def test_an_answer_without_one_says_so(self):
+        for answer in ("Paris.", "Paris [1]."):
+            text, cited = knowledge.sourced(answer, [])
+            self.assertEqual((cited, "[1]" in text), (False, False))
+            self.assertIn(knowledge.NO_SOURCE, text)
+        self.assertEqual(knowledge.sourced("No source was found. It is Paris.", [])[0].count(knowledge.NO_SOURCE), 1)
+
+    def test_a_source_the_model_passed_over_is_named_by_the_program(self):
+        for answer in ("It is about the future.", "It is so [7]."):
+            text, cited = knowledge.sourced(answer, self.found)
+            self.assertFalse(cited, answer)
+            self.assertIn("the answer itself cites none of them", text)
+            self.assertIn("SA 570 (Revised): Going Concern", text)
+            self.assertNotIn("[7]", text)
+
+    def test_a_standard_named_from_memory_is_shown_with_its_real_title(self):
+        text, cited = knowledge.sourced("Fraud is dealt with in SA 230 and SA 299.", [])
+        self.assertFalse(cited)
+        self.assertIn("SA 230: Audit Documentation", text)
+        self.assertRegex(text, r"Not in the program's list.*SA 299")
+
+
+class InTheChat(Paths, base.PhaseAServer):
+    allowed = False
+
+    @classmethod
+    def setUpClass(cls):
+        base.PhaseAServer.setUpClass.__func__(cls)
+
+    says = "The auditor looks at least twelve months ahead [1]."
+
+    def ollama(self, url, body=None, headers=None, timeout=5):
+        answer = json.loads(super().ollama(url, body, headers, timeout))
+        return json.dumps({**answer, "message": {"content": self.says}} if body is not None else answer)
+
+    def turn_of(self, prompt, session=None):
+        status, _, data = self.raw("POST", f"/api/engagements/{self.engagement}/assistant/turn", {"prompt": prompt + PAGE, "evidence_ids": [], "session_id": session})
+        self.assertEqual(status, 200)
+        return [json.loads(b.split("\n")[1][6:]) for b in data.decode().split("\n\n") if b.startswith("event: ")][-1]
+
+    def test_a_question_gets_its_sources_and_the_answer_cites_one(self):
+        final = self.turn_of("What does the auditor do about going concern?")
+        self.assertIn("[1] SA 570 (Revised): Going Concern", self.here[-1]["messages"][0]["content"])
+        self.assertIn("**Sources**", final["content"])
+        self.assertEqual(final["status"], "COMPLETED")
+        again = self.turn_of("What is materiality?", final["session_id"])          # the next question has sources of its own
+        self.assertIn("[1] SA 320", self.here[-1]["messages"][0]["content"])
+        self.assertNotIn("SA 570", self.here[-1]["messages"][0]["content"])
+        self.assertIn("SA 320", again["content"])
+
+    def test_an_answer_that_cites_nothing_says_so_and_is_not_plainly_completed(self):
+        self.says = "It is about the future."
+        final = self.turn_of("What does the auditor do about going concern?")
+        self.assertIn("SA 570 (Revised): Going Concern", final["content"])
+        self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", ["no_source"]))
+
+    def test_a_question_that_could_be_about_a_file_is_answered_when_there_is_none(self):
+        for prompt in ("caro clause vii me kya report karna hota hai?", "Which clause of CARO covers loans given?", "List what SA 580 asks for"):
+            self.assertNotEqual(self.turn_of(prompt)["status"], "NEEDS_INPUT", prompt)
+        self.assertEqual(self.turn_of("What is the closing balance in this file?")["status"], "NEEDS_INPUT")
+
+    def test_a_short_follow_up_keeps_its_subject(self):
+        first = self.turn_of("What does the auditor do about going concern?")
+        self.turn_of("and for a small company?", first["session_id"])
+        self.assertIn("SA 570", self.here[-1]["messages"][0]["content"])
+
+    def test_a_greeting_and_work_that_waits_for_files_get_no_sources(self):
+        self.says = "Hello."
+        for prompt in ("hello there", "how are you?", "Good morning!", "Please prepare a bank reconciliation"):
+            final = self.turn_of(prompt)
+            self.assertNotIn(knowledge.NO_SOURCE, final["content"], prompt)
+
+    def test_the_firms_own_approved_note_is_used_here_and_never_sent_out(self):
+        store = KnowledgeStore(self.tmp / "out" / "knowledge.sqlite3")
+        store.create(title="Petty cash limit", content="Our firm asks about petty cash balances above five thousand.", status="APPROVED")
+        policy = gateway.Policy({"outside": True}, {"outside": True})
+        policy.save(self.home / "model_policy.json")
+        final = self.turn_of("What petty cash limit does the firm ask about?")
+        self.assertIn("Our firm asks about petty cash", self.here[-1]["messages"][-1]["content"])
+        self.assertEqual(self.outside.got, [])
+        self.assertIn("[1] Petty cash limit", final["content"])
+        self.turn_of("What does the auditor do about going concern?", final["session_id"])
+        self.assertNotIn("Our firm asks", json.dumps(self.outside.got))
+
+
+if __name__ == "__main__":
+    unittest.main()

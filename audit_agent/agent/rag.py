@@ -1,4 +1,4 @@
-"""Lightweight local RAG (TF-IDF + keyword) over Audit & Reconciliation Playbooks."""
+"""Lightweight local search over the audit playbooks and the approved records, ranked together by BM25."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from audit_agent.agent.knowledge import KnowledgeStore
+from audit_agent.agent.knowledge import KnowledgeStore, telling
 
 DEFAULT_PLAYBOOKS: dict[str, str] = {
     "bank_vs_book_reconciliation.md": (
@@ -44,8 +44,26 @@ def _tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9_]{2,}", text.lower())
 
 
+def bm25(query: str, texts: list[str], k: float = 1.2, b: float = 0.75) -> list[float]:
+    """How well each text answers the query, from 0 (shares no telling word) towards 1 (is full of every one of them).
+    The usual BM25, divided by the most a text could reach with this query, so scores of different kinds of text compare."""
+    docs = [Counter(_tokenize(t)) for t in texts]
+    asked = list(dict.fromkeys(_tokenize(" ".join(telling(query)))))
+    if not docs or not asked:
+        return [0.0] * len(docs)
+    lengths = [sum(d.values()) for d in docs]
+    average = sum(lengths) / len(lengths) or 1.0
+    weight = {}
+    for word in asked:
+        having = sum(1 for d in docs if d[word])
+        weight[word] = math.log(1 + (len(docs) - having + 0.5) / (having + 0.5))
+    most = sum(weight.values()) * (k + 1)
+    return [round(sum(weight[w] * d[w] * (k + 1) / (d[w] + k * (1 - b + b * n / average)) for w in asked if d[w]) / most, 4)
+            for d, n in zip(docs, lengths)]
+
+
 class LocalAuditRAG:
-    """Zero-dependency TF-IDF RAG over markdown/text playbooks and EXPERIENCE.md."""
+    """Zero-dependency search over markdown/text playbooks and the approved records of the knowledge store."""
 
     def __init__(self, knowledge_dir: str | Path = "./knowledge_base", database_path: str | Path | None = None) -> None:
         self.knowledge_dir = Path(knowledge_dir).expanduser().resolve()
@@ -66,44 +84,19 @@ class LocalAuditRAG:
         return chunks
 
     def retrieve(self, query: str, top_k: int = 2, engagement_id: str | None = None) -> list[dict[str, Any]]:
-        chunks = self._load_chunks()
-        if not chunks:
-            return []
-        q_tokens = _tokenize(query)
-        if not q_tokens:
-            return []
-
-        doc_tokens = [_tokenize(c["text"]) for c in chunks]
-        n_docs = len(doc_tokens)
-        df: Counter[str] = Counter()
-        for toks in doc_tokens:
-            for t in set(toks):
-                df[t] += 1
-
-        scored: list[tuple[float, dict[str, str]]] = []
-        for chunk, toks in zip(chunks, doc_tokens):
-            tf = Counter(toks)
-            score = 0.0
-            for qt in q_tokens:
-                if tf[qt] > 0:
-                    idf = math.log((n_docs + 1) / (df[qt] + 1)) + 1.0
-                    score += (tf[qt] / max(len(toks), 1)) * idf
-            if score > 0:
-                scored.append((round(score, 4), chunk))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
-        legacy = [{"source": c["source"], "score": s, "text": c["text"], "status": "LEGACY"}
-                  for s, c in scored[:top_k]]
+        """The best passages for a query, playbooks and approved records ranked on one scale. A record enters only after approval;
+        being approved does not put it before a playbook that answers the question better."""
+        hits: list[dict[str, Any]] = [{"source": c["source"], "text": c["text"], "status": "LEGACY"} for c in self._load_chunks()]
         try:
-            approved = self.knowledge.list(query=query, status="APPROVED", engagement_id=engagement_id, limit=top_k)
+            approved = self.knowledge.list(query=query, status="APPROVED", engagement_id=engagement_id, limit=max(20, top_k))
         except Exception:
             approved = []
-        # Keep legacy playbooks in the established retrieval flow; structured
-        # records enter that flow only after explicit approval.
-        structured = []
-        for record in approved:
-            self.knowledge.log_usage(record["id"], query)
-            structured.append({"source": f"knowledge:{record['id']}", "score": 1.0,
-                               "text": f"[{record['category']}] {record['title']}\n{record['content']}",
-                               "status": record["status"], "record_id": record["id"]})
-        return (structured + legacy)[:top_k]
+        hits += [{"source": f"knowledge:{r['id']}", "text": f"[{r['category']}] {r['title']}\n{r['content']}",
+                  "status": r["status"], "record_id": r["id"]} for r in approved]
+        for hit, score in zip(hits, bm25(query, [h["text"] for h in hits])):
+            hit["score"] = score
+        found = sorted((h for h in hits if h["score"] > 0), key=lambda h: (-h["score"], h["status"] == "LEGACY"))[:top_k]
+        for hit in found:
+            if hit.get("record_id"):
+                self.knowledge.log_usage(hit["record_id"], query)
+        return found

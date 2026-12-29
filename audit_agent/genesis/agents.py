@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import AgentResult, Finding, Status, TaskContract
-from . import fs_intel
+from . import fs_intel, knowledge
 
-CATALOGUE = json.loads((Path(__file__).with_name("standards_catalogue.json")).read_text())
+CATALOGUE = knowledge.CATALOGUE
 
 
 def _dep(context: dict[str, Any], contract: TaskContract, agent: str) -> AgentResult | None:
@@ -161,7 +161,8 @@ class DataAgent(Agent):
 # ---------------------------------------------------------------------------------------------- agent 4
 class StandardsAgent(Agent):
     name = "standards"
-    role = "Names the standard that governs each significant area under the identified framework, with its source."
+    role = ("Names the accounting standard that governs each significant area under the identified framework, and for an audit in India "
+            "the auditing standard, CARO clause and section that bear on it, with their source.")
     capabilities = ("framework-aware standard lookup", "approved knowledge retrieval")
 
     def run(self, contract, context):
@@ -181,7 +182,11 @@ class StandardsAgent(Agent):
                     mapped.append({"area": area, "topic": topic["topic"], "standard": topic[name],
                                    "source": f"{CATALOGUE['frameworks'][name]['issuer']} (number and title only)"})
                     break
-        knowledge = []
+        audit = []
+        if CATALOGUE["frameworks"][name]["jurisdiction"] == CATALOGUE["audit"]["jurisdiction"]:
+            audit = [{"area": area, "reference": note.title.split(": ", 1)[0], "title": note.title.split(": ", 1)[1], "source": note.source}
+                     for area in areas for note in knowledge.references(area)]
+        approved = []
         try:
             from audit_agent.agent.knowledge import KnowledgeStore
             home = context.get("home")
@@ -189,16 +194,16 @@ class StandardsAgent(Agent):
                 store = KnowledgeStore(Path(home) / "knowledge.sqlite3")
                 for area in areas[:10]:
                     for record in store.list(query=area, status="APPROVED")[:2]:
-                        knowledge.append({"area": area, "title": record.get("title"), "id": record.get("id"),
+                        approved.append({"area": area, "title": record.get("title"), "id": record.get("id"),
                                           "version": record.get("version")})
         except Exception:
-            knowledge = []
+            approved = []
         uncertain = fw.get("uncertain")
         status = Status.REQUIRES_REVIEW if uncertain else Status.COMPLETED
         return AgentResult(contract.task_id, self.name, status,
                            f"{len(mapped)} areas matched to {name} standards" + (" (framework uncertain)" if uncertain else ""),
-                           {"framework": name, "standards": mapped, "approved_knowledge": knowledge,
-                            "caveat": CATALOGUE["_about"]})
+                           {"framework": name, "standards": mapped, "audit": audit, "approved_knowledge": approved,
+                            "caveat": CATALOGUE["_about"] + (" " + CATALOGUE["audit"]["_about"] if audit else "")})
 
 
 # ---------------------------------------------------------------------------------------------- agent 6
