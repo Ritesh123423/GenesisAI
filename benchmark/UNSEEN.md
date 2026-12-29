@@ -1,0 +1,47 @@
+# 30 unseen requests
+
+Every request was asked once, in the order below, of the finished program with the local model `qwen2.5-coder:7b` on the 16 GB Mac.
+The requests stand in this file only; a test fails when one of them appears in the code of the application.
+The files are made up by `benchmark/unseen_files.py`, which also works out the right figures from its own lists, without any code of the application.
+`benchmark/unseen.py` asks the requests and holds the workbooks against those figures. "↳" is a further message in the chat of the request above it.
+
+## The score of the first try
+
+**8 right, 10 partly right, 12 wrong.** Three replies said Completed although something was missing (12, 20, 23).
+
+- right: every figure and every row, the formatting as asked, and a status that is true
+- partly: the figures are right, but a part is missing or the status is not true
+- wrong: the table does not answer the request, or there is none
+
+| No. | File | Request | First try | What came out |
+|---|---|---|---|---|
+| 1 | rent_register.xlsx | landlord wise kitna rent diya aur kitna TDS kata, ek sheet me nikalo. heading navy blue, uske text white me | right | 4 landlords, both totals agree, navy header with white text |
+| 2 | ↳ | TDS 10 percent katna tha. expected TDS aur short deduction ke do column aur jod do | wrong | no table after 4 tries; said so, workbook left as it was |
+| 3 | rent_register.xlsx | Which leases run out before 30 September 2026? List the property with its end date and put borders around every cell. | right | the 4 leases, borders on every cell |
+| 4 | purchase_bills.csv | supplier wise net amount, GST aur abhi kitna dena baaki hai, jiska sabse zyada baaki ho wo pehle aaye | right | 6 suppliers in the right order, balance due right |
+| 5 | purchase_bills.csv | Give me the bills over Rs 2,00,000 gross on which nothing has been paid yet. Name the sheet Unpaid bills. | partly | the 4 right bills on the sheet “Unpaid bills”, but the reply calls words of the request unanswered |
+| 6 | ↳ | font Arial kar do aur amounts lakh wale comma ke saath dikhao | partly | Arial and lakh commas are there, but the reply says one of them is not |
+| 7 | purchase_bills.csv | spend by nature and each one's share of the total, with a bar chart | right | 5 natures, shares and bar chart |
+| 8 | purchase_bills.csv | क्या कोई बिल दो बार दर्ज हुआ है? उनकी सूची बनाओ | wrong | lists 42 bills instead of the 4 double entries; Partial |
+| 9 | travel_claims.xlsx | Team-wise claimed against passed, and how much was disallowed. Make the total row bold with a grey background. | right | 3 teams, disallowed amounts, bold grey total |
+| 10 | travel_claims.xlsx | jin claims pe kisi ne approve nahi kiya unki list chahiye | wrong | tested “Passed = 0” instead of the empty approver and says no such claim exists; there are 8 |
+| 11 | travel_claims.xlsx | I need passed amounts per staff member with the months running across the top | wrong | only April and May of 12 months |
+| 12 | travel_claims.xlsx | हर कर्मचारी ने कुल कितना दावा किया और कितना पास हुआ, हेडर नारंगी रंग का रखो | partly | figures right, header red instead of orange, and the reply says Completed |
+| 13 | loan_balances.xlsb | Borrowings ka working paper banao: opening, drawn, repaid, closing as per client, closing recomputed aur difference. header dark blue | partly | balances and header right; closing recomputed and its difference are missing, and the reply does not say so |
+| 14 | ↳ | bank confirmation aur auditor initials ke khaali column bhi chahiye | right | both empty columns added |
+| 15 | ↳ | Canara Bank closing should be 18,40,000 | right | figure corrected, total and interest followed, log kept |
+| 16 | loan_balances.xlsb | work out one year's interest for each lender on the average of opening and closing balance at the given rate | partly | all 5 interest figures right, but the reply calls the average not confirmed |
+| 17 | stock_take.xlsx | Match the book stock with the physical count and show me the shortage or excess for each item in quantity and in value | partly | all 12 items right, but the reply calls two columns not confirmed |
+| 18 | ↳ | sirf wahi items rakho jinme farak hai, header peela kar do | partly | the 4 items and the yellow header right, with the same false warnings |
+| 19 | stock_take.xlsx | godown ke hisaab se stock ki value, neeche grand total, sheet ka naam Stock Summary | wrong | one row per item instead of per godown |
+| 20 | two_year_tb.xlsx | Compare both years ledger by ledger, change in amount and in percent, and mark whatever moved by more than 25% | partly | both years and both changes right; the mark for more than 25% is left empty, and the reply says Completed |
+| 21 | two_year_tb.xlsx | head wise total dono saal ka, rupees in lakhs me | partly | all 5 totals right in lakhs, but the reply says the lakhs are missing |
+| 22 | two_year_tb.xlsx | the five biggest ledgers this year, whichever side they are on | wrong | 2 of the 5 biggest ledgers |
+| 23 | two_year_tb.xlsx | sirf expenses ka lead schedule chahiye dono saal ke saath, W/P ref aur remarks blank chhodna | wrong | one line for all expenses instead of 9 ledgers, and the reply says Completed |
+| 24 | statutory_payments.csv | kaunse statutory dues late jama hue aur kitne din ki deri hui | wrong | counts the days to the year end for all 36 payments |
+| 25 | statutory_payments.csv | Month by month, PF in one column and ESI in the next | right | 12 months, both columns |
+| 26 | statutory_payments.csv | अभी तक किन महीनों का पैसा जमा नहीं हुआ है? | wrong | lists every month instead of the 2 open payments |
+| 27 | sales_two_branches.xlsx | dono branch ki sales ek saath jodo aur customer wise total do, branch ka column bhi ho | partly | all figures of both branches right, but the reply calls the South column not confirmed |
+| 28 | sales_two_branches.xlsx | See if quantity times rate gives the value on every invoice and list the ones where it does not | wrong | no table after 4 tries; said so |
+| 29 | sales_two_branches.xlsx | mahine ke hisaab se North aur South ki sales side by side, header freeze kar do | wrong | 4 invoices instead of 12 months |
+| 30 | insurance_policies.csv | 31 March 2026 ko kitna premium prepaid hai, har policy ka hisaab dikhao | wrong | shows the premium used up, not the part paid in advance |

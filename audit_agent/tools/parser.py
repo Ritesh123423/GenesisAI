@@ -267,7 +267,8 @@ def _heading_row(rows: list[tuple[Any, ...]]) -> int | None:
     for at, row in enumerate(rows[:50]):
         cells = [v for v in row if v not in (None, "")]
         words = [str(v).strip().casefold() for v in cells if isinstance(v, str) and re.search(r"[^\W\d_]", v)]
-        if len(cells) < 3 or len(words) < len(cells) or len(set(words)) < len(words):
+        years = [v for v in cells if hasattr(v, "year") or re.fullmatch(r"(?:\d{1,2}[-./]\d{1,2}[-./])?(?:19|20)\d\d(?:\s*[-/]\s*\d\d(?:\d\d)?)?", str(v).strip())]      # "31-03-2026", 2025, "2025-26"
+        if len(cells) < 3 or not words or len(words) + len(years) < len(cells) or len(set(words)) < len(words) or len(set(map(str, years))) < len(years):
             continue
         under = [r for r in rows[at + 1:at + 6] if any(v not in (None, "") for v in r)]
         if under and all(sum(v not in (None, "") for v in r) >= 2 for r in under[:1]) and any(not isinstance(v, (str, bool, type(None))) for r in under for v in r):
