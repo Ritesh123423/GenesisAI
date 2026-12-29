@@ -43,6 +43,32 @@ def test_a_check_without_a_result_failed_and_a_blocked_one_is_no_pass(tmp_path, 
     assert build(tmp_path, monkeypatch, run="4")[1]["headline"] == "Passed: 9 passed"
 
 
+def test_tests_on_linux_stand_in_for_a_mac_and_say_what_they_could_not_do(tmp_path, monkeypatch):
+    linux = {"status": "Passed", "summary": "700 passed, 0 failed, 60 blocked, in 58 files", "counts": {"passed": 700, "failed": 0, "blocked": 60},
+             "blocked": [{"test": f"tests/a.py::t{n}", "reason": "needs the macOS sandbox, which this computer does not have"} for n in range(50)] + [{"test": "tests/b.py::t", "reason": "needs the local model"}] * 10}
+    spare = tmp_path / "linux"
+    spare.mkdir()
+    (spare / "tests.json").write_text(json.dumps(linux))
+    without = results(tmp_path / "mac", tests=None)
+    found = report.collect(without, spare)["tests"]
+    assert found["status"] == "Warning" and "on Linux, without a Mac" in found["summary"] and "50 of the blocked ones need a Mac" in found["summary"]
+    assert report.collect(without)["tests"]["status"] == "Failed" and report.collect(without, tmp_path / "none")["tests"]["status"] == "Failed"
+    (spare / "tests.json").write_text(json.dumps({**linux, "status": "Failed"}))
+    assert report.collect(without, spare)["tests"]["status"] == "Failed"
+    assert report.collect(results(tmp_path / "both"), spare)["tests"]["status"] == "Passed"                  # the Mac's own result is the one that counts
+
+
+@pytest.mark.needs(f"file:{WORKFLOW}")
+def test_the_tests_move_to_linux_only_when_no_mac_is_free():
+    text = (ROOT / WORKFLOW).read_text().split("\njobs:\n")[1]
+    jobs = dict(zip(re.findall(r"^  ([\w-]+):$", text, re.M), re.split(r"^  [\w-]+:\n", text, flags=re.M)[1:]))
+    mac, linux = (re.sub(r"\n+(?:  #.*\n?)*\Z", "", jobs[k]) for k in ("tests-mac", "tests-linux"))
+    assert "runs-on: macos-latest" in mac and "runs-on: ubuntu-latest" in linux
+    assert "needs.free-mac.outputs.free != 'yes'" in linux and '.name == "Tests on a Mac"' in jobs["free-mac"] and "name: Tests on a Mac\n" in mac
+    assert mac.split("    steps:\n")[1].replace("result-tests", "") == linux.split("    steps:\n")[1].replace("linux-tests", ""), "the two jobs must do the same"
+    assert "needs: [plan, tests-mac, free-mac, tests-linux," in jobs["report"] and "--spare linux-results" in jobs["report"]
+
+
 def test_the_history_shows_what_changed_and_a_second_try_of_one_run_is_not_counted_twice(tmp_path, monkeypatch):
     build(tmp_path, monkeypatch)
     broken = {"status": "Failed", "summary": "1 failed", "failed": ["tests/a.py::test_x"], "details": ["tests/a.py::test_x: 1 != 2"]}

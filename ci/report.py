@@ -36,12 +36,21 @@ def block(lines: list[str], most: int) -> list[str]:
     return ["```text", *shown, *([f"... and {len(lines) - most} more, in the attached report"] if len(lines) > most else []), "```"]
 
 
-def collect(folder: Path) -> dict[str, dict]:
-    """Every expected check has a line. One that left no result failed; it is never left out or taken as passed."""
+def collect(folder: Path, spare: Path | None = None) -> dict[str, dict]:
+    """Every expected check has a line. One that left no result failed; it is never left out or taken as passed.
+
+    ``spare`` holds what ran on Linux because no Mac was free. It counts where the Mac left nothing, and says what a Mac still has to do."""
     found = {}
     for name in EXPECTED:
         try:
-            r = json.loads((folder / f"{name}.json").read_text())
+            file = folder / f"{name}.json"
+            on_linux = not file.exists() and spare is not None and (spare / f"{name}.json").exists()
+            r = json.loads(((spare if on_linux and spare else folder) / f"{name}.json").read_text())
+            if on_linux and name == "tests":
+                waiting = sum("macOS" in t["reason"] for t in r.get("blocked") or [])
+                r["summary"] = f"on Linux, without a Mac: {r['summary']}; {waiting} of the blocked ones need a Mac"
+                if waiting and r["status"] == "Passed":
+                    r["status"] = "Warning"
             if r["status"] not in STATUSES:
                 raise ValueError(f"unknown status {r['status']}")
             found[name] = r
@@ -104,9 +113,9 @@ def write(checks: dict[str, dict], now: dict, history: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
-def build(results: Path, history_file: Path, out: Path) -> None:
+def build(results: Path, history_file: Path, out: Path, spare: Path | None = None) -> None:
     env = os.environ.get
-    checks = collect(results)
+    checks = collect(results, spare)
     time = dt.datetime.now(dt.timezone.utc)
     server, repo, run_id = env("GITHUB_SERVER_URL", "https://github.com"), env("GITHUB_REPOSITORY", ""), env("GITHUB_RUN_ID", "")
     now = {"date": time.astimezone(ZONE).date().isoformat(), "time": time.isoformat(timespec="seconds"), "run": run_id or "local",
@@ -158,8 +167,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["build", "publish"])
     ap.add_argument("--results", type=Path, default=Path("check-results"))
+    ap.add_argument("--spare", type=Path, default=None, help="results of the tests that ran on Linux because no Mac was free")
     ap.add_argument("--history", type=Path, default=Path("check-history/runs.json"))
     ap.add_argument("--out", type=Path, default=Path("check-report"))
     ap.add_argument("--artifact", default="")
     a = ap.parse_args()
-    build(a.results, a.history, a.out) if a.what == "build" else publish(a.out, a.artifact)
+    build(a.results, a.history, a.out, a.spare) if a.what == "build" else publish(a.out, a.artifact)

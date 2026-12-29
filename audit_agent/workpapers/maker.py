@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 from openpyxl import load_workbook
 
+from audit_agent import firm
 from audit_agent.agent.context_budget import estimate_tokens, fit_lines
 from audit_agent.genesis import gateway, sandbox
 from audit_agent.genesis.gateway import RESERVE_GB, SHARE_OF_RAM, need_gb as _need_gb
@@ -298,8 +299,7 @@ def _add_procedures(path: Path | None, found: list, data: Inputs, placed: dict |
 
 def write_procedures(b: Any, found: list, data: Inputs, placed: dict | None = None) -> None:
     """The sheet "Procedures" as the first of the workbook ``b`` (wp.Book); ``placed`` notes where each row went."""
-    b.new_sheet("Procedures", ["K G Somani & Co LLP", "Chartered Accountants", data.client, data.period,
-                               "Audit procedures performed on the files provided"], first=True)
+    b.new_sheet("Procedures", [*firm.heading(), data.client, data.period, "Audit procedures performed on the files provided"], first=True)
     for p in found:
         first, _ = b.procedure(p)
         if placed is not None:
@@ -349,7 +349,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
 
     started_all = time.time()
     outcome = Outcome()
-    house_format = (HERE / "house_format.md").read_text(encoding="utf-8") if house_format is None else house_format
+    house_format = (HERE / "house_format.md").read_text(encoding="utf-8").replace("{firm}", firm.heading()[0]).replace("{what_it_is}", firm.heading()[1]) if house_format is None else house_format
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
         (folder / "inputs").mkdir()
@@ -423,7 +423,7 @@ def make(request: str, files: list[tuple[Path, str]], house_format: str | None =
                     "listings and columns INPUTS shows; do not call data.statement. A listing gives no previous year and no "
                     "figure per financial statements, so leave out the trend analysis and the comparison with the financial "
                     "statements. Do not copy every record into the working paper: show totals, splits and the largest items.")
-        system = SYSTEM.format(guide=wp.guide(bool(data.statements)))
+        system = SYSTEM.format(guide=wp.guide(bool(data.statements), firm.heading()))
         messages = _turns(system, context, ask)
         best, last_error = None, None
         model, why = choose_model()

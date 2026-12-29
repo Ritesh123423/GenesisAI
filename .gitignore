@@ -34,6 +34,9 @@ audit_output/
 .env.*
 !.env.example
 
+# The name of the firm that uses the program (audit_agent/firm.py)
+firm.json
+
 # Client workbooks
 sample_audit_data/
 

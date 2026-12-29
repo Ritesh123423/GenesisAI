@@ -312,7 +312,7 @@ class LayoutCheckTests(ReaderTests):
         path = self.folder / "out.xlsx"
         book = Workbook()
         sheet = book.active
-        for line in (["K G Somani & Co LLP"], ["Client Name"], ["Audit Period"], []):
+        for line in (["A B Sample & Co LLP"], ["Client Name"], ["Audit Period"], []):
             sheet.append(line)
         sheet.append(["Particulars", "Per FS", "Per listing", "Variance"])
         sheet.append(["Trade receivables", 120.5, 120.5, "=120.5-120.5"])

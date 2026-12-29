@@ -27,6 +27,7 @@ from audit_agent.genesis.planner import Plan
 from audit_agent.genesis.runner import Made
 from audit_agent.genesis.tracing import _ADDED, Trace, money, numbers
 from audit_agent.genesis.xlformula import Evaluator
+from audit_agent import firm
 from audit_agent.workpapers import looks
 
 ROWS_COLUMN = "Row in the file"
@@ -35,7 +36,6 @@ _THIN = Side(style="thin", color="8A93A3")
 _BOX = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 _HEAD = PatternFill("solid", fgColor="1F2A44")
 _DOUBT = PatternFill("solid", fgColor="FBE3E1")       # a figure nobody could work out a second time
-_FIRM = ("K G Somani & Co LLP", "Chartered Accountants")
 
 
 @dataclass
@@ -378,7 +378,7 @@ def write(path: Path, plan: Plan, made: Sequence[Made], *, client: str = "", per
     into = book or Workbook()
     if book is None:
         into.remove(into.active)
-    about = [*_FIRM, client, period]
+    about = [*firm.heading(), client, period]
     ready = [m for m in made if m.table is not None]
     for one in ready:
         paper.placed.append((one, _table_sheet(into, one, about)))

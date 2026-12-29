@@ -927,7 +927,7 @@ def generate_bank_book_workpaper(
     for row_idx in range(5, 5 + len(summary_rows)):
         for col_idx in (4, 6): summary_ws.cell(row_idx, col_idx).number_format = money_fmt
 
-    # These two views are part of the supplied KGS template: the totals bridge
+    # These two views are part of the supplied template: the totals bridge
     # is formula-linked to the directional schedules, while follow-up items
     # collect the checks that need an auditor's attention.
     compared = add_sheet("Compared as totals", "Bank statement and bank book · total comparison",

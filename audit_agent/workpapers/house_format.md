@@ -1,7 +1,7 @@
-Working paper layout of K G Somani & Co LLP. It says how things look, not what to include:
+Working paper layout of {firm}. It says how things look, not what to include:
 include only what the request asks for.
 
-- Top of every sheet: "K G Somani & Co LLP", "Chartered Accountants", the client's name and the period, both taken from
+- Top of every sheet: "{firm}", "{what_it_is}", the client's name and the period, both taken from
   the input files (data.client and data.period); never a placeholder such as "Client Name".
 - Each part of the working paper starts with a bold title line, then a bordered table.
 - A comparison with the financial statements has the columns: particulars, amount per financial statements,

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+os.environ["GENESIS_FIRM_FILE"] = str(Path(__file__).parent / "no-firm.json")   # the tests do not depend on whose computer they run on
 os.environ["GENESIS_PLANNER"] = "0"   # no test reaches the real model by itself; the tests of the planner switch it on with a scripted one
 
 ROOT = Path(__file__).resolve().parents[1]
