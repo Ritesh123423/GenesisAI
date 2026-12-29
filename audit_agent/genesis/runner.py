@@ -441,9 +441,33 @@ def _first_of(made: Made, n: int) -> str:
     return next((str(made.table[c.name].iloc[n])[:50] for c in made.sheet.columns if made.table[c.name].iloc[n] not in (None, "") and not tracing.is_figure([made.table[c.name].iloc[n]])), f"row {n + 1}")
 
 
-def side_by_side(frames: Sequence[Frame]) -> tuple[Frame, str] | None:
+def _summed_beside(frames: Sequence[Frame], sheet: Sheet) -> tuple[Frame, str] | None:
+    """One line per project in the first table, many entries per project in the second: the entries are added up before they are put beside
+    it. Joined the other way round, the budget would be counted once for every entry."""
+    named = {c.source for c in sheet.columns if c.how == "copy"}
+    text = " ".join([sheet.only, *(f"{c.source} {c.rule}" for c in sheet.columns)])
+    if re.search(r"\b(?:count|number|average|avg|mean|max\w*|min\w*|highest|lowest|latest|oldest) of\b", text, re.I):
+        return None
+    for a, b, one, two in ((frames[0], frames[1], "table_1", "table_2"), (frames[1], frames[0], "table_2", "table_1")):
+        for key in [k for k in named if a.kinds.get(k) in ("text", "id") and b.kinds.get(k) in ("text", "id")]:
+            mine, theirs = a.df[key].dropna(), b.df[key].dropna()
+            figures = [k for k, kind in b.kinds.items() if kind == "number"]
+            others = [k for k in b.kinds if k != key and k not in figures and k not in a.kinds]
+            if mine.duplicated().any() or not theirs.duplicated().any() or not set(theirs) <= set(mine) or not figures or set(figures) & set(a.kinds):
+                continue
+            if any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text) for k in others):       # a class or a day of the single entries is needed
+                continue
+            line = f"df = {one}.merge({two}.groupby({key!r}, as_index=False)[{figures!r}].sum(), on={key!r}, how='left').fillna({ {k: 0 for k in figures}!r})"
+            joined = a.df.merge(b.df.groupby(key, as_index=False)[figures].sum(), on=key, how="left").fillna({k: 0 for k in figures})
+            return replace(a, df=joined, kinds={**a.kinds, **{k: "number" for k in figures}}), line
+    return None
+
+
+def side_by_side(frames: Sequence[Frame], sheet: Sheet | None = None) -> tuple[Frame, str] | None:
     """Two tables that name the same things (item codes, account numbers) as one, the second beside the first, with the line that puts
     them together; None when they have no such name in common or share other headings."""
+    if sheet is not None and (found := _summed_beside(frames, sheet)):
+        return found
     for a, b, one, two in ((frames[0], frames[1], "table_1", "table_2"), (frames[1], frames[0], "table_2", "table_1")):
         common = [k for k, kind in a.kinds.items() if kind in ("text", "id") and b.kinds.get(k) in ("text", "id")]
         for key in common:
@@ -478,7 +502,7 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
 
     def drafted(hints: dict[str, str]) -> Draft | None:
         """What follows from the plan by itself; the model only reads rules in words. Two tables at once need a program."""
-        beside = side_by_side(frames) if len(frames) == 2 else None
+        beside = side_by_side(frames, sheet) if len(frames) == 2 else None
         if len(frames) != 1 and beside is None:
             return None
         f = beside[0] if beside else frames[0]
@@ -490,7 +514,14 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
                 log(f"Reading the rule “{rule[:80]}”…")
                 answered[key] = list(rules.decide(what, rule, classes, f, more, ends, gateway, engagement_id, hint))
             return answered[key][0], answered[key][1]
-        out = rules.draft(sheet, f, ends, said, ask, meaning)
+        flat = sheet
+        if beside:                                       # "sum of Amount for the project in Table 2": beside each other it is one table
+            names = "|".join(["table[ _]?\\d", "(?:first|second|other) (?:table|sheet|file)", *(re.escape(x.name) for x in frames)])
+            flat = replace(sheet, columns=[replace(c, rule=re.sub(rf"\s+(?:in|from|of) (?:the )?(?:{names})(?!\w)", "", c.rule, flags=re.I)) if c.how == "work out" else c for c in sheet.columns])
+        if beside and "groupby(" in beside[1]:           # the entries are added up already: "sum of Spent" is the figure that stands there
+            flat = replace(sheet, each_row="", columns=[replace(c, rule=re.sub(r"\b(?:the )?(?:sum|total) of (?:all |the )?|\s+(?:for|per|of) (?:the|each|every|that|this) (?:same )?\w+(?: \w+)?$", "", c.rule, flags=re.I))
+                                                        if c.how == "work out" and "all rows" not in c.rule else c for c in flat.columns])
+        out = rules.draft(flat, f, ends, said, ask, meaning)
         if beside:
             out.lines[0] = beside[1]
         return out

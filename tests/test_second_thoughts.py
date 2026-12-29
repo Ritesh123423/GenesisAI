@@ -136,6 +136,33 @@ class WhatThePlanLeftOutIsPutIn(OnPermits):
             planner._whole_series(some.sheets[0], some, shown)
             self.assertEqual(len(some.sheets[0].columns), 3, request)
 
+    def test_classes_across_the_top(self):
+        for request in ("class across the top and depots down the side, fee in the cells", "classes running across, one line per depot", "depot wise fee, class ko alag columns me", "a separate column for each class, depot wise", "डिपो वार फीस, class को अलग कॉलम में"):
+            one = Sheet("T", tables=["x"], columns=copies("Depot", "Class", "Fee"))
+            frames = [f for f in self.permits.frames.values()]
+            one.tables = [frames[0].name]
+            planner._across(one, request, frames)
+            self.assertEqual([c.name for c in one.columns], ["Depot", "Passenger", "Goods", "Tanker", "Total"] if one.columns[1].name == "Passenger" else ["Depot", "Goods", "Passenger", "Tanker", "Total"], request)
+            self.assertEqual({c.rule for c in one.columns[1:-1]}, {f"sum of Fee where Class = '{v}'" for v in ("Goods", "Passenger", "Tanker")})
+        one = Sheet("T", tables=[frames[0].name], columns=copies("Depot", "Class", "Fee"))
+        planner._across(one, "class and depot wise fee, total at the top", frames)
+        self.assertEqual(len(one.columns), 3)
+
+    @pytest.mark.needs("sandbox")
+    def test_that_grid_is_made(self):
+        got = self.made(self.permits, [*copies("Depot"), *(Column(v, "work out", "", f"sum of Fee where Class = '{v}'") for v in ("Goods", "Tanker")), Column("Total", "work out", "", "sum of Fee")], each_row="each Depot")
+        for _, r in got.iterrows():
+            self.assertEqual((r["Goods"], r["Total"]), (sum(x[4] for x in PERMITS[1:] if x[2] == r["Depot"] and x[3] == "Goods"), sum(x[4] for x in PERMITS[1:] if x[2] == r["Depot"])))
+
+    def test_a_chart_the_model_took_for_a_look(self):
+        _, shown = planner.outline(self.permits, "x")
+        for request, kind in (("depot wise fee with a pie chart", "pie"), ("depot wise fee, saath me bar graph bhi", "bar"), ("डिपो वार फीस और एक चार्ट", "bar")):
+            words = request.split()[-2:]
+            made, _ = planner.check({**plan(asks=[ask(request.split(",")[0].split(" with")[0].split(" और")[0])], sheets=[sheet("T", [column("Depot", "copy", "Depot"), column("Fee", "work out", "sum of Fee")])]),
+                                     "looks": [{"at": "", "part": "sheet", "do": "fill", "value": "pie chart", "words": " ".join(words)}]}, request, shown, None)
+            planner._drawn(made)
+            self.assertEqual(([c.kind for c in made.charts], made.looks), ([kind], []), request)
+
     def test_two_sheets_with_the_same_headings_are_one_table(self):
         _, shown = planner.outline(self.yards, "both yards together")
         self.assertEqual(len(shown[0].df), 11)
@@ -155,6 +182,72 @@ class WhatThePlanLeftOutIsPutIn(OnPermits):
             one = Sheet("T", columns=[*copies("Permit"), Column("Days late", "work out", "", "Inspected On - Inspect By")])
             planner._only_late(one, request)
             self.assertEqual(one.only, only, request)
+
+    def test_what_is_still_owed_has_no_paid_ones(self):
+        f = Evidence(files(s=book(S=[["Slip", "Hirer", "Hired On", "Charge", "Paid"], *[[f"R{n}", f"Hirer {n % 3}", datetime(2025, 5 + n % 7, 3), 700.0 + n, 700.0 + n if n % 2 else 0] for n in range(9)]])), quick=True)
+        frames = list(f.frames.values())
+        for request, wanted in (("list the slips whose charge is still unpaid", True), ("jin slips ka paisa baaki hai unki list", True), ("जिन पर्चियों का पैसा बाकी है उनकी सूची", True), ("outstanding slips older than 60 days, outstanding items only", True),
+                                ("show all slips with what is outstanding", False), ("har slip ka kitna baaki hai", False), ("hirer wise charge and balance", False)):
+            for before in ("", "Hired On < period end - 60 days"):
+                one = Sheet("T", tables=[frames[0].name], columns=[*copies("Slip", "Charge", "Paid"), Column("Balance", "work out", "", "Charge - Paid")], only=before)
+                planner._still_owed(one, request, frames)
+                self.assertEqual(one.only, " and ".join(x for x in (before, "Charge - Paid > 0" if wanted else "") if x), request)
+            one = Sheet("T", tables=[frames[0].name], columns=[*copies("Slip", "Charge", "Paid"), Column("Balance", "work out", "", "Charge - Paid")], only="Paid < Charge")
+            planner._still_owed(one, request, frames)
+            self.assertEqual(one.only, "Paid < Charge")
+
+    def test_the_next_and_the_last_year_are_counted_from_the_period_end(self):
+        frames = list(self.permits.frames.values())
+        for request, days in (("which permits expire in the next financial year", ("01-04-2026", "31-03-2027")), ("agle saal kaunse permit khatm honge", ("01-04-2026", "31-03-2027")), ("अगले वर्ष कौन से परमिट समाप्त होंगे", ("01-04-2026", "31-03-2027")),
+                              ("permits that ended last year", ("01-04-2024", "31-03-2025")), ("which expire by March", None), ("compare permits that expire last year and next year", None)):
+            for was in ("Valid To between now and 31-03-2026", "Valid To >= 01-01-2026 and Valid To <= 31-12-2026"):
+                one = Sheet("T", tables=[frames[0].name], columns=copies("Permit", "Fee"), only=was)
+                planner._year_said(one, request, frames, pd.Timestamp(END))
+                self.assertEqual(one.only, f"Valid To >= {days[0]} and Valid To <= {days[1]}" if days else was, request)
+
+    def test_the_earliest_first_and_the_day_is_shown(self):
+        frames = list(self.permits.frames.values())
+        for request, order in (("earliest first please", "ascending"), ("sabse pehle wala upar", "ascending"), ("latest on top", "descending"), ("सबसे पुराना ऊपर", "ascending"), ("list them", "")):
+            one = Sheet("T", tables=[frames[0].name], columns=copies("Permit", "Fee"), only="Valid To > period end")
+            planner._in_time_order(one, request, frames)
+            self.assertEqual((one.order, [c.name for c in one.columns]), (f"Valid To {order}", ["Permit", "Valid To", "Fee"]) if order else ("", ["Permit", "Fee"]), request)
+
+    def test_words_the_order_answers_are_not_called_missing(self):
+        for request in ("Which permits expire next year? Put the earliest first.", "which permits expire next year, keep the latest on top"):
+            model = Scripted(plan(asks=[ask(request.split("?")[0].split(",")[0])], sheets=[sheet("Permits", [column("Permit", "copy", "Permit"), column("Valid To", "copy", "Valid To")], only="Valid To > 31-03-2026")]))
+            made, _ = planner.make(request, self.permits, gateway=model)
+            self.assertEqual((made.uncovered, bool(made.sheets[0].order)), ([], True), request)
+
+    def test_a_list_says_which_entries_it_holds(self):
+        frames = list(self.permits.frames.values())
+        for columns, only, wanted in ((copies("Valid To", "Fee"), "Fee > 5000", ["Permit", "Valid To", "Fee"]), (copies("Vehicle", "Fee"), "Fee > 5000", ["Permit", "Vehicle", "Fee"]), (copies("Permit", "Fee"), "Fee > 5000", ["Permit", "Fee"]),
+                                      ([*copies("Depot"), Column("Total", "work out", "", "sum of Fee")], "Fee > 5000", ["Depot", "Total"])):
+            one = Sheet("T", tables=[frames[0].name], columns=list(columns), only=only)
+            planner._says_which(one, Plan("x", sheets=[one]), frames)
+            self.assertEqual([c.name for c in one.columns], wanted)
+
+    def test_which_of_two_figures_is_the_bigger_one(self):
+        for said, more_spent in (("only the sites over their allowance", True), ("jo sites allowance se upar gayi sirf wahi rakho", True), ("जो साइट allowance से ज़्यादा गई", True), ("sites that exceeded the allowance", True),
+                                 ("sites below the allowance", False), ("allowance se kam wali sites", False), ("sites where money spent is less than the allowance", False), ("sites jinka spent zyada hai", None), ("sites that did not exceed the allowance", None)):
+            for only in ("Allowance > Money Spent", "Allowance < Money Spent", "Money Spent >= Allowance"):
+                one = Sheet("T", columns=copies("Site"), only=only)
+                planner._right_way(one, [said])
+                wanted = only if more_spent is None else {("Allowance > Money Spent", True): "Allowance < Money Spent", ("Allowance < Money Spent", False): "Allowance > Money Spent", ("Money Spent >= Allowance", False): "Money Spent <= Allowance"}.get((only, more_spent), only)
+                self.assertEqual(one.only, wanted, (said, only))
+
+    def test_a_difference_is_no_answer_to_a_condition(self):
+        columns = [column("Permit", "copy", "Permit"), column("Fee", "copy", "Fee"), column("Half", "work out", "Fee / 2"), column("Rest", "work out", "Fee - Half")]
+        _, shown = planner.outline(self.permits, "x")
+        for more, kept in ((column("Gap", "work out", "Half - Fee"), "Half < Fee"), (column("Below?", "work out", "Yes if Half < Fee, otherwise No"), "")):
+            made, _ = planner.check(plan(asks=[ask("x")], sheets=[sheet("T", [*columns, more], only="Half < Fee")]), "x", shown, None)
+            self.assertEqual(made.sheets[0].only, kept)
+
+    def test_two_columns_of_the_finished_row_are_compared(self):
+        f = next(iter(self.permits.frames.values()))
+        one = Sheet("T", tables=[f.name], each_row="each Depot", columns=[*copies("Depot"), Column("Goods", "work out", "", "sum of Fee where Class = 'Goods'"), Column("Tanker", "work out", "", "sum of Fee where Class = 'Tanker'")], only="Goods > Tanker")
+        self.assertEqual(rules._of_the_groups(one, f), ("Goods > Tanker", ""))
+        one.only = "entries with Fee > 5000 and Goods > Tanker"
+        self.assertEqual(rules._of_the_groups(one, f), ("Goods > Tanker", "entries with Fee > 5000"))
 
     def test_a_yes_or_no_column_gives_the_list(self):
         for request, rule, only in (("check each bill and list the ones where it does not agree", "if Value = Worked then 'Yes' else 'No'", "Ok? is No"), ("list the ones that are over 5 lakh", "Yes if Value > 500000, otherwise No", "Ok? is Yes"),
@@ -194,6 +287,11 @@ class ColoursAreThoseTheUserNamed(OnPermits):
         got = self.looks("शीर्षक बैंगनी रंग में रखो", ("header", "fill", "red", "शीर्षक बैंगनी रंग में"))
         self.assertIn("purple", str(got.get(("header", "fill"))))
 
+    def test_no_colour_without_a_word_about_colour(self):
+        for request, wanted in (("depot wise total fee, rupees in lakhs", False), ("डिपो के हिसाब से फीस", False), ("depot wise fee, header ka rang badal do", True), ("depot wise fee, highlight the heading", True)):
+            got = self.looks(request, ("header", "fill", "yellow", " ".join(request.split()[:3])))
+            self.assertEqual(("header", "fill") in got, wanted, request)
+
     def test_white_words_belong_to_the_heading(self):
         got = self.looks("heading dark blue with white text", ("header", "fill", "dark blue", "heading dark blue"), ("text", "colour", "white", "white text"))
         self.assertNotIn(("text", "colour"), got)
@@ -203,12 +301,12 @@ class ColoursAreThoseTheUserNamed(OnPermits):
 class CellsThatCannotBeRead(unittest.TestCase):
     def test_words_in_the_colour_of_the_paper(self):
         ws = Workbook().active
-        for n, (ink, paper, bad) in enumerate([("FFFFFF", None, True), ("FFFFFF", "1F3864", False), ("000000", None, False), ("1F3864", "1F3864", True), ("F7F7F7", "FFFFFF", True), ("C00000", "FFFF00", False)], 1):
+        for n, (ink, ground, bad) in enumerate([("FFFFFF", None, True), ("FFFFFF", "1F3864", False), ("000000", None, False), ("1F3864", "1F3864", True), ("F7F7F7", "FFFFFF", True), ("C00000", "FFFF00", False)], 1):
             c = ws.cell(1, n, "x")
             c.font = Font(color="FF" + ink)
-            if paper:
-                c.fill = PatternFill("solid", fgColor="FF" + paper)
-            self.assertEqual(checker.unreadable(c), bad, (ink, paper))
+            if ground:
+                c.fill = PatternFill("solid", fgColor="FF" + ground)
+            self.assertEqual(checker.unreadable(c), bad, (ink, ground))
         self.assertFalse(checker.unreadable(Workbook().active["A1"]))
 
 
@@ -261,6 +359,28 @@ class RulesWrittenWithoutAModel(OnPermits):
                            "(This Year + Last Year) / 2": "(df['This Year'] + df['Last Year']) / 2", "Valid To - 5": "", "Permit * 2": ""}.items():
             self.assertEqual(rules.expression(rule, self.KINDS), code, rule)
 
+    def test_days_with_something_added(self):
+        f = next(iter(self.permits.frames.values()))
+        for only, wanted in (("Valid From + 180 days < period end", lambda r: r[5] < datetime(2025, 10, 2)), ("(Valid From + 180 days) < current date", lambda r: r[5] < datetime(2025, 10, 2)), ("Valid From < today - 180 days", lambda r: r[5] < datetime(2025, 10, 2)),
+                             ("Valid From older than 180 days", lambda r: r[5] < datetime(2025, 10, 2)), ("Valid From is more than 180 days before period end", lambda r: r[5] < datetime(2025, 10, 2)),
+                             ("Valid To between period end and period end + 6 months", lambda r: END <= r[6] <= datetime(2026, 9, 30)), ("Valid To >= 01-04-2026 and Valid To <= 31-03-2027", lambda r: r[6] > END)):
+            self.assertEqual(rules.rows_met(only, f, pd.Timestamp(END), ""), [n for n, r in enumerate(PERMITS[1:]) if wanted(r)], only)
+        self.assertIsNone(rules.rows_met("Valid From + 180 days < the big day", f, pd.Timestamp(END), ""))
+
+    def test_a_condition_carried_out_by_half_is_a_fault(self):
+        f = next(iter(self.permits.frames.values()))
+        fees = [n for n, r in enumerate(PERMITS[1:]) if r[4] > 5000]
+        self.assertEqual(rules.broken("Fee > 5000 and the inspector seemed unsure", f, pd.Timestamp(END), "", list(range(12))), ["Fee > 5000"])
+        self.assertEqual(rules.broken("Fee > 5000 and the inspector seemed unsure", f, pd.Timestamp(END), "", fees[:2]), [])
+
+    @pytest.mark.needs("sandbox")
+    def test_only_what_cannot_be_read_is_left_to_the_model(self):
+        f, asked = next(iter(self.permits.frames.values())), []
+        out = rules.draft(Sheet("T", tables=[f.name], columns=copies("Permit", "Fee"), only="Fee > 5000 and the depot is up north"), f, pd.Timestamp(END), "", lambda what, rule, classes, more: (asked.append(rule) or "np.where(df['Depot'] == 'Karnal', 'wanted', 'not wanted')", rule), lambda w, c: "")
+        self.assertEqual(asked, ["the depot is up north"])
+        self.assertIn("df['Fee'] > 5000", " ".join(out.lines))
+        self.assertIn("== 'wanted'", " ".join(out.lines))
+
     def test_empty_cells(self):
         f = next(iter(self.permits.frames.values()))
         for only, rows in {"Inspector is blank": [2, 5, 9], "Inspected On is not filled in": [3, 8], "Inspected On is empty and Inspector is blank": [], "Inspected On is missing or Inspector is missing": [2, 3, 5, 8, 9],
@@ -285,11 +405,30 @@ class RulesWrittenWithoutAModel(OnPermits):
         self.assertAlmostEqual(sum(got["Fee in lakhs"]) * 100000, sum(r[4] for r in PERMITS[1:]))
 
     @pytest.mark.needs("sandbox")
+    def test_amounts_get_a_total_and_rates_do_not(self):
+        columns = [*copies("Group"), Column("This year in thousands", "work out", "", "31-03-2026 / 1000"), Column("Last year in thousands", "work out", "", "31-03-2025 / 1000"),
+                   Column("Interest on last year", "work out", "", "31-03-2025 * 7.5 / 100"), Column("Growth", "work out", "", "(31-03-2026 - 31-03-2025) / 31-03-2025 * 100")]
+        frame = next(iter(self.two_years.frames.values()))
+        one = Sheet("Table", tables=[frame.name], columns=columns)
+        made = runner.make_sheet(Plan("x", sheets=[one]), one, [frame], self.two_years.files, None, gateway=Scripted())
+        adds = {c.name: paper._adds_up(c.name, made.traces[c.name], list(made.table[c.name]), c.rule) for c in columns}
+        self.assertEqual(adds, {"Group": False, "This year in thousands": True, "Last year in thousands": True, "Interest on last year": True, "Growth": False})
+
+    @pytest.mark.needs("sandbox")
     def test_two_tables_side_by_side_by_the_name_both_hold(self):
         got = self.made(self.parts, [*copies("Part No", "Name", "Per Books", "On Shelf"), Column("Short or over", "work out", "", "On Shelf - Per Books"), Column("Value", "work out", "", "(On Shelf - Per Books) * Cost")], tables=2, each_row="each part")
         self.assertEqual({r["Part No"]: (r["Name"], r["Short or over"], r["Value"]) for _, r in got.iterrows()}, {"A1": ("Belt", -1, -50.0), "A2": ("Hose", 0, 0.0), "A3": ("Bulb", 2, 19.0)})
 
     @pytest.mark.needs("sandbox")
+    @pytest.mark.needs("sandbox")
+    def test_one_line_here_and_many_entries_there(self):
+        plans = [["Site", "Allowed"], ["North", 900], ["South", 500], ["East", 300]]
+        spent = [["Voucher", "Site", "Spent"], *[[f"V{n}", ("North", "South")[n % 2], 100.0 + n] for n in range(9)]]
+        for order, spent_rule in (((plans, spent), "sum of Spent"), ((spent, plans), "sum of Spent"), ((plans, spent), "sum of Spent for the site in Table 2"), ((spent, plans), "total of Spent per each Site from the second table")):
+            of = Evidence(files(w=book(One=order[0], Two=order[1])), quick=True)
+            got = self.made(of, [*copies("Site", "Allowed"), Column("Spent", "work out", "", spent_rule), Column("Over or under", "work out", "", "sum of Spent - Allowed")], tables=2, each_row="each Site")
+            self.assertEqual({r["Site"]: (r["Allowed"], r["Spent"], r["Over or under"]) for _, r in got.iterrows()}, {"North": (900, 520, -380), "South": (500, 416, -84), "East": (300, 0, -300)})
+
     def test_the_biggest_whichever_sign_they_have(self):
         ledgers = Evidence(files(tb=book(TB=[["Ledger", "Balance"], ["Stock", 500], ["Loan", -900], ["Rent", 40], ["Capital", -700], ["Cash", 650]])), quick=True)
         for order in ("Balance, highest first", "abs(Balance), highest first"):

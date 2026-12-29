@@ -311,7 +311,7 @@ def _titled(name: str) -> str:
 _LITTLE = frozenset("""a an the of for in on at to by with from and or as is are was be it its this that these those please pls plz kindly me my our i we you your can could would will shall
 should also just do does make made create prepare give need want get got help so then now all any some file files excel sheet sheets data attached here there using use add adding portion part
 which what who whom whose has have had been being there their they them not nothing name named names naam call called title titled out over top rupee rupees rs inr each every
-jin jinme jinmein jinka jinki jinke unki unka unke un kaun kaunsa kaunse kaunsi kitna kitne kitni abhi tak wahi sirf only sab saare sabhi hisaab hisab sath saath liye taki
+put keep place paisa paise paiso money rupaye rupaya jin jinme jinmein jinka jinki jinke unki unka unke un kaun kaunsa kaunse kaunsi kitna kitne kitni abhi tak wahi sirf only sab saare sabhi hisaab hisab sath saath liye taki
 workpaper workpapers workpapper working workings work paper papers wp table tables list report format column columns
 karo kar karna karke do dena dijiye de bana banao banado banaiye bhi aur ya ka ki ke ko se me mein mai main hai hain ho ek is iss us wala wali wale jo jisme isme isse mujhe chahiye tha thi isko usko inko unko iska iski iske uska uski uske inka unka yeh ye wo woh check verify find see koi kuch nahi nahin hua hui hue to sirf yahan wahan dekho dekh lo batao bata dikhao dikha nikalo nikal sab hum
 का की के को से में पर और भी है हैं हो करो करें कर करना बनाओ बनाएं बनाइए बना यह ये इस इन वह दो दें दीजिए दीजिये दे कृपया मुझे हमें चाहिए जो एक ही तो या नहीं क्या please hi hello sir dear thanks thank""".split())
@@ -397,7 +397,7 @@ def _in_full(column: Column, columns: Sequence[Column], deep: int = 3) -> str:
     rule = column.rule
     for c in sorted(columns, key=lambda c: -len(c.name)):
         if c is not column and c.how != "leave blank" and len(c.name) > 2 and deep and re.search(rf"(?<!\w){re.escape(c.name)}(?!\w)", rule):
-            rule = re.sub(rf"(?<!\w){re.escape(c.name)}(?!\w)", lambda m, c=c: f"({c.source or _in_full(c, columns, deep - 1)})", rule)
+            rule = re.sub(rf"(?<!\w){re.escape(c.name)}(?!\w)", f"({c.source or _in_full(c, columns, deep - 1)})".replace("\\", r"\\"), rule)
     return rule
 
 
@@ -453,6 +453,8 @@ _CHART = re.compile(r"\b(pie|bar|line|column|trend|doughnut|donut)?[\s-]*(?:char
 def _drawn(plan: Plan) -> None:
     """Charts that were asked for are drawn by the program from the finished table; a sheet planned for one is not needed."""
     asked = [a for a in plan.asks if (_CHART.search(a.words) or _CHART.search(a.means)) and not re.search(r"\b(?:control|organi[sz]ation|flow)\s+chart", f"{a.words} {a.means}", re.I)]
+    if not asked and (said_so := _CHART.search(re.sub(r"\b(?:control|organi[sz]ation|flow)\s+chart\w*", " ", plan.request, flags=re.I))):      # the model forgot it, or took it for a look
+        asked = [Ask(said_so.group().strip(), plan.request)]
     if not asked:
         return
     tables = [s for s in plan.sheets if not _CHART.search(s.name)] or plan.sheets
@@ -522,9 +524,11 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
                     continue
                 c.how, c.source, c.rule = "copy", years[0], ""
                 plan.remarks.append(f"“{c.name}” is about {years[0]} only.")
+        _right_way(sheet, [request, *(a.words for a in plan.asks), *(a.means for a in plan.asks)])
         condition = set(_bare(sheet.only)) - _LITTLE
         limits = set(re.findall(r"\d+(?:\.\d+)?", sheet.only))
-        if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) and limits <= set(re.findall(r"\d+(?:\.\d+)?", c.rule)) for c in sheet.columns):
+        if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) and limits <= set(re.findall(r"\d+(?:\.\d+)?", c.rule))
+                             and re.search(r"[<>=]|\b(?:if|when|where|whether|than|is|are|yes|before|after|above|below|over|under|exceeds?)\b", c.rule, re.I) for c in sheet.columns):       # "Spent - Budget" shows a figure and picks no rows
             sheet.only = ""     # a column says which class a row belongs to: then the rows of the other classes stay in
         if rules.REPEATS.search(sheet.only) and len(sheet.columns) > 2:       # the list holds nothing but repeated entries: a column that says so again is empty talk
             sheet.columns = [c for c in sheet.columns if not re.fullmatch(r"(?:is |possible )?(?:duplicated?s?|repeated|twice)(?: entry| invoice| flag|\?)*", c.name.strip(), re.I)]
@@ -541,6 +545,10 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
         if not quoted or sum(w in typed for w in quoted) < 0.6 * len(quoted):
             continue                                                       # nobody asked for it
         spoken.append(str(r["words"]))
+        if _CHART.search(f"{r['words']} {r['value']}") and not colours_named(f"{r['words']} {r['value']}"):
+            continue                                                       # a chart is drawn from the table, it is no look of a cell
+        if r["do"] in ("fill", "colour") and not colours_named(request) and not re.search(r"colou?r|highlight|shade|\brang|रंग|हाइलाइट", request, re.I):
+            continue                                                       # "head wise" is no wish for a yellow header
         if r["do"] in ("fill", "colour") and (named := colours_named(request)) and not colours_named(str(r["value"])) & named:
             own = colours_named(str(r["words"])) or named                   # "नारंगी" is orange, whatever the model makes of it
             if len(own) != 1:
@@ -556,7 +564,7 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
     if not plan.asks and any(w not in _LITTLE for w in _bare(request)):    # the model quoted nothing: the whole message is one wish
         plan.asks.append(Ask(request.strip(), plan.wants))
     for look in [x for part in dict.fromkeys(spoken) for x in looks_said(part) if x.do in DOES]:   # said in so many words and missed by the model
-        shade = look.value if look.do in ("fill", "colour") else None
+        shade: Any = look.value if look.do in ("fill", "colour") else None
         used = sum(x.value == shade for x in plan.looks) if shade else 0
         if used and used >= max(1, sum(base in str(shade[1]) for base in colours_named(request, every=True))):
             continue                                                       # the model has given this colour its place
@@ -818,6 +826,34 @@ def _whole_series(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
         return
 
 
+_ACROSS = re.compile(r"((?:[^\W\d_]+ ){1,4}?)(?:(?:should |to |ko |को )?(?:run(?:ning)? |going |go |put |spread )?(?:across\b|along the top|on top\b|at the top|as (?:the |separate )?columns?\b|in (?:the |separate )?columns?\b|(?:alag |separate )?columns? (?:me|mein|main)\b|column[- ]?wise|(?:अलग )?कॉलम में))"
+                     r"|\b(?:a|one|separate|alag) columns? (?:for|per|of) (?:each |every |the )?((?:[^\W\d_]+ ?){1,3})", re.I)
+
+
+def _across(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """"Cost heads across the top": a column for every cost head, a row for each of the other names, the amounts in the cells."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is None or len(sheet.tables) != 1:
+        return
+    phrases = [_bare(m.group(1) or m.group(2) or "") for m in _ACROSS.finditer(request)]
+    held = {k: list(dict.fromkeys(str(v).strip() for v in f.df[k].dropna())) for k, kind in f.kinds.items() if kind == "text"}
+
+    def alike(a: str, b: str) -> bool:                   # "heads" and "head"
+        short = min(len(a), len(b), 5)
+        return short > 2 and a[:short] == b[:short] and abs(len(a) - len(b)) <= 2
+    of = next((k for k in sorted(held, key=lambda k: -len(k)) if 1 < len(held[k]) <= 24 and any(p and all(any(alike(w, x) for x in p) for w in _bare(k)) for p in phrases)), "")
+    if not of or sum(any(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", f"{c.name} {c.rule}", re.I) for c in sheet.columns) for v in held[of]) > 1:
+        return
+    figures = [k for k, kind in f.kinds.items() if kind == "number" and not _RATE.search(k)]
+    used = [k for k in figures if any(c.source == k or re.search(rf"(?<!\w){re.escape(k)}(?!\w)", c.rule) for c in sheet.columns)] or figures
+    down = [c for c in sheet.columns if c.how == "copy" and c.source != of and f.kinds.get(c.source) == "text"]
+    spoken = [c for c in down if any(alike(w, x) for w in _bare(c.source) for x in _bare(request))] or down[:1]
+    if len(used) != 1 or not spoken or any("'" in v for v in held[of]):
+        return
+    sheet.each_row = "each " + " and ".join(c.source for c in spoken)
+    sheet.columns = [*spoken, *(Column(v, "work out", "", f"sum of {used[0]} where {of} = '{v}'") for v in held[of]), Column("Total", "work out", "", f"sum of {used[0]}")]
+
+
 def _as_one(sheet: Sheet, shown: Sequence[Frame]) -> None:
     """"Value from Table 2" and "Value from Table 3", two sheets with the same headings: sums out of the one table of both, by the name of the sheet."""
     used = [f for f in shown if f.name in sheet.tables]
@@ -955,6 +991,90 @@ def _only_late(sheet: Sheet, request: str) -> None:
 _LATE = re.compile(r"\b(?:late|delay\w*|over ?due|der[ie]?|vilamb)\b|देर|विलंब", re.I)
 
 
+# "bills whose money is still to come": those with something left to pay, not all bills with their balance
+_STILL_OWED = re.compile(r"\b(?:which|whose|that|where|who|jin\w*|jis\w*|jo|kin\w*|kis\w*|kaun\w*)\b[^.;\n]{0,45}?(?:\b(?:baa?ki|unpaid|outstanding|pending|un(?:settled|collected|recovered)|still (?:due|owed|open|to be (?:paid|received|collected)))\b|\bnot (?:yet |been |fully )*(?:paid|received|settled|collected)\b)"
+                         r"|\b(?:unpaid|outstanding|unsettled|uncollected) (?:bills?|invoices?|dues|items?|entries)\b|(?:जिन|किन|जिस|जो|कौन)[^।.;\n]{0,45}?(?:बाकी|बकाया)", re.I)
+_LEFT_OVER = re.compile(r"\b(?:remaining|balance|outstanding|unpaid|pending|due|baa?ki|left|still)\b|बाकी|बकाया|शेष", re.I)
+_ALL_OF_THEM = re.compile(r"\b(?:all|every|each|har|sab|sabhi|sabka)\b|हर|सभी", re.I)
+
+
+def _still_owed(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """The list of what is still owed has no line with nothing owed on it."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is None or sheet.first or not _STILL_OWED.search(request) or _ALL_OF_THEM.search(request) or rules.adds_up(sheet, f):
+        return
+    left = [c for c in sheet.columns if _LEFT_OVER.search(c.name) and (c.how == "work out" and re.search(r" - |\bless\b|\bminus\b", c.rule) and "date" not in {f.kinds.get(k) for k in f.kinds if k in c.rule}
+                                                                       or c.how == "copy" and f.kinds.get(c.source) == "number")]
+    if len(left) != 1:
+        return
+    what = left[0].rule if left[0].how == "work out" else left[0].source
+    parts = [p.strip() for p in re.split(r"\s+and\s+", sheet.only)] if sheet.only and not re.search(r"\s+or\s+", sheet.only) else [sheet.only]
+    names = [k for k in f.kinds if f.kinds[k] == "number" and k in what]
+    if not any(left[0].name in p or names and all(k in p for k in names) for p in parts):
+        sheet.only = " and ".join([*(p for p in parts if p), f"{what} > 0"])
+
+
+_YEAR_SAID = (("next", re.compile(r"\b(?:next|coming|following|ag[la]*[ei]\w*|aane ?wal[ei]) (?:financial |fiscal |accounting |fin\.? )?(?:year|fy|saal|sal|varsh)\b|अगले (?:वित्त(?:ीय)? )?(?:साल|वर्ष)", re.I)),
+              ("last", re.compile(r"\b(?:last|previous|prior|pichh?l[ei]) (?:financial |fiscal |accounting |fin\.? )?(?:year|fy|saal|sal|varsh)\b|पिछले (?:वित्त(?:ीय)? )?(?:साल|वर्ष)", re.I)))
+_ON_A_DAY = re.compile(r"\b(?:matur\w*|expir\w*|due|fall\w*|renew\w*|start\w*|begin\w*|end\w*|paid|made|bought|purchased|booked|dated|issued|closed?|khatm|pak\w*|poor[ie])\b|परिपक्व|समाप्त|पूरी", re.I)
+
+
+def _year_said(sheet: Sheet, request: str, frames: Sequence[Frame], ends: Any) -> None:
+    """"Which mature in the next financial year": the year after the period end, whatever days the model wrote down for it."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    said = [n for n, pattern in _YEAR_SAID if pattern.search(request)]
+    if f is None or ends is None or len(said) != 1 or not _ON_A_DAY.search(request) or re.search(r"\b(?:compar\w*|against|versus|vs|both|dono)\b|दोनों", request, re.I):
+        return
+    parts = [p.strip() for p in re.split(r"\s+and\s+", re.sub(r"(\bbetween\b[^<>=]+?) and ", r"\1 & ", sheet.only))] if sheet.only and not re.search(r"\s+or\s+", sheet.only) else []
+    days = [k for k, kind in f.kinds.items() if kind == "date"]
+    named = {k for k in days for p in parts if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", p)}
+    if len(named) != 1:
+        return
+    of, end, step = named.pop(), pd.Timestamp(ends), pd.DateOffset(years=1)
+    first, last = (end + pd.DateOffset(days=1), end + step) if said[0] == "next" else (end - step - step + pd.DateOffset(days=1), end - step)
+    rest = [p for p in parts if not re.search(rf"(?<!\w){re.escape(of)}(?!\w)", p)]
+    sheet.only = " and ".join([*rest, f"{of} >= {first:%d-%m-%Y}", f"{of} <= {last:%d-%m-%Y}"])
+
+
+_BY_TIME = re.compile(r"\b(earliest|oldest|soonest|latest|newest|most recent)\b(?: \w+){0,2} (?:first|on top|at the top|up ?front)\b|\b(?:sabse )?(pehle|pahle|purana|purane|puraana|naya|naye) (?:wala |wale |wali )?(?:upar|sabse upar|pehle)\b|(?:सबसे )?(पहले|पुराना|पुराने|नया|नए) (?:वाला |वाले |वाली )?(?:ऊपर|सबसे ऊपर|पहले)", re.I)
+
+
+def _in_time_order(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """"The earliest first" puts the rows in the order of the day the question is about, and that day is shown."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    said = _BY_TIME.search(request)
+    if f is None or said is None or sheet.first or rules.adds_up(sheet, f):
+        return
+    days = [k for k, kind in f.kinds.items() if kind == "date"]
+    tested = [k for k in days if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", sheet.only)]
+    shown = [c.source for c in sheet.columns if c.how == "copy" and c.source in days]
+    of = (tested or shown or days)[0] if len(tested or shown or days) == 1 else ""
+    if not of:
+        return
+    if of not in shown:
+        sheet.columns.insert(next((n + 1 for n, c in reversed(list(enumerate(sheet.columns))) if c.how == "copy" and f.kinds.get(c.source) in ("text", "id")), 0), Column(of, "copy", of))
+    name = next(c.name for c in sheet.columns if c.how == "copy" and c.source == of)
+    late = re.search(r"latest|newest|recent|nay[ae]|नया|नए", said.group(), re.I)
+    sheet.order = f"{name} {'descending' if late else 'ascending'}"
+
+
+def _says_which(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
+    """A list of entries in which no column tells one entry from another gets the number or the name the entries bear in the file."""
+    from audit_agent.genesis.evidence import naming_column
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is None or len(sheet.tables) != 1 or len(f.df) < 3 or not sheet.only or rules.adds_up(sheet, f) or rules._keys(sheet, f) or any(len(listed(a.means)) >= 4 for a in plan.asks):
+        return
+    words = [c.source for c in sheet.columns if c.how == "copy" and f.kinds.get(c.source) in ("text", "id")]
+    if any(f.df[k].nunique() == len(f.df) for k in words):
+        return
+    own = next((k for k, kind in f.kinds.items() if kind in ("text", "id") and f.df[k].nunique() == len(f.df)), "") or ("" if words else naming_column(f))
+    add = [own] if own else []
+    if not words:                                        # nor whose they are
+        add += [k for k, kind in f.kinds.items() if kind == "text" and k != own and rules._PARTY.search(k) and f.df[k].nunique() > 1][:1]
+    for n, k in enumerate(add):
+        sheet.columns.insert(n, Column(k, "copy", k))
+
+
 def _finer(sheet: Sheet, frames: Sequence[Frame], ends: Any) -> None:
     """A schedule of the expenses alone has a line for every ledger: when all rows that are left bear the same name, the next finer name is taken."""
     from audit_agent.genesis.evidence import naming_column
@@ -1022,8 +1142,8 @@ def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any
             if c.how == "leave blank" and not c.rule and re.search(r"\d", c.name) and (_COMPARES.search(c.name) or _MOVED.search(c.name) or re.search(r"[<>]|\bover\b", c.name)) or c.how == "leave blank" and not c.rule and any(
                     re.search(r"\b(?:mark|flag|tick|highlight)", a.means, re.I) and re.search(r"\d", a.means) and set(_bare(c.name)) & set(_bare(a.means)) - _LITTLE for a in plan.asks):
                 out[f'The column "{c.name}" is left blank, but the figures of the table answer it. Give it how = "work out" and a rule such as: Yes if <column> > 25 or <column> < -25, otherwise No.'] = f"the column “{c.name}”: it is empty, although your figures answer it"
-    if _TWICE.search(request) and len(plan.sheets) == 1 and (f := next((f for f in frames if f.name in plan.sheets[0].tables), None)) is not None:
-        same = rules._repeated("same Party and same Amount more than once", f.kinds)
+    if _TWICE.search(request) and len(plan.sheets) == 1 and (told := next((f for f in frames if f.name in plan.sheets[0].tables), None)) is not None:
+        same = rules._repeated("same Party and same Amount more than once", told.kinds)
         if same and not rules.REPEATS.search(" ".join([plan.sheets[0].only, *(c.rule for c in plan.sheets[0].columns)])):
             out[f'The user looks for entries that stand there twice: one row per entry, the columns of the table, only = "same {same[0]} and same {same[1]} more than once", no rule for the figures.'] = "the entries that stand there twice"
     clause = max(re.split(r"[:;\n]|\.\s", request), key=lambda x: len(listed(x)), default="")
@@ -1070,6 +1190,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _tables_used(sheet, shown)
             _as_one(sheet, shown)
             _not_done(sheet, plan, shown)
+            _across(sheet, request, shown)
             _whole_series(sheet, plan, shown)
             _finer(sheet, shown, ends)
             _two_sides(sheet)
@@ -1077,6 +1198,12 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _only_late(sheet, request)
             _answering(sheet, request)
             _still_to_run(sheet, request, shown, ends)
+            _still_owed(sheet, request, shown)
+            _year_said(sheet, request, shown, ends)
+            _in_time_order(sheet, request, shown)
+            if sheet.order and (first := _BY_TIME.search(request)):        # the order answers these words
+                plan.uncovered = [x for x in plan.uncovered if not set(_bare(x)) <= set(_bare(first.group()))]
+            _says_which(sheet, plan, shown)
         plan.sheets = [s for s in plan.sheets if not any(s is not o and s.tables == o.tables and s.only == o.only and s.first == o.first and idkey(s.each_row) == idkey(o.each_row)
                                                          and {_spelt(c.name) for c in s.columns} < {_spelt(c.name) for c in o.columns} for o in plan.sheets)]      # the same rows with fewer columns
         for sheet in plan.sheets:
@@ -1094,7 +1221,8 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         """Wishes nothing in the plan delivers."""
         if not (plan.sheets or plan.procedures) or "explain" in plan.procedures or "read_documents" in plan.procedures:
             return []
-        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id)]
+        grid = any(sum(bool(re.search(r"^sum of .+ where .+ = '", c.rule)) for c in s.columns) > 1 for s in plan.sheets)      # the classes stand across the top already
+        return [a for a, _ in checker.unanswered(plan, gateway, engagement_id) if not (grid and _ACROSS.search(a.words))]
     reply = ask(messages)
     plan, wrong = check(reply.data or {}, request, shown, before)
     doubts: dict[str, str] = {} if wrong else second_thoughts(finished(plan), request, shown, ends)
@@ -1292,6 +1420,47 @@ def _only_in_name(plan: Plan) -> list[str]:
     return out
 
 
+_PASSED = re.compile(r"\b(?:over|above|exceed\w*|more than|greater than|higher than|beyond|cross(?:ed|es|ing)?|surpass\w*|outside) (?:the |their |its |of )*((?:[^\W\d_]+ ?){1,3})|((?:[^\W\d_]+ ){1,3})(?:se|से) (?:upar|ooper|zyada|jyada|zyaada|adhik|bad[ae]|aage|ऊपर|ज़्यादा|ज्यादा|अधिक|बड़\w*|आगे)(?!\w)", re.I)
+_SHORT_OF = re.compile(r"\b(?:under|below|less than|lower than|smaller than|within|short of) (?:the |their |its |of )*((?:[^\W\d_]+ ?){1,3})|((?:[^\W\d_]+ ){1,3})(?:se|से) (?:kam|neeche|niche|nichey|chhot\w*|कम|नीचे|छोट\w*)(?!\w)", re.I)
+
+
+def _right_way(sheet: Sheet, said: Sequence[str]) -> None:
+    """"Projects above their budget" are those whose spending is more than the budget. Written down the other way round it lists the wrong ones."""
+    m = re.fullmatch(r"\s*([^<>=]+?)\s*(<=|>=|<|>)\s*([^<>=]+?)\s*", sheet.only)
+    if not m or re.search(r"\d", m.group(1) + m.group(3)) or any(re.search(r"\b(?:not|nahi|nahin|never)\b|n't\b|नहीं", t, re.I) for t in said):
+        return
+    left, right = ({w for w in _bare(m.group(n)) if len(w) > 2} for n in (1, 3))
+    votes = set()
+    for text in said:
+        for pattern, low in ((_PASSED, True), (_SHORT_OF, False)):
+            for hit in pattern.finditer(text):
+                words = _bare(hit.group(1) or hit.group(2))
+                words = words[:3] if hit.group(1) else words[-2:]
+                mine = {side for side, names in (("left", left - right), ("right", right - left)) if any(get_close_matches(w, names, 1, 0.85) for w in words)}
+                if len(mine) == 1:                       # the column that is passed has to be the smaller one
+                    votes.add((mine.pop() == "right") == low)
+    if len(votes) == 1 and votes.pop() != (">" in m.group(2)):
+        sheet.only = f"{m.group(1)} {m.group(2).translate(str.maketrans('<>', '><'))} {m.group(3)}"
+
+
+# "of these bills", "in bills ka": the rows the workbook shows, not all rows of the file
+_THESE = re.compile(r"\b(?:these|those|them|above|same|listed|selected|this (?:list|table|sheet))\b|\b(?:in|un) (?:[^\W\d_]+ ){1,3}?(?:ka|ke|ki|ko|se|me|mein|main|par|pe)\b|\b(?:inh?[ie]|unh?[ie]|in[ktm]\w*|un[ktm]\w*|isi|usi|inhe|unhe)\b|(?:इन|उन|इसी|उसी|यही|वही)(?![^\W\d_])|(?:इन|उन)(?:का|के|की|को|में|से)", re.I)
+
+
+def _of_these(old: Plan, new: Plan, message: str, frames: Sequence[Frame]) -> None:
+    """A sheet added to a list of some entries takes in the same entries when the message speaks of them; else the reply says what it takes in."""
+    for sheet in new.sheets:
+        base = next((s for s in old.sheets if s.only and s.tables == sheet.tables and not s.first), None)
+        if base is None or sheet.only or any(idkey(s.name) == idkey(sheet.name) for s in old.sheets):
+            continue
+        f = next((f for f in frames if f.name in base.tables), None)
+        summed = f is not None and rules.adds_up(base, f) and rules._of_the_groups(base, f)[0]      # "customers above 5 lakh" is no condition on one bill
+        if _THESE.search(message) and not _ALL_OF_THEM.search(message) and not re.search(r"\bsaar[aei]\b|सारे|सारी", message, re.I) and not summed:
+            sheet.only = base.only if re.search(r"\bor\b", base.only) else " and ".join(x if x.startswith(rules.ENTRIES) else f"{rules.ENTRIES} {x}" for x in re.split(r"\s+and\s+", base.only))
+        else:
+            new.remarks.append(f"“{sheet.name}” takes in all entries of the file, “{base.name}” only those where {base.only}. If you want the same entries in both, tell me.")
+
+
 def _made_up(old: Plan, new: Plan, message: str, wishes: Sequence[Ask], shown: Sequence[Frame]) -> list[str]:
     """Names in a new condition that neither the user nor any file gives."""
     said = _spelt(" ".join([message, *(a.means for a in wishes), *(s.only for s in old.sheets), *(c for f in shown for c in f.kinds), *(c.name for s in new.sheets for c in s.columns)]))
@@ -1334,6 +1503,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         changes = [c for c in changes if c.get("do") not in ("take out column", "work out differently") or {checker._stem(w) for w in _bare(c["column"])} - _LITTLE & said or _COLUMN_SAID.search(message) and not more]
         plan, wrong = check({**_applied(before, changes, message), "asks": [asdict(a) for a in wishes]}, message, shown, old.wants)
         plan.looks, plan.dropped = [], []                # read on their own
+        _of_these(old, plan, message, shown)
         plan.request, plan.wants, plan.procedures, plan.question, plan.charts = f"{old.request.rstrip('. ')}. {message.strip()}", old.wants, [], "", []
         for n, sheet in enumerate(plan.sheets):
             same = next((s for s in old.sheets if idkey(s.name) == idkey(sheet.name)), None)

@@ -238,7 +238,7 @@ def rows_behind(table: pd.DataFrame, used: pd.DataFrame | None, f: Frame, column
 
 
 # ------------------------------------------------------------------------------------------------- the whole table
-_ADDED = re.compile(r"%|\bper\s*cent|\bpercent|\bshare\b|\brate\b|\bratio\b|\bdays?\b|\bage\b|\byears?\b|\bprice\b|\bmargin\b", re.I)
+_ADDED = re.compile(r"%|\bper\s*cent|\bpercent|\bshare\b|\brate\b|\bratio\b|\bdays?\b|\bage\b|\byears\b|^(?:financial |fin\.? |accounting )?year$|\(year\)|\bprice\b|\bmargin\b", re.I)
 
 
 # the oldest or the latest date of the entries behind a row says nothing about which entries they are
@@ -252,12 +252,20 @@ def trace(made: Any) -> None:
         return
     planned = {c.name: c for c in made.sheet.columns}
     found: tuple[Frame, Rows] | None = None
+    best = (-1, False)
+
+    def taken_over(f: Frame, rows: Rows) -> int:
+        """How many of the columns taken over stand in the same rows of this table: row 4 is in every table, "North" is not."""
+        firsts = [x[0] if x else None for x in rows.of]
+        return sum(_folded(table[c.name]) == ["" if n is None else v for n, v in zip(firsts, _folded(f.df[c.source].iloc[[n or 0 for n in firsts]]))]
+                   for c in planned.values() if c.how == "copy" and c.source in f.kinds and c.name in table) if len(firsts) == len(table) else 0
     for f in frames:
         rows = rows_behind(table, made.used, f, [k for k, c in planned.items() if not (c.how == "work out" and _FIRST_OR_LAST.match(c.rule))])
-        if rows is not None and (found is None or rows.single and not found[1].single):
-            found = (f, rows)
-            if rows.single:
-                break
+        if rows is None:
+            continue
+        rank = (taken_over(f, rows) if len(frames) > 1 else 0, rows.single)
+        if rank > best:
+            found, best = (f, rows), rank
     if found is None:
         f, rows = frames[0], Rows()
     else:
@@ -286,7 +294,7 @@ def trace(made: Any) -> None:
         got = _figure_trace(name, goal, c, f, rows, terms, constants, made)
         if got.kind == "not found":                      # a figure of the second table, or the plan's own rule worked out once more
             got = _from_another(name, goal, c, f, terms, constants, made) or _by_rule(goal, c.rule, f, rows, terms, made.period_end) or got
-        elif got.kind == "worked out" and (not np.any(np.nan_to_num(goal)) or got.template) and (not got.template or any(idkey(t.label) not in idkey(c.rule) and _cell(t) in got.template for t in terms)):       # a way that is right by chance of the figures
+        elif got.kind == "worked out" and (not np.any(np.nan_to_num(goal)) or any(idkey(t.label) not in idkey(c.rule) and (_cell(t) in got.template or t.label in got.text) for t in terms)):       # a way that is right by chance of the figures
             got = _by_rule(goal, c.rule, f, rows, terms, made.period_end) or got
         made.traces[name] = got
         whole_file = made.used is not None and name in made.used and len(rows.taken) == len(f.df)      # worked out for every row before the table was cut
@@ -298,6 +306,10 @@ def trace(made: Any) -> None:
             made.faults.append(f'the figures of “{name}” could not be worked out again from {f.source}')
         if got.kind == "share" and "the rows shown" in got.text and len({n for of in rows.of for n in of}) < len(rows.taken):
             made.faults.append(f'“{name}” is a share of the total of the rows shown only. Work it out over all rows and do not cut the table: that is done afterwards')
+    from audit_agent.genesis import rules
+    if made.sheet.only and rows.taken and (missed := rules.broken(made.sheet.only, f, made.period_end, "", rows.taken, 
+                                                                                [c.name for c in made.sheet.columns if c.how == "work out"] + ([] if rows.single else [k for k, kind in f.kinds.items() if kind == "number"]))):
+        made.faults.append(f"rows are taken in that do not meet the condition “{' and '.join(missed)}”")
     if rows.of and not made.sheet.first:
         shown = {n for of in rows.of for n in of}
         lost = [n for n in rows.taken if n not in shown]

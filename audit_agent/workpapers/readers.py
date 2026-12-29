@@ -464,8 +464,9 @@ class Table:
                 kinds[name] = "code"
         if kinds and not {"text", "code"} & set(kinds.values()):       # nothing but figures: the first column names the rows when its whole numbers are all different
             first_name = self.columns[0]
-            held = [n for r in body if self.positions[first_name] < len(r) and (n := num(r[self.positions[first_name]])) is not None]
-            if len(held) > 2 and len(set(held)) == len(held) and all(n >= 0 and float(n).is_integer() for n in held) and not _QUANTIFIED.search(first_name):
+            at = self.positions[first_name]
+            held = [float(num(r[at]) or 0) for r in body if at < len(r) and num(r[at]) is not None]
+            if len(held) > 2 and len(set(held)) == len(held) and all(v >= 0 and v.is_integer() for v in held) and not _QUANTIFIED.search(first_name):
                 kinds[first_name] = "code"
         self.kinds = kinds
         text_columns = [n for n in self.columns if kinds[n] == "text"]

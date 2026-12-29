@@ -85,7 +85,9 @@ def _adds_up(name: str, trace: Trace | None, values: Sequence[Any], rule: str = 
         return True                                      # "0-30 days" holds amounts, whatever its name says
     if trace is None or trace.kind in ("blank", "text", "class", "stat") or _ADDED.search(name) or not looks.number(next((v for v in values if v is not None and v == v), None)):
         return False
-    return not re.search(r"percentage|per cent|divided by|share of|^(?:days|years|months) from|lower of|higher of", trace.text)
+    if re.search(r"/\s*[\d,]+\s*(?:[*]\s*[\d.]+\s*)?$", rule) and not re.search(r"/.*/", rule):
+        return True                                      # in lakhs, or a rate applied to an amount
+    return not re.search(r"percentage|per cent(?! of)|divided by|share of|^(?:days|years|months) from|lower of|higher of", trace.text)
 
 
 def _row_words(numbers_: Sequence[int], most: int = 12) -> str:

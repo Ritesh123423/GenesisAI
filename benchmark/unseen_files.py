@@ -146,7 +146,6 @@ def right() -> dict[int, dict]:
     """For every request: the rows (a name and the figures or texts that stand beside it) and how many rows there are."""
     def rows(d, n=None, order=False):
         return {"rows": d, "count": len(d) if n is None else n, "order": order}
-    owed = [(b[0], b[6] - b[7]) for b in BILLS]
     nature = _sums(BILLS, lambda b: b[3], lambda b: b[4])
     net = sum(b[4] for b in BILLS)
     supplier = _sums(BILLS, lambda b: b[1], lambda b: b[4], lambda b: b[5], lambda b: b[6] - b[7])

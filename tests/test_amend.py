@@ -192,6 +192,22 @@ class InAnyWording(Amending):
         self.assertEqual([x["No."] for x in self.log(wb)], sorted(x["No."] for x in self.log(wb)), "the log goes on from one message to the next")
         self.assertEqual({x["What you said"] for x in self.log(wb)}, {"sabse bada upar rakho", "sirf 10,000 se zyada wale", "ek alag sheet me saare bill bhi do"})
 
+    def test_a_sheet_about_the_listed_entries_takes_in_no_others(self):
+        listed = [column(c, "copy", c) for c in ("Bill", "Party", "Due")]
+        more = {"do": "add sheet", "name": "By party", "tables": ["Table 1"], "each_row": "each Party", "columns": [column("Party", "copy", "Party"), column("Total due", rule="sum of Due")], "only": "", "order": "", "first": 0}
+        for said, wanted in (("in bills ka party wise total ek aur sheet me", {"Kiran Stores": 41000, "Lotus Mart": 52000}), ("add a sheet with the total of these per party", {"Kiran Stores": 41000, "Lotus Mart": 52000}),
+                             ("इन बिलों का पार्टी वार जोड़ अलग शीट में", {"Kiran Stores": 41000, "Lotus Mart": 52000}), ("party wise total of all bills on one more sheet", {"Kiran Stores": 41000, "Lotus Mart": 60000, "Moti Traders": 9000})):
+            first, _ = self.say("bills over 10,000", plan(wants="Bills over 10,000", asks=[ask("bills over 10,000")], sheets=[sheet("Big bills", listed, only="Due > 10000")]), names=("dues.xlsx",))
+            self.assertEqual(first["status"], "COMPLETED", first["content"])
+            self.session, self.made = first["session_id"], first["artifacts"][0]
+            final, _ = self.then(said, wishes(table(said, "one more sheet: total per party")), changes(more))
+            ws = self.workbook(final)["By party"]
+            got = {r[0]: r[1] for r in ws.iter_rows(values_only=True) if r[0] in ("Kiran Stores", "Lotus Mart", "Moti Traders")}
+            self.assertEqual(got, wanted, (said, final["content"]))
+            self.assertEqual(final["status"], "COMPLETED", final["content"])
+            if len(wanted) == 3:
+                self.assertIn("takes in all entries of the file", final["content"])
+
     def test_a_figure_of_many_entries_stands_and_the_reply_says_it_no_longer_agrees(self):
         self.start()
         final, _ = self.then("Lotus Mart ka 61,000 hona chahiye", wishes({"words": "Lotus Mart ka 61,000 hona chahiye", "means": "the figure of Lotus Mart should be 61,000", "kind": "cell", "row": 0, "column": "Due", "beside": "Lotus Mart", "should_be": "61,000"}))

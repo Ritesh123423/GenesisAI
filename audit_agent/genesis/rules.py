@@ -125,7 +125,7 @@ def _spans(rest: str, names: list[str], kinds: dict[str, str]) -> tuple[str, lis
 # --------------------------------------------------------------------------------------------------- a condition written out
 _OPS = (("less than or equal to", "<="), ("more than or equal to", ">="), ("greater than or equal to", ">="), ("is lower than", "<"), ("is less than", "<"), ("is more than", ">"), ("is greater than", ">"), ("is higher than", ">"),
         ("lower than", "<"), ("less than", "<"), ("more than", ">"), ("greater than", ">"), ("higher than", ">"), ("at least", ">="), ("at most", "<="), ("up to", "<="), ("is below", "<"), ("is above", ">"), ("below", "<"), ("above", ">"),
-        ("exceeds", ">"), ("is before", "<"), ("is after", ">"), ("before", "<"), ("after", ">"), ("≤", "<="), ("≥", ">="), ("is not", "!="), ("is equal to", "=="), ("equals", "=="), ("<>", "!="))
+        ("exceeds", ">"), ("is before", "<"), ("is after", ">"), ("before", "<"), ("after", ">"), ("older than", ">"), ("earlier than", "<"), ("later than", ">"), ("≤", "<="), ("≥", ">="), ("is not", "!="), ("is equal to", "=="), ("equals", "=="), ("<>", "!="))
 _DAY = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})|(\d{4})-(\d{1,2})-(\d{1,2})")
 DATE = _DAY.pattern.replace("(", "(?:")                   # the same as a part of a longer pattern
 
@@ -146,7 +146,43 @@ def _known_day(day: pd.Timestamp, ends: Any, said: str) -> bool:
     if ends is None:
         return any(_day_in(m.group()) == day for m in _DAY.finditer(said))
     end = pd.Timestamp(ends)
-    return any(_day_in(m.group()) == day for m in _DAY.finditer(said)) or any(abs((end - pd.DateOffset(months=k) + pd.offsets.MonthEnd(0) - day).days) <= 1 for k in range(0, 121))
+    return any(_day_in(m.group()) == day for m in _DAY.finditer(said)) or any(abs((end - pd.DateOffset(months=k) + pd.offsets.MonthEnd(0) - day).days) <= 1 for k in range(-60, 121))
+
+
+_CLOSE = r"(?:the )?(?:(?:period|year)[_ ]end(?: date)?|end of the (?:period|year)|(?:current|today'?s?|reporting|balance sheet|as[- ]on|cut[- ]?off) date|today|now)"
+_SHIFT = re.compile(r"(.+?)\s*([-+])\s*(\d{1,4})\s*(days?|weeks?|months?|years?)?", re.I)
+
+
+def _moment(text: str, kinds: dict[str, str], ends: Any, said: str) -> str:
+    """A day as pandas: a date column, the period end, a date, each with days, months or years added ("Invoice Date + 90 days"); else empty."""
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    column = next((c for c, kind in kinds.items() if kind == "date" and idkey(c) == idkey(text)), "")
+    if column:
+        return f"df[{column!r}]"
+    if re.fullmatch(_CLOSE, text, re.I):
+        return "period_end" if ends is not None else ""
+    day = _day_in(text)
+    if day is not None:
+        return f"pd.Timestamp({f'{day:%Y-%m-%d}'!r})" if _known_day(day, ends, said) else ""
+    shift = _SHIFT.fullmatch(text)
+    base = _moment(shift.group(1), kinds, ends, said) if shift else ""
+    if not shift or not base:
+        return ""
+    return f"({base} {shift.group(2)} pd.DateOffset({(shift.group(4) or 'days').lower().rstrip('s')}s={int(shift.group(3))}))"
+
+
+def broken(only: str, f: Frame, ends: Any, said: str, taken: Sequence[int], finished: Sequence[str] = ()) -> list[str]:
+    """The parts of a condition that can be read and that rows taken in do not meet. A part about a column of the finished table is not about one entry."""
+    out = []
+    for part in [only] if re.search(r"\s+or\s+|\bbetween\b", only) else re.split(r"\s+and\s+", only):
+        if not part.strip().startswith(ENTRIES) and any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", part, re.I) for name in finished):
+            continue
+        met = rows_met(part, f, ends, said)
+        if met is not None and not set(taken) <= set(met):
+            out.append(part.strip())
+    return out
 
 
 def _days(text: str, kinds: dict[str, str]) -> str:
@@ -268,9 +304,13 @@ def rows_met(only: str, f: Frame, ends: Any, said: str) -> list[int] | None:
 def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, days: str = "") -> str:
     """A condition written out with columns of the table ("Selling Price < Cost Rate", "Due Date < 31-03-2025 and Balance > 0"), as
     pandas; else empty. ``days``: what the bare word "days" stands for."""
+    rule = re.sub(rf"(?<!\w){ENTRIES} ", "", rule)
     rule = re.sub(r"^\s*(?:only |where |rows |items |those |yes |if )*(?:where |if |with )?", "", rule.strip(), flags=re.I).strip(" .")
     rule = re.sub(r"(?:,|;|then)?\s*(?:yes\b)?\s*(?:,|;)?\s*(?:otherwise|else)\s*:?\s*'?no'?$", "", rule, flags=re.I).strip()
-    between = re.fullmatch(r"(.+?) (?:is )?between (\S+) and (\S+)", rule, re.I)
+    whole = re.fullmatch(r"([^'\"<>=!]+?)\s*(==?|!=)\s*(['\"])([^'\"]+)\3", rule)       # one name in quotation marks, whatever words it holds
+    if whole and (column := next((c for c, kind in kinds.items() if kind in ("text", "id") and idkey(c) == idkey(whole.group(1))), "")) and column in f.df and whole.group(4).strip().casefold() in {str(v).strip().casefold() for v in f.df[column].dropna()}:
+        return f"(df[{column!r}].astype(str).str.strip().str.casefold() {'!=' if whole.group(2) == '!=' else '=='} {whole.group(4).strip().casefold()!r})"
+    between = re.fullmatch(r"(.+?) (?:is )?between (\S+|[^<>=]+?) and ([^<>=]+?)", rule, re.I)
     if between:
         rule = f"{between.group(1)} >= {between.group(2)} and {between.group(1)} <= {between.group(3)}"
     if re.search(r"\bthen\b.*['\"]|['\"].*\bif\b", rule):      # "if A > 0 then 'Income' else 'Expenses'" gives classes, no yes or no
@@ -296,6 +336,7 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
         if named := _named_rows(part, kinds, f):
             codes.append(f"({named})")
             continue
+        part = re.sub(rf"^(.+?)\s+(?:is |was )?(?:more than|older than|over|at least)\s+(\d+ (?:day|week|month|year)s?)\s+(?:old at|before|prior to)\s+({_CLOSE}|{DATE})$", r"\1 < \3 - \2", part.strip(), flags=re.I)
         for words, sign in _OPS:
             part = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", f" {sign} ", part, flags=re.I)
         part = re.sub(r"^(.+?)\s+is\s+(['\"]?(?:yes|no)['\"]?)$", r"\1 = \2", part.strip(), flags=re.I)
@@ -305,6 +346,15 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
         left, sign, right = (m.group(1).strip() or last), "==" if m.group(2) == "=" else m.group(2), m.group(3).strip()
         last = left
         column = next((c for c in kinds if idkey(c) == idkey(left)), "")
+        old = re.fullmatch(r"(\d+)\s*(day|month|year)s?(?: old| ago| (?:before|prior to) (.+))?", right, re.I)
+        if column and kinds[column] == "date" and old and (not old.group(3) or re.fullmatch(_CLOSE, old.group(3), re.I)) and ends is not None:      # "Invoice Date older than 90 days"
+            codes.append(f"((df[{column!r}] + pd.DateOffset({old.group(2).lower()}s={int(old.group(1))})) {sign.translate(str.maketrans('<>', '><'))} period_end)")
+            continue
+        if not (column and kinds[column] == "date") or re.search(r"[-+]\s*\d+\s*(?:day|week|month|year)", right, re.I) or re.fullmatch(_CLOSE, right, re.I):
+            here, there = _moment(left, kinds, ends, said), _moment(right, kinds, ends, said)
+            if here and there and "df[" in here + there:
+                codes.append(f"({here} {sign} {there})")
+                continue
         count = days if re.fullmatch(r"(?:the )?(?:number of )?(?:days|age|ageing|overdue days|days overdue|age in days)", left, re.I) else _days(left, kinds)
         if count:
             figure = re.fullmatch(r"(\d+(?:\.\d+)?)(?: days)?", right)
@@ -495,8 +545,12 @@ def _only(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], ends: Any, 
     code = tested(sheet.only, kinds, f, ends, said)
     words = " and ".join(f"same {c}" for c in _repeated(sheet.only, kinds)) + " more than once" if "duplicated(" in code else sheet.only
     if not code and not REPEATS.search(sheet.only):      # whether an entry stands twice cannot be told from one row
-        code, words = ask("Which rows are wanted?", sheet.only, ["wanted", "not wanted"], {k: v for k, v in kinds.items() if k not in f.kinds and v == "number"})
-        code = f"{code} == 'wanted'" if code else ""
+        parts = [sheet.only] if re.search(r"\s+or\s+|\bbetween\b", sheet.only) else re.split(r"\s+and\s+", sheet.only)
+        read = [x for part in parts if (x := tested(part, kinds, f, ends, said))]
+        rest = " and ".join(part for part in parts if not tested(part, kinds, f, ends, said))      # only what the program cannot read by itself is asked
+        code, words = ask("Which rows are wanted?", rest, ["wanted", "not wanted"], {k: v for k, v in kinds.items() if k not in f.kinds and v == "number"})
+        code = " & ".join([*read, f"({code} == 'wanted')"]) if code else ""
+        words = " and ".join([*(p for p in parts if p not in rest), words]) if code and read else words
     if code:
         for column in _dates_in(code, kinds):
             out.tell(f"df[{column!r}].isna()", f"Rows without {column}: #. They could not be judged and are not in the list.")
@@ -657,6 +711,9 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
     return out
 
 
+ENTRIES = "entries with"         # a condition on the entries of the file, whatever columns the finished table has
+
+
 def _of_the_groups(sheet: Sheet, f: Frame) -> tuple[str, str]:
     """The condition of a table that adds up in two parts: (what is asked of a finished row, what is asked of an entry of the file).
     "Balance > 10 lakh" in a list of customers with their balance means the balance of the customer, not of one bill."""
@@ -664,6 +721,9 @@ def _of_the_groups(sheet: Sheet, f: Frame) -> tuple[str, str]:
     names = {idkey(c.source): c.name for c in sheet.columns if c.how == "copy" and f.kinds.get(c.source) == "number"}
     groups, each = [], []
     for part in re.split(r"\s+(?:and|&)\s+", _in_figures(sheet.only)) if sheet.only else ():
+        if part.strip().startswith(ENTRIES):
+            each.append(part)
+            continue
         left = part
         for words, sign in _OPS:
             left = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", f" {sign} ", left, flags=re.I)
@@ -673,6 +733,8 @@ def _of_the_groups(sheet: Sheet, f: Frame) -> tuple[str, str]:
             groups.append(f"{next(c.name for c in sheet.columns if idkey(c.name) == key)} {m.group(2)} {m.group(3)}")
         elif m and key in names:
             groups.append(f"{names[key]} {m.group(2)} {m.group(3)}")
+        elif re.search(r"[<>=]", left) and any(c.how == "work out" and c.name not in f.kinds and re.search(rf"(?<!\w){re.escape(c.name)}(?!\w)", left) for c in sheet.columns):
+            groups.append(left.strip())                  # "Total Spent > Allowed": two columns of the finished row
         else:
             each.append(part)
     return " and ".join(groups), " and ".join(each) if groups else sheet.only

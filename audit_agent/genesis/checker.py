@@ -237,14 +237,14 @@ _LOOSE = frozenset("""a an the of for in on at to by with from and or as is are 
 make made create prepare give need want get help show shown list listed find check calculate compute add added include including put work out separate separately different sheet sheets table tables column columns row rows
 workpaper working paper papers report format file files excel data detail details summary summarise summarize total totals per against which who whose what how many much there not no than then so do does did has have having
 using use based according wise item items entry entries record records value values amount amounts figure figures number one two three new another same both along required requires request requested whether should will can client audit
-highest lowest largest biggest top first last most least greatest order sorted sort descending ascending space blank empty room rupee rupees rs inr""".split())
+highest lowest largest biggest top first last most least greatest order sorted sort descending ascending space blank empty room rupee rupees rs inr money paisa paise rupaya rupaye keep place""".split())
 _ALIKE = ({"customer", "debtor", "receivable", "party", "client", "buyer"}, {"supplier", "vendor", "creditor", "payable", "party"}, {"sale", "revenue", "turnover", "invoice", "billing"}, {"purchase", "bill", "invoice", "expense"},
           {"gst", "tax", "cgst", "sgst", "igst", "vat"}, {"ageing", "aging", "age", "overdue", "band", "bucket", "slab", "day", "old", "older"}, {"stock", "inventory", "item", "goods"}, {"difference", "variance", "gap", "mismatch"},
           {"change", "movement", "moved", "variance", "growth", "increase", "decrease"}, {"confirmation", "confirm", "confirmed"}, {"book", "ledger"}, {"nrv", "realisable", "realizable", "selling", "market"}, {"duplicate", "twice", "repeated", "repeat"},
           {"month", "monthly"}, {"quarter", "quarterly"}, {"year", "yearly", "annual"}, {"salary", "wage", "payroll", "pay"}, {"bank", "cash"}, {"percentage", "percent", "share", "proportion", "contribution"}, {"average", "avg", "mean"},
           {"remark", "comment", "note", "observation"}, {"cost", "expense", "expenditure"}, {"slow", "moving", "moved", "issue", "issued", "used", "unused"}, {"state", "region", "location", "place"})
 _SIGNS = ((r"%", "percentage"), (r"<", "less below lower under"), (r">", "more above greater over exceeding older"), (r"\b20\d\d\b|\d\d-\d\d\b", "year"), (r"more than once", "duplicate twice repeat double two times same entered recorded booked again"), (r" - |\bless\b|\bminus\b", "difference"),
-          (r"/ ?1,?00,?000\b|0\.00001\b", "lakh lakhs lac"), (r"/ ?1,?00,?00,?000\b", "crore crores"), (r"/ ?1000\b", "thousand thousands"), (r"\bblank\b|\bempty\b", "not missing without pending unpaid open"))
+          (r"/ ?1,?00,?000\b|0\.00001\b", "lakh lakhs lac"), (r"/ ?1,?00,?00,?000\b", "crore crores"), (r"/ ?1000\b", "thousand thousands"), (r"\bblank\b|\bempty\b", "not missing without pending unpaid open"), (r"\bascending\b", "earliest oldest soonest lowest smallest"), (r"\bdescending\b", "latest newest recent highest biggest"))
 _COLUMN_FOR = re.compile(r"\bcolumns?\b", re.I)
 _TO_FILL = re.compile(r"\b(?:columns?|space|blank|empty|confirmations?|remarks?|comments?|references?|ref|sign\w*|working paper|workpaper)\b", re.I)
 _LOOK = re.compile(r"\b(?:colou?r|bold|border|font|width|wide|highlight|shade|align|format|green|blue|red|yellow|grey|gray|orange|sum|total)\w*\b", re.I)
@@ -308,6 +308,8 @@ def words_of(texts: Iterable[str]) -> set[str]:
     text = _plain_numbers(" ".join(texts))
     for sign, meant in _SIGNS:
         text += " " + meant if re.search(sign, text) else ""
+    if len(re.findall(r"\bwhere [^=]{2,40} = '", text)) > 1:             # a column for every class, a row for each of the others
+        text += " across along down side cell grid matrix columns"
     return {_stem(w) for w in re.findall(r"[^\W_]+", text)}
 
 
