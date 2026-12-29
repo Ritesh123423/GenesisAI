@@ -44,6 +44,8 @@ class Figure:
     file: str = ""            # a client file: then ``row`` and ``cell`` are places in it
     unsure: bool = False      # only a name and a number were given: to be asked before it is changed
     home: dict[str, Any] = field(default_factory=dict)      # the very cell of the client's file, once it is known
+    heading: str = ""         # the heading it stands under, when that is known for certain
+    text: str = ""            # words, not a figure, to be put into the cell
 
 
 @dataclass
@@ -62,6 +64,14 @@ class Wording:
     what: str
     new: str
     old: str = ""
+
+
+@dataclass
+class Change:
+    """Another make-up of the tables: a column, a condition, an order, one more sheet. ``means``: the change in plain English."""
+    words: str
+    means: str
+    part: str = ""            # the words of the message that ask for just this
 
 
 @dataclass
@@ -797,6 +807,17 @@ def _clauses(text: str) -> list[str]:
     return [c.strip(" ,.;") for c in out if c.strip(" ,.;")]
 
 
+def is_question(message: str) -> bool:
+    """Whether a message only asks something ("why is this so high?") and complains of nothing."""
+    text = plain(message)
+    return bool(_QUESTION.search(text)) and not (_MISSED.search(text) or _WRONG.search(text) or _SHOULD.search(text))
+
+
+def telling(text: str) -> list[str]:
+    """The words of a plain text that say something about a workbook."""
+    return _telling(text)
+
+
 def may_be_a_remark(message: str) -> bool:
     """Whether a message may be about the workpaper although no pattern fits; what it means can only be told with the words of the workbook."""
     text = plain(message)
@@ -921,7 +942,7 @@ def to_data(wish: Any) -> dict[str, Any]:
 
 
 def from_data(data: dict[str, Any]) -> Any:
-    kinds = {c.__name__: c for c in (Look, Figure, Check, Wording, Undo, Unclear, Setting)}
+    kinds = {c.__name__: c for c in (Look, Figure, Check, Wording, Undo, Unclear, Setting, Change)}
     values = {k: v for k, v in data.items() if k != "type"}
     if values.get("held") is not None:
         values["held"] = from_data(values["held"])

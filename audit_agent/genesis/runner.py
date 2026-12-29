@@ -136,6 +136,8 @@ class Made:
     tries: int = 0
     code: str = ""
     seconds: float = 0.0
+    answered: dict[str, Any] = field(default_factory=dict)    # what the model said a word or a rule means, so that it is read the same way again
+    typed: dict[tuple[str, int], Any] = field(default_factory=dict)     # (column, row of the table) -> a figure the user gave for that place
 
 
 class Stopped(Exception):
@@ -343,6 +345,17 @@ def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: 
     return made, wrong
 
 
+def again(plan: Plan, sheet: Sheet, held: dict[str, Any], shown: Sequence[Frame], files: Sequence[Path], ends: Any) -> Made | None:
+    """A table worked out again by the program it was made with, without the model; None when that program no longer gives it."""
+    frames = [f for t in sheet.tables for f in shown if f.name == t] or list(shown[:1])
+    made, _ = _tried(plan, sheet, held["code"], frames, files, ends, " ".join(held["decided"].values()), held["decided"].get("", ""))
+    if made is None:
+        return None
+    made.decided, made.plain, made.code, made.tries, made.answered = dict(held["decided"]), list(held["plain"]), held["code"], 1, dict(held["answered"])
+    made.faults = list(dict.fromkeys([*made.faults, *held["doubts"]]))
+    return _closed(made)
+
+
 # --------------------------------------------------------------------------------------------------- what is put in words
 MOST_READ = 9                # rows a second reading looks at
 _CLASSES = 8                 # a column of at most so many different words puts the rows into classes
@@ -427,7 +440,7 @@ def _first_of(made: Made, n: int) -> str:
     return next((str(made.table[c.name].iloc[n])[:50] for c in made.sheet.columns if made.table[c.name].iloc[n] not in (None, "") and not tracing.is_figure([made.table[c.name].iloc[n]])), f"row {n + 1}")
 
 
-def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence[Path], ends: Any, *, gateway: Gateway, engagement_id: str = "", given: str = "",
+def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence[Path], ends: Any, *, gateway: Gateway, engagement_id: str = "", given: str = "", answered: dict[str, Any] | None = None,
                log: Callable[[str], None] = lambda _: None, stopped: Callable[[], bool] = lambda: False) -> Made:
     """Write, run and check the program for one table. The best table so far is kept with what is still wrong with it."""
     by_name = {f.name: f for f in shown}
@@ -436,6 +449,13 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
         return Made(sheet, error="none of the files holds a table to work from")
     said = " ".join([plan.request, given, *(t for f in frames for t in (*f.titles, f.source))])
     best: Made | None = None
+    answered = dict(answered or {})
+
+    def meaning(word: str, choices: list[str]) -> str:
+        key = "count of " + " ".join(sorted({w for w in re.findall(r"[^\W\d_]+", word.casefold())} - {"and", "or", "not"}))
+        if answered.get(key) not in choices:
+            answered[key] = rules.meaning_of(word, choices, plan.request, f=frames[0], gateway=gateway, engagement_id=engagement_id)
+        return str(answered[key])
 
     def drafted(hints: dict[str, str]) -> Draft | None:
         """What follows from the plan by itself; the model only reads rules in words. Two tables at once need a program."""
@@ -444,10 +464,13 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
         f = frames[0]
 
         def ask(what: str, rule: str, classes: list[str], more: dict[str, str]) -> tuple[str, str]:
-            log(f"Reading the rule “{rule[:80]}”…")
             hint = next((h for name, h in hints.items() if f'"{name}"' in what), "")
-            return rules.decide(what, rule, classes, f, more, ends, gateway, engagement_id, hint)
-        return rules.draft(sheet, f, ends, said, ask, lambda word, choices: rules.meaning_of(word, choices, plan.request, f, gateway, engagement_id))
+            key = "rule " + " | ".join([rule, *classes, *more])
+            if hint or key not in answered:
+                log(f"Reading the rule “{rule[:80]}”…")
+                answered[key] = list(rules.decide(what, rule, classes, f, more, ends, gateway, engagement_id, hint))
+            return answered[key][0], answered[key][1]
+        return rules.draft(sheet, f, ends, said, ask, meaning)
 
     so_far = drafted({})
     for again in range(2):
@@ -460,7 +483,7 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
         if made is None or wrong:
             so_far = None                       # the plan was not read as it was meant: the model writes the whole program
             break
-        made.decided, made.plain, made.tries, made.code = dict(so_far.decided), so_far.plain, again + 1, code
+        made.decided, made.plain, made.tries, made.code, made.answered = dict(so_far.decided), so_far.plain, again + 1, code, answered
         log(f'Reading "{sheet.name}" a second time…')
         doubts = read_again(plan, made, gateway, engagement_id)
         made.faults = list(doubts.values())
@@ -498,7 +521,7 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
         if made is None:
             last.error = wrong[0]
         else:
-            made.decided, made.plain = dict(decided), so_far.plain if so_far else []
+            made.decided, made.plain, made.answered = dict(decided), so_far.plain if so_far else [], answered
             if not wrong:
                 doubts = read_again(plan, made, gateway, engagement_id)
                 wrong = [v for k, v in doubts.items() if k not in decided]      # a rule read into tests is not for the program to put right

@@ -173,6 +173,46 @@ class WhatFollowsFromThePlanNeedsNoModel(OnFiles):
 
 
 @pytest.mark.needs("sandbox")
+class WhichRowsAreWanted(OnFiles):
+    """A condition on a table with one row per customer, written in the ways people and models write it. No model is asked."""
+    ROWS = [["Party", "Bill", "Due"], ["Kiran & Co", "K-1", 700000], ["Kiran & Co", "K-2", 600000], ["Lotus", "L-1", 900000], ["Moti", "M-1", 50000], ["Moti", "M-2", 40000]]
+
+    def parties(self, only, columns=(("Party", "copy", "Party"), ("Balance", "copy", "Due"))):
+        evidence = Evidence(files(dues=book(Bills=self.ROWS)), quick=True)
+        frames = list(evidence.frames.values())
+        one = planner.Sheet("Dues", [frames[0].name], "each party", [planner.Column(n, how, rule if how == "copy" else "", rule if how != "copy" else "") for n, how, rule in columns], only)
+        return runner.make_sheet(planner.Plan("dues of the parties, 10 lakh", sheets=[one]), one, frames, evidence.files, None, gateway=Scripted())
+
+    def test_a_figure_is_asked_of_the_finished_row_and_not_of_one_bill(self):
+        for only in ("Balance > 1000000", "Due > 1000000", "Balance is above 10 lakh", "total Due more than 0.1 crore"):
+            made = self.parties(only)
+            self.assertIsNotNone(made.table, (only, made.error))
+            self.assertEqual((list(made.table["Party"]), list(made.table["Balance"]), made.faults), (["Kiran & Co"], [1300000], []), only)
+
+    def test_names_are_left_out_or_picked_in_any_wording(self):
+        for only in ("Party <> 'Lotus'", "Party is not Lotus", "not Lotus", "exclude Lotus", "Party not in (Lotus)", "Party is Moti or Kiran & Co", "Party in ('Kiran & Co', 'Moti')"):
+            made = self.parties(only)
+            self.assertIsNotNone(made.table, (only, made.error))
+            self.assertEqual((sorted(made.table["Party"]), made.faults), (["Kiran & Co", "Moti"], []), only)
+
+    def test_the_oldest_date_of_a_group_is_no_name_of_the_group(self):
+        rows = [["Party", "Bill", "Due", "Due Date"], *[[p, b, d, datetime(2025, m, 3)] for (p, b, d), m in zip(self.ROWS[1:], (9, 4, 6, 8, 7))]]
+        evidence = Evidence(files(dues=book(Bills=rows)), quick=True)
+        frames = list(evidence.frames.values())
+        for rule in ("min(Due Date)", "earliest Due Date for the party", "oldest Due Date"):
+            one = planner.Sheet("Dues", [frames[0].name], "each party", [planner.Column("Party", "copy", "Party"), planner.Column("Due", "copy", "Due"), planner.Column("Since", "work out", rule=rule)])
+            made = runner.make_sheet(planner.Plan("dues", sheets=[one]), one, frames, evidence.files, None, gateway=Scripted())
+            self.assertIsNotNone(made.table, (rule, made.error))
+            self.assertEqual(([v.month for v in made.table["Since"]], made.faults), ([4, 6, 7], []), rule)
+
+    def test_counts_and_shares_in_the_words_of_a_spreadsheet(self):
+        for count, part in (("COUNT(Bill)", "Balance / SUM(Balance) * 100"), ("count of Bill where Party = Party", "Balance as a percentage of the total"), ("number of bills for the party", "percentage of total Balance")):
+            made = self.parties("", (("Party", "copy", "Party"), ("Balance", "copy", "Due"), ("Bills", "work out", count), ("Share", "work out", part)))
+            self.assertIsNotNone(made.table, (count, part, made.error))
+            self.assertEqual(list(made.table["Bills"]), [2, 1, 2])
+            self.assertEqual([round(v, 2) for v in made.table["Share"]], [round(v / 22900, 2) for v in (1300000, 900000, 90000)])
+
+
 class ARuleInWordsBecomesTests(OnFiles):
     RULE = "'Fit' for own cranes and for hired ones that stay 3 months or less; 'Return' for hired ones that stay longer"
     COLUMNS = [Column("Crane", "copy", "Crane"), Column("Class", "work out", "", RULE)]

@@ -22,7 +22,7 @@ from openpyxl.comments import Comment
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from . import corrections, documents, full_review, looks, pack, procedures
-from .corrections import Check, Figure, Known, Look, Setting, Unclear, Wording, shown
+from .corrections import Change, Check, Figure, Known, Look, Setting, Unclear, Wording, shown
 from .full_review import CATALOGUE, SHEET, Gap, Review
 from .maker import Outcome, write_procedures
 from .readers import num
@@ -65,6 +65,7 @@ class Spot:
     values: Any = None              # the whole row it stands in
     sources: Any = None             # pack.Sources, to read ``src`` with
     homes: list[dict[str, Any]] | None = None
+    empty: bool = False             # nothing stands there yet
 
 
 @dataclass
@@ -340,7 +341,7 @@ class Revision:
     def _say(self, spot: Spot, place: bool = True) -> str:
         """"Anita Menon, Net pay shown 19,580 (Payroll, row 5)"."""
         label = self._label(spot)
-        text = f"{label}{', ' if label and spot.heading else ''}{spot.heading} {shown(spot.value)}".strip()
+        text = f"{label}{', ' if label and spot.heading else ''}{spot.heading} {'(empty)' if spot.empty else shown(spot.value)}".strip()
         return f"{text} ({self._where(spot)})" if place else text
 
     def _label(self, spot: Spot) -> str:
@@ -377,6 +378,8 @@ class Revision:
         """(the figures all clues point to, why there are none, whether a name in the message was not found beside them)."""
         if f.sheets:
             pool = [s for s in pool if s.sheet in f.sheets] or pool
+        if f.heading:
+            pool = [s for s in pool if s.heading.strip().casefold() == f.heading.strip().casefold()] or pool
         if f.percent:
             rate = re.compile(r"%|\brates?\b|\bper\s*cent", re.I)
             pool = [s for s in pool if rate.search(s.heading) or rate.search(s.label) and abs(s.value) <= 100]
@@ -463,6 +466,8 @@ class Revision:
         sheets = list(dict.fromkeys(spot.sheet for _, spot in chosen))
         if len(chosen) > 6 and 1 < len(sheets) <= 12 and all(sheets):
             return self._ask(f, f"On which sheet is {'row ' + str(f.row) if f.row else 'the figure'} that {should}?", "target", sheets, [{"sheets": [s]} for s in sheets])
+        if len(chosen) > 6 and f.new is not None and len({(s.sheet, s.row) for _, s in chosen}) == 1:
+            chosen = sorted(chosen, key=lambda t: abs(t[1].value - f.new))[:5]       # type: ignore[operator]  # one row: the figures nearest to the one given
         if len(chosen) > 6:
             return self._ask(f, f"More than one figure fits. Which one {should}? Tell me the row or the name beside it.", "target")
         same_row = len({(s.sheet, s.row) for _, s in chosen}) == 1 and all(s.heading for _, s in chosen)
@@ -502,12 +507,8 @@ class Revision:
     def _settled(self, f: Figure, home: dict[str, Any], spot: Spot) -> Fix | Unclear:
         """The cell is known; what is to stand in it, in the client's unit and with the client's sign."""
         raw: Any
-        if home["kind"] == "cell":
-            grid = self._grid(home)
-            raw = grid[home["row"] - 1][home["col"] - 1] if home["row"] <= len(grid) and home["col"] <= len(grid[home["row"] - 1]) else None
-            held = num(raw) or 0.0
-        elif home["kind"] == "own":
-            raw = self.book[home["sheet"]].cell(home["row"], home["col"]).value
+        if home["kind"] in ("cell", "own"):
+            raw = self._raw(home, spot)
             held = num(raw) or 0.0
         else:
             raw, held = home["old"], float(home["old"])
@@ -532,6 +533,13 @@ class Revision:
         put: Any = text if text and _same(num(text), new) else int(new) if new == int(new) and not isinstance(raw, float) else new
         return Fix(f.words, home, spot, held, new, put)
 
+    def _raw(self, home: dict[str, Any], spot: Spot) -> Any:
+        """What stands in a cell of the client's file, or of this workbook."""
+        if home["kind"] == "own":
+            return self.book[home["sheet"]].cell(home["row"], home["col"]).value
+        grid = self._grid(home)
+        return grid[home["row"] - 1][home["col"] - 1] if home["row"] <= len(grid) and home["col"] <= len(grid[home["row"] - 1]) else None
+
     @staticmethod
     def _unit_name(unit: float) -> str:
         return {1e3: "thousands", 1e5: "lakhs", 1e6: "millions", 1e7: "crores"}.get(unit, f"units of {shown(unit)}")
@@ -540,14 +548,18 @@ class Revision:
 
     def carry_out(self, wishes: Sequence[Any]) -> Result:
         """Do what the wishes ask, write the log, save the workbook and read it back."""
-        kinds = {Look: "format change", Figure: "figure correction", Check: "missing procedure", Wording: "wording", Setting: "new limit"}
+        kinds = {Look: "format change", Figure: "figure correction", Check: "missing procedure", Wording: "wording", Setting: "new limit", Change: "change of the table"}
         self.result.kinds = list(dict.fromkeys(kinds[type(w)] for w in wishes if type(w) in kinds))
         before = copy.deepcopy(self.state)
-        self._figures([w for w in wishes if isinstance(w, Figure)])
+        if changes := [w for w in wishes if isinstance(w, Change)]:
+            self._changes(changes)
+        self._figures([w for w in wishes if isinstance(w, Figure) and not w.text])
         self._settings([w for w in wishes if isinstance(w, Setting)])
         self._checks([w for w in wishes if isinstance(w, Check)])
         for wish in wishes:
-            if isinstance(wish, Look):
+            if isinstance(wish, Figure) and wish.text:
+                self._words(wish)
+            elif isinstance(wish, Look):
                 self._look(wish)
             elif isinstance(wish, Wording):
                 self._wording(wish)
@@ -563,6 +575,44 @@ class Revision:
             self.state["last"] = next(line[2] for line in self.lines)
             self.result.open += self._read_back()
         return self.result
+
+    def _changes(self, wishes: list[Change]) -> None:
+        """Only a workbook made from a plan can be put together in another way (genesis/amend.py)."""
+        self.result.open += [f"“{w.part or w.words}”: the tables of this workbook were made by a ready-made check and cannot be put together in another way" for w in wishes]
+
+    def _words(self, wish: Figure) -> None:
+        """Words the user gives for one cell ("remarks of SBI: letter received")."""
+        hits = []
+        for ws in self.book:
+            if ws.title == pack.LOG or wish.sheets and ws.title not in wish.sheets:
+                continue
+            for top, left, right, last in (t[:4] for t in looks.roles(ws)["tables"]):
+                column = next((c for c in range(left, right + 1) if str(ws.cell(top, c).value or "").strip().casefold() == wish.heading.strip().casefold()), None)
+                for r in range(top + 1, last + 1) if column else ():
+                    label = " ".join(str(v) for c in range(left, right + 1) if c != column and isinstance(v := ws.cell(r, c).value, str) and not v.startswith("="))
+                    if (wish.row in (None, r)) and {c.rstrip("s") for c in wish.clues} <= {w.rstrip("s") for w in re.findall(r"[^\W_]+", label.casefold())}:
+                        hits.append((ws, r, column, label))
+        if len(hits) != 1:
+            self._wonder(self._ask(wish, f"Where should “{wish.text}” stand? Tell me the sheet, the row and the column.", "target"))
+            return
+        ws, r, column, label = hits[0]
+        cell = ws.cell(r, column)
+        old, cell.value = cell.value, wish.text
+        cell.data_type = "s"
+        kept = {"type": "put", "sheets": [ws.title], "label": label, "heading": wish.heading, "text": wish.text}
+        self.state["looks"] = [o for o in self.state["looks"] if not (o["type"] == "put" and (o["sheets"], o["label"], o["heading"]) == (kept["sheets"], label, wish.heading))] + [kept]
+        name = f"{_cut(label, 50)}, {wish.heading}"
+        self._line(wish.words, f"Text put in: {name}", f"{ws.title}, {get_column_letter(column)}{r}", _shown_value(old), wish.text)
+        self.result.said.append(f"**{name}** ({ws.title}, row {r}): “{wish.text}”.")
+        self.expected.append((name, lambda book: str(book[ws.title].cell(r, column).value) == wish.text))
+
+    def _put_words(self, ws: Any, one: dict[str, Any]) -> None:
+        """Words the user gave for a cell, on a sheet that was written again."""
+        for top, left, right, last in (t[:4] for t in looks.roles(ws)["tables"]):
+            column = next((c for c in range(left, right + 1) if str(ws.cell(top, c).value or "").strip() == one["heading"]), None)
+            for r in range(top + 1, last + 1) if column else ():
+                if " ".join(str(v) for c in range(left, right + 1) if c != column and isinstance(v := ws.cell(r, c).value, str) and not v.startswith("=")) == one["label"]:
+                    ws.cell(r, column).value = one["text"]
 
     def _wonder(self, question: Unclear) -> None:
         if self.result.question is None:
@@ -703,6 +753,9 @@ class Revision:
             for one in self.state["looks"]:
                 if one["type"] == "text":
                     self._replace(ws, one["old"], one["new"])
+                elif one["type"] == "put":
+                    if name in one["sheets"]:
+                        self._put_words(ws, one)
                 elif not one["sheets"] or name in one["sheets"]:
                     look = Look(**{k: v for k, v in one.items() if k != "type"})
                     if look.at and look.part in ("row", "cell"):

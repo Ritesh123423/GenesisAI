@@ -237,6 +237,10 @@ def rows_behind(table: pd.DataFrame, used: pd.DataFrame | None, f: Frame, column
 _ADDED = re.compile(r"%|\bper\s*cent|\bpercent|\bshare\b|\brate\b|\bratio\b|\bdays?\b|\bage\b|\byears?\b|\bprice\b|\bmargin\b", re.I)
 
 
+# the oldest or the latest date of the entries behind a row says nothing about which entries they are
+_FIRST_OR_LAST = re.compile(r"\W*(?:the )?(min|minimum|earliest|oldest|first|max|maximum|latest|newest|last|most recent)\b", re.I)
+
+
 def trace(made: Any) -> None:
     """Fill ``made.traces`` and add to ``made.faults`` what does not hold."""
     table, frames = made.table, made.frames
@@ -245,7 +249,7 @@ def trace(made: Any) -> None:
     planned = {c.name: c for c in made.sheet.columns}
     found: tuple[Frame, Rows] | None = None
     for f in frames:
-        rows = rows_behind(table, made.used, f, list(planned))
+        rows = rows_behind(table, made.used, f, [k for k, c in planned.items() if not (c.how == "work out" and _FIRST_OR_LAST.match(c.rule))])
         if rows is not None and (found is None or rows.single and not found[1].single):
             found = (f, rows)
             if rows.single:
@@ -456,6 +460,15 @@ def _text_trace(name: str, values: list[Any], c: Any, f: Frame, rows: Rows, made
             made.faults.append(f'“{name}” is not what the file has in “{c.source}” in {len(wrong)} rows')
             return Trace("not found", "")
         return Trace("copy", f"{c.source} as in the file")
+    if rows.of and c.how == "work out" and (end := _FIRST_OR_LAST.match(c.rule)):
+        pick = min if end.group(1).casefold() in ("min", "minimum", "earliest", "oldest", "first") else max
+        for column in sorted((k for k, kind in f.kinds.items() if kind == "date" and re.search(rf"(?<!\w){re.escape(k)}(?!\w)", c.rule, re.I)), key=len, reverse=True):
+            days = f.df[column]
+            due = [[days.iloc[x] for x in of if days.iloc[x] == days.iloc[x]] for of in rows.of]
+            if _folded(values) == _folded([pick(d) if d else None for d in due]):
+                return Trace("copy", f"the {'earliest' if pick is min else 'latest'} {column} of the entries behind the row")
+            made.faults.append(f"the dates of “{name}” are not the {'earliest' if pick is min else 'latest'} {column} in {f.source}")
+            return Trace("not found", "")
     if rows.of:
         put = _put_together(values, f, rows) or _calendar(values, f, rows)
         if put:

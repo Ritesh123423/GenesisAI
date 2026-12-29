@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import checker, paper, planner, runner, sandbox
+from audit_agent.genesis import amend, checker, paper, planner, runner, sandbox
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.workpapers import asked
 
@@ -90,10 +90,10 @@ def sources(prepared: Any) -> checker.Sources | None:
     return checker.Sources(prepared.evidence)
 
 
-def _folder(service: Any, prepared: Any) -> Path:
-    """The files of the turn under the names the user gave them."""
+def _folder(service: Any, prepared: Any, rows: list[dict[str, Any]] | None = None) -> Path:
+    """The files of the turn (or ``rows``) under the names the user gave them."""
     folder = Path(tempfile.mkdtemp(prefix="planned-")).resolve()
-    for row in _attached(prepared):
+    for row in _attached(prepared) if rows is None else rows:
         path, name = Path(prepared.workspace) / row["file"], re.sub(r"[/\\:]", "_", Path(str(row["filename"])).name)
         if Path(name).suffix.lower() != path.suffix.lower():
             name += path.suffix
@@ -281,7 +281,8 @@ def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], e
     missing += [line for one in made for line in checker.kept(one, book.ties)]
     stream.publish("tool_result", {"step": 2, "ok": True, "tool": "make_workpaper", "preview": {"sheets": [p.sheet for _, p in book.placed], "tries": sum(m.tries for m in made), "open": len(missing)}})
     title = plan.sheets[0].name if len(plan.sheets) == 1 else plan.wants or plan.sheets[0].name
-    files = service._publish_workpaper(prepared, request, book, stream, title[:60], f"genesis.runner ({plan.model})")
+    state = amend.remembered(plan, made, book, request=request, evidence=prepared.turn_evidence_ids, ends=ends, client=client, period=period)
+    files = service._publish_workpaper(prepared, request, book, stream, title[:60], f"genesis.runner ({plan.model})", state)
     if not files or files[0]["status"] != "READY":
         missing.append(f"the workbook: {files[0]['error'] if files else 'it could not be saved'}")
     return paper.reply(book), files, missing

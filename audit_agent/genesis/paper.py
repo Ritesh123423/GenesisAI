@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+import numpy as np
 import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.chart import BarChart, LineChart, PieChart, Reference
@@ -168,7 +169,10 @@ def _table_sheet(book: Any, made: Made, about: Sequence[str]) -> Placed:
         doubtful = got is not None and got.kind == "not found"
         for r, value in enumerate(values, place.first):
             cell = ws.cell(r, c)
-            if live and value is not None and all(m in letters for m in re.findall(r"\{(.+?)\}", live)):
+            given = (name, r - place.first) in made.typed
+            if given:
+                pass                                     # the user's own figure stands as it was given
+            elif live and value is not None and all(m in letters for m in re.findall(r"\{(.+?)\}", live)):
                 value = live
                 for m in re.findall(r"\{(.+?)\}", live):
                     value = value.replace(f"{{{m}}}", f"{letters[m]}{r}")
@@ -181,7 +185,7 @@ def _table_sheet(book: Any, made: Made, about: Sequence[str]) -> Placed:
             elif isinstance(value, str) and value[:1] in "=+-@" and len(value) > 1:
                 cell.data_type = "s"
             cell.value = value
-            if isinstance(value, str) and value.startswith("=") and not live and not waits:
+            if isinstance(value, str) and value.startswith("=") and (given or not live and not waits):
                 cell.data_type = "s"     # the client's own words, not a formula
             cell.border, cell.alignment = _BOX, Alignment(wrap_text=isinstance(value, str) and len(value) > 40, vertical="top")
             cell.number_format = "#,##0.00" if waits else "General" if isinstance(value, str) and not value.startswith("=") else shape
@@ -269,7 +273,7 @@ def _shown(cell: Any, value: Any) -> str:
 
 def _under(made: Made) -> list[str]:
     out = []
-    empty = [c.name for c in made.sheet.columns if c.how == "leave blank"]
+    empty = [c.name for c in made.sheet.columns if c.how == "leave blank" and (made.table is None or made.table[c.name].isna().any())]
     if empty:
         out.append(f"Left blank, to be filled in: {', '.join(empty)}.")
     return out + [f"Note: {n}" for n in made.notes]
@@ -283,6 +287,12 @@ def ties(made: Made) -> list[dict[str, Any]]:
         return out
     left = len(f.df) - len(rows.taken)
     for name, t in made.traces.items():
+        moved = [n for column, n in made.typed if column == name]
+        if moved and t.paper_total is not None and made.table is not None:      # the user's figure stands in the place of what the file gives
+            now = float(np.nansum(numbers(made.table[name])))
+            out.append({"sheet": made.sheet.name, "column": name, "how": t.text, "paper": now, "file": t.file_total or 0.0, "of": t.source, "where": f.source, "rows": _row_words([int(x) for x in f.df["_row"]], 3) if "_source" not in f.df else "all sheets",
+                        "left_out": 0.0, "rows_left_out": 0, "cut": False, "ties": False, "stated": None, "stated_ok": True, "given": [next((str(v) for v in made.table.iloc[n] if isinstance(v, str)), f"row {n + 1}") for n in moved]})
+            continue
         if t.paper_total is None or t.used_total is None or t.kind not in ("copy", "sum", "count") or _ADDED.search(name):
             continue
         cut = bool(made.sheet.first) and len(rows.of) and sum(map(len, rows.of)) < len(rows.taken)
@@ -391,15 +401,17 @@ def verify(paper: Paper) -> list[str]:
                 continue
             letter, off = get_column_letter(c), []
             for n, value in enumerate(table[name]):
-                if not isinstance(value, (int, float)) or isinstance(value, bool) or value != value:
-                    continue
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or value != value or (name, n) not in made.typed and any(k == n for _, k in made.typed) and made.traces[name].template:
+                    continue                             # a formula beside a figure of the user follows that figure
                 held = sums.safe(place.sheet, f"{letter}{place.first + n}")
                 if not isinstance(held, (int, float)) or abs(float(held) - float(value)) > max(0.011, abs(float(value)) * 1e-7):
                     off.append(place.first + n)
             if off:
                 wrong.append(f"“{name}” of the sheet “{place.sheet}” differs from what was worked out in row {', '.join(map(str, off[:5]))}")
     for t in paper.ties:
-        if not t["ties"]:
+        if t.get("given"):
+            wrong.append(f"{t['column']}: the total is now {money(t['paper'])}, but the rows of {t['where']} add up to {money(t['file'])}, because of the figure you gave for {', '.join(t['given'][:3])}. Tell me which entry of the file is wrong, and I correct it there")
+        elif not t["ties"]:
             wrong.append(f"{t['column']}: {money(t['paper'])} in the paper, {money(t['file'])} in {t['where']} (rows {t['rows']})")
     paper.faults = wrong
     return wrong
@@ -465,7 +477,7 @@ def reply(paper: Paper) -> str:
             parts.append(f"**{made.sheet.name}**: nothing found. No row of {made.main.source if made.main is not None else 'your file'} meets this condition: {made.none_found or made.sheet.only}." + "".join(f"\n- {n}" for n in made.notes))
             continue
         waiting = {c.name: next((x.name for x in made.sheet.columns if x.how == "leave blank" and x is not c and x.name in c.rule), "") for c in made.sheet.columns if _waiting(made, c.name)}
-        blank = [c.name for c in made.sheet.columns if c.how == "leave blank" and c.name not in waiting]
+        blank = [c.name for c in made.sheet.columns if c.how == "leave blank" and c.name not in waiting and (made.table is None or made.table[c.name].isna().any())]
         lines = [f"**{made.sheet.name}** ({len(made.table) if made.table is not None else 0} rows, from {made.main.source if made.main is not None else 'your files'})", "", _preview(made)]
         if blank:
             lines += ["", f"Left blank for you to fill in, because the files do not hold it: {', '.join(blank)}."]

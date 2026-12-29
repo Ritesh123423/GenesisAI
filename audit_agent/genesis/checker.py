@@ -315,6 +315,32 @@ def unanswered(plan: Any, gateway: Gateway, engagement_id: str = "") -> list[tup
     return [(a, " ".join(lost)) for k, (a, lost) in zip(keys, open_) if said.get(k) == NOTHING]
 
 
+def undone(plan: Any, changed: Sequence[tuple[str, str, Any, Any]], gateway: Gateway, engagement_id: str = "") -> list[Any]:
+    """The wishes of a follow-up that no change of the plan speaks for. ``changed`` as ``planner.differences`` gives it."""
+    asks = [a for a in plan.asks if not (_LOOK.search(a.means) and plan.looks and not _COLUMN_FOR.search(a.means))]
+    if not asks or not changed:
+        return asks
+    lines = {f"{what}, on “{where}”" + (f": {now}" if now else ""): f"{what} {where} {was or ''} {now or ''}" for what, where, was, now in changed}
+    open_ = [a for a in asks if any(not _held(w, {_stem(x) for x in re.findall(r"[^\W_]+", _plain_numbers(" ".join(lines.values())))}) for w in _words(re.sub(r"\b(?:remov|delet|chang|miss|forg|sort|only|keep|order|new|extra)\w*", " ", a.means)))]
+    for a in asks:
+        if a not in open_:
+            plan.answers[a.words] = next(iter(lines))
+    if not open_:
+        return []
+    keys = [f"wish {n}" for n in range(1, len(open_) + 1)]
+    one = {"type": "object", "properties": {"done_by": {"type": "string", "enum": [*lines, NOTHING]}}, "required": ["done_by"]}
+    ask = "Changes made to the workbook:\n" + "\n".join(f"- {x}" for x in lines) + "\n\n" + "\n".join(f"{k}: {a.means} (in the user's words: {a.words})" for k, a in zip(keys, open_))
+    system = 'You check whether a workbook was changed as the user asked. For each wish name the change that does it, or "nothing" when none does. JSON only.'
+    try:
+        reply = gateway.ask(Call("checking", [{"role": "system", "content": system}, {"role": "user", "content": ask}], engagement_id=engagement_id, timeout=90, prefer_local=False, request=plan.request, instruction=system,
+                                 schema={"type": "object", "properties": {k: one for k in keys}, "required": keys}, options={"temperature": 0, "num_predict": 60 * len(keys) + 40, "num_ctx": 8192}))
+    except GatewayError:
+        return []
+    said = {k: str((v or {}).get("done_by") or "") for k, v in (reply.data or {}).items()}
+    plan.answers |= {a.words: said[k] for k, a in zip(keys, open_) if said.get(k) not in (None, "", NOTHING)}
+    return [a for k, a in zip(keys, open_) if said.get(k) == NOTHING]
+
+
 def why_not(plan: Any, wish: str) -> str:
     """Why a wish is not fulfilled: the files do not hold it (then there is an empty column for it), or nothing answers it."""
     a = next((a for a in plan.asks if a.words == wish), None)

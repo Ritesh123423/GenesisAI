@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import ast
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import get_close_matches
-from typing import Any, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import pandas as pd
 
 from audit_agent.genesis.evidence import Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
-from audit_agent.genesis.planner import Column, Sheet
+
+if TYPE_CHECKING:                                        # the planner uses this module, so it cannot be loaded from here
+    from audit_agent.genesis.planner import Column, Sheet
 
 
 def described(frames: Sequence[Frame]) -> str:
@@ -47,9 +49,12 @@ _SAID = (("divided by", "/"), ("multiplied by", "*"), ("less", "-"), ("minus", "
 
 def share(rule: str, kinds: dict[str, str]) -> str:
     """A rule that is the share of a column in its own total ("X / sum of X of all rows * 100"), as pandas; else empty."""
+    said = re.fullmatch(r"\W*(?:(.+?)\W+(?:as )?(?:a |the )?(?:percentage|percent|share|%)(?: share)?(?: of| in)?(?: the)?(?: grand| overall)? total\W*(?:\*\s*100)?|(?:the )?(?:percentage|percent|share|%)(?: share)? of (?:the )?total (.+?))\W*", rule, re.I)
+    if said and (one := next((k for k, kind in kinds.items() if kind == "number" and idkey(k) == idkey(said.group(1) or said.group(2) or "")), "")):
+        return f"df[{one!r}] / df[{one!r}].sum() * 100"
     for name in sorted((k for k, kind in kinds.items() if kind == "number"), key=len, reverse=True):
         rest, times = re.subn(rf"(?<!\w){re.escape(name)}(?!\w)", "\x00", rule)
-        if times == 2 and re.fullmatch(r"\W*\x00\W*(?:/|÷|divided by|as (?:a )?(?:percentage|share|%) of|as % of)\W*(?:the )?(?:sum|total)?(?: of)?(?: all)?\W*\x00\W*(?:(?:of|for|over|in) (?:all )?(?:the )?(?:rows|ledgers|table|file)[\w ]*)?\W*(?:\*|x|×|times)?\W*(?:100)?\W*%?\W*", rest, re.I) \
+        if times == 2 and re.fullmatch(r"\W*(?:(?:the )?(?:sum|total)(?: of)?\W*)?\x00\W*(?:/|÷|divided by|as (?:a )?(?:percentage|share|%) of|as % of)\W*(?:the )?(?:sum|total)?(?: of)?(?: all)?\W*\x00\W*(?:(?:of|for|over|in) (?:all )?(?:the )?(?:rows|ledgers|table|file)[\w ]*)?\W*(?:\*|x|×|times)?\W*(?:100)?\W*%?\W*", rest, re.I) \
                 and re.search(r"\bsum\b|\btotal\b|\ball\b", rest, re.I):
             return f"df[{name!r}] / df[{name!r}].sum() * 100"
     return ""
@@ -156,6 +161,39 @@ def _repeated(rule: str, kinds: dict[str, str]) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+_TIMES = {"lakh": 1e5, "lakhs": 1e5, "lac": 1e5, "lacs": 1e5, "crore": 1e7, "crores": 1e7, "cr": 1e7, "thousand": 1e3, "k": 1e3, "million": 1e6, "mn": 1e6}
+_NONE_OF = re.compile(r"^(?:not|exclud\w+|except(?: for)?|without|leav\w+ out|other than|all but)\s+(?:in\s+)?(.+)$|^(.+?)\s+(?:is |are )?(?:excluded|left out|removed)$", re.I)
+
+
+def _in_figures(rule: str) -> str:
+    """ "10 lakh" as 1000000."""
+    return re.sub(rf"(\d[\d,]*(?:\.\d+)?)\s*({'|'.join(sorted(_TIMES, key=len, reverse=True))})\b", lambda m: f"{float(m.group(1).replace(',', '')) * _TIMES[m.group(2).casefold()]:.10g}", rule, flags=re.I)
+
+
+def _named_rows(rule: str, kinds: dict[str, str], f: Frame) -> str:
+    """Rows picked by the words that stand in them ("Customer is not A", "not in (A, B)", "exclude A", "Customer is A or B"), as pandas; else empty."""
+    rule = rule.strip()
+    words = {c: {str(v).strip().casefold() for v in f.df[c].dropna().unique()} for c, kind in kinds.items() if kind in ("text", "id") and c in f.df}
+
+    def listed(text: str, held: set[str]) -> list[str]:
+        """The names of a list, or nothing when one of them is not a word of the column."""
+        text = text.strip().strip("()[]").strip().casefold()
+        if text.strip("'\"") in held:
+            return [text.strip("'\"")]
+        got = [a or b for a, b in re.findall(r"'([^']+)'|\"([^\"]+)\"", text)]
+        for x in [] if got else re.split(r"\s*,\s*(?:and\s+|or\s+)?|\s+(?:or|nor)\s+", text):
+            x = x.strip()                                # "Kiran & Co" is one name, "Kiran and Moti" are two
+            got += [x] if x in held or not x else [y.strip() for y in re.split(r"\s+(?:and|&)\s+", x)]
+        return got if got and all(x in held for x in got) else []
+    for c in sorted(words, key=len, reverse=True):
+        m = re.fullmatch(rf"{re.escape(c)}\s*(?:is\s+|are\s+)?(not\s+in|not\s+one\s+of|not\s+equal\s+to|not|in|one\s+of|equal\s+to|equals|==|=|!=|<>|excludes|excluding)?\s*(.+)", rule, re.I)
+        if m and (names := listed(m.group(2), words[c])):
+            return f"{'~' if re.match(r'not|!|<|excl', m.group(1) or '', re.I) else ''}df[{c!r}].astype(str).str.strip().str.casefold().isin({names!r})"
+    m = _NONE_OF.match(rule)
+    found = [(c, names) for c, held in words.items() if (names := listed((m.group(1) or m.group(2)) if m else rule, held))]
+    return f"{'~' if m else ''}df[{found[0][0]!r}].astype(str).str.strip().str.casefold().isin({found[0][1]!r})" if len(found) == 1 else ""
+
+
 def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, days: str = "") -> str:
     """A condition written out with columns of the table ("Selling Price < Cost Rate", "Due Date < 31-03-2025 and Balance > 0"), as
     pandas; else empty. ``days``: what the bare word "days" stands for."""
@@ -164,6 +202,9 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
     between = re.fullmatch(r"(.+?) (?:is )?between (\S+) and (\S+)", rule, re.I)
     if between:
         rule = f"{between.group(1)} >= {between.group(2)} and {between.group(1)} <= {between.group(3)}"
+    rule = _in_figures(rule)
+    if named := _named_rows(rule, kinds, f):
+        return f"({named})"
     either = re.split(r"\s+or\s+", rule)
     if len(either) > 1:                                  # "Change % > 20 or Change % < -20"
         parts = [tested(x, kinds, f, ends, said, days) for x in either]
@@ -172,6 +213,9 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
         return f"(df.duplicated({again!r}, keep=False) & df[{again!r}].notna().all(axis=1))"
     codes, last = [], ""
     for part in re.split(r"\s+(?:and|&)\s+", rule):
+        if named := _named_rows(part, kinds, f):
+            codes.append(f"({named})")
+            continue
         for words, sign in _OPS:
             part = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", f" {sign} ", part, flags=re.I)
         m = re.fullmatch(r"(.*?)\s*(<=|>=|!=|==|<|>|=)\s*(.+?)", part.strip())
@@ -213,7 +257,7 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
 
 
 # --------------------------------------------------------------------------------------------------- one row per customer, month, …
-_TAKE = {"sum": "sum", "total": "sum", "count": "count", "number": "count", "average": "mean", "mean": "mean", "highest": "max", "maximum": "max", "largest": "max", "latest": "max", "lowest": "min", "minimum": "min", "smallest": "min", "earliest": "min"}
+_TAKE = {"sum": "sum", "total": "sum", "min": "min", "max": "max", "avg": "mean", "oldest": "min", "newest": "max", "count": "count", "number": "count", "average": "mean", "mean": "mean", "highest": "max", "maximum": "max", "largest": "max", "latest": "max", "lowest": "min", "minimum": "min", "smallest": "min", "earliest": "min"}
 _TAKEN = re.compile(rf"(?:the )?({'|'.join(_TAKE)})(?: of)?(?: all| the)? (.+)", re.I)
 _EACH = re.compile(r"\s*,?\s*(?:for|per|of|in|by) (?:the|each|every|that|this) (?:\w+ ?){1,3}$|\s+per (?:\w+ ?){1,2}$", re.I)
 _PARTS = (("month", "M", "%b-%Y"), ("quarter", "Q-MAR", "Q%q FY%F"), ("year", "Y-MAR", "FY%F"))       # quarters and years run from April; %F is the year they end in
@@ -371,7 +415,8 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
     """A table that adds rows up: one row per customer, state, month."""
     keys, others = grouping
     out.single = False
-    _only(out, sheet, f, kinds, ends, said, ask)
+    groups, each = _of_the_groups(sheet, f)
+    _only(out, replace(sheet, only=each), f, kinds, ends, said, ask)
     if not out.whole:
         out.left = [c for c in sheet.columns if c.how == "work out"]
         return out
@@ -395,7 +440,9 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
 
     def measure(rule: str, name: str) -> bool:
         nonlocal days, n
-        bare = _EACH.sub("", rule.strip().rstrip(".")).strip()
+        bare = re.sub(r"\s+(?:where|for which)\s+(.+?)\s*(?:=|==|is)\s*(?:the |that |this )?(?:same )?\W*\1\W*$", "", rule.strip().rstrip("."), flags=re.I)      # "where Customer = Customer" says nothing
+        bare = _EACH.sub("", bare).strip()
+        bare = re.sub(rf"^({'|'.join(_TAKE)})\s*\((.+)\)$", r"\1 of \2", bare, flags=re.I)                             # COUNT(Invoice No)
         m = _TAKEN.fullmatch(bare)
         if not m:
             return False
@@ -455,7 +502,7 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         if measure(c.rule, c.name):
             done[c.name] = "number"
             continue
-        rule = _EACH.sub("", c.rule)
+        rule = c.rule if share(c.rule, {**figures, **done}) else _EACH.sub("", c.rule)       # "of the total" is no group
         for m in reversed(list(re.finditer(rf"(?:the )?\b(?:sum|total) of (?:the )?({'|'.join(re.escape(k) for k in sorted(figures, key=len, reverse=True) if figures[k] == 'number') or 'x^'})(?: for (?:the|each) \w+)?", rule, re.I))):
             if re.search(r"\ball\b|\ball rows\b", rule[m.end():m.end() + 12], re.I):
                 continue                                 # the total of the whole table, not of the group
@@ -466,6 +513,9 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
                 measure(f"sum of {figure}", same)
             rule = rule[:m.start()] + same + rule[m.end():]
         known = {**done, **{h: "number" for h in hidden.values()}}
+        stand = {f"\x02{n}\x03": name for n, name in enumerate(sorted((k for k in done if k not in figures), key=len, reverse=True))}
+        for mark, name in stand.items():                 # "Balance per ledger" is no "Balance"
+            rule = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", mark, rule)
         for column in [x for x in figures if figures[x] == "number" and x not in known and re.search(rf"(?<!\w){re.escape(x)}(?!\w)", rule)]:
             same = next((k for k in done if next((x.source for x in sheet.columns if x.name == k), "") == column), "")
             if not same:
@@ -473,6 +523,8 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
                 measure(f"sum of {column}", same)
                 known[same] = "number"
             rule = re.sub(rf"(?<!\w){re.escape(column)}(?!\w)", same, rule)
+        for mark, name in stand.items():
+            rule = rule.replace(mark, name)
         code = expression(rule, known).replace("df[", "out[")
         test = "" if code else tested(rule, known, f, ends, said).replace("df[", "out[")
         if code or test:
@@ -482,9 +534,42 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         else:
             out.left.append(c)
     listed = ", ".join(f"{name!r}: ({column!r}, " + ("lambda s: s.sum(min_count=1)" if take == "sum" else repr(take)) + ")" for name, (column, take) in takes.items())
-    out.lines += ["used = df", f"out = df.groupby({by!r}, sort=False, dropna=False).agg(**{{{listed}}}).reset_index()", *after]
+    out.lines += ["used = df", f"out = df.groupby({by!r}, sort=False, dropna=False).agg(**{{{listed}}}).reset_index()"]
+    if groups:                                           # which customers, not which bills
+        known = {c.name: kinds.get(c.source, "text") for c in keys if c.name in takes or c.name in by} | done
+        code = tested(groups, known, f, ends, said).replace("df[", "out[")
+        if not code:
+            out.whole = False
+            return out
+        early = all(name in takes for name in done if f"out[{name!r}]" in code)
+        pick = [f"out = out[{code}].reset_index(drop=True)", f"used = df[pd.MultiIndex.from_frame(df[{by!r}].astype(str)).isin(pd.MultiIndex.from_frame(out[{by!r}].astype(str)))]"]
+        out.lines += [*pick, *after] if early else [*after, *pick]
+        out.decided[""] = " and ".join(x for x in (each, groups) if x)
+    else:
+        out.lines += after
     out.whole = not out.left
     return out
+
+
+def _of_the_groups(sheet: Sheet, f: Frame) -> tuple[str, str]:
+    """The condition of a table that adds up in two parts: (what is asked of a finished row, what is asked of an entry of the file).
+    "Balance > 10 lakh" in a list of customers with their balance means the balance of the customer, not of one bill."""
+    shown = {idkey(c.name) for c in sheet.columns if c.how != "leave blank" and (c.how == "work out" or f.kinds.get(c.source) == "number")}
+    names = {idkey(c.source): c.name for c in sheet.columns if c.how == "copy" and f.kinds.get(c.source) == "number"}
+    groups, each = [], []
+    for part in re.split(r"\s+(?:and|&)\s+", _in_figures(sheet.only)) if sheet.only else ():
+        left = part
+        for words, sign in _OPS:
+            left = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", f" {sign} ", left, flags=re.I)
+        m = re.fullmatch(r"(?:only |where |rows |with )*(?:(?:the )?(?:sum|total) (?:of )?)?(.*?)\s*(<=|>=|!=|==|<|>|=)\s*(-?[\d,.]+)\s*", left.strip(), re.I)
+        key = idkey(m.group(1)) if m else ""
+        if m and key in shown:
+            groups.append(f"{next(c.name for c in sheet.columns if idkey(c.name) == key)} {m.group(2)} {m.group(3)}")
+        elif m and key in names:
+            groups.append(f"{names[key]} {m.group(2)} {m.group(3)}")
+        else:
+            each.append(part)
+    return " and ".join(groups), " and ".join(each) if groups else sheet.only
 
 
 # --------------------------------------------------------------------------------------------------- conditions

@@ -22,7 +22,7 @@ import pandas as pd
 
 from audit_agent.genesis import checker, knowledge, rules
 from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey
-from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
+from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline, Reply
 from audit_agent.workpapers import corrections
 from audit_agent.workpapers.corrections import Look
 
@@ -119,6 +119,7 @@ class Plan:
     remarks: list[str] = field(default_factory=list)     # what the reply has to say about how the plan was read
     blanks: list[str] = field(default_factory=list)      # columns the files cannot fill, with what is missing
     uncovered: list[str] = field(default_factory=list)   # words of the request no part of the plan speaks for
+    already: list[str] = field(default_factory=list)            # what a follow-up asks for and the workbook has already
     answers: dict[str, str] = field(default_factory=dict)    # wish -> the part of the plan that answers it, where a second look was needed
     model: str = ""
     seconds: float = 0.0
@@ -488,7 +489,8 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
                 c.how, c.source, c.rule = "copy", years[0], ""
                 plan.remarks.append(f"“{c.name}” is about {years[0]} only.")
         condition = set(_bare(sheet.only)) - _LITTLE
-        if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) for c in sheet.columns):
+        limits = set(re.findall(r"\d+(?:\.\d+)?", sheet.only))
+        if condition and any(len(condition & set(_bare(c.rule))) >= 0.7 * len(condition) and limits <= set(re.findall(r"\d+(?:\.\d+)?", c.rule)) for c in sheet.columns):
             sheet.only = ""     # a column says which class a row belongs to: then the rows of the other classes stay in
         if rules.REPEATS.search(sheet.only) and len(sheet.columns) > 2:       # the list holds nothing but repeated entries: a column that says so again is empty talk
             sheet.columns = [c for c in sheet.columns if not re.fullmatch(r"(?:is |possible )?(?:duplicated?s?|repeated|twice)(?: entry| invoice| flag|\?)*", c.name.strip(), re.I)]
@@ -662,7 +664,7 @@ def _limits_lost(plan: Plan, request: str) -> list[tuple[Ask, str]]:
     """Wishes with a figure in them ("more than 20%") where the figure stands nowhere in the plan: the condition was lost on the way."""
     if not plan.sheets:
         return []
-    held = " ".join(x for s in plan.sheets for x in (s.name, s.only, s.order, str(s.first or ""), *(f"{c.name} {c.rule} {c.source}" for c in s.columns)))
+    held = " ".join(x for s in plan.sheets for x in (s.only, s.order, str(s.first or ""), *(f"{c.name} {c.rule} {c.source}" for c in s.columns)))
     known = {float(x) for x in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", held))}
     looks = {w for look in plan.looks for w in re.findall(r"\d+", look.words)} if any(look.do in ("size", "width", "number") for look in plan.looks) else set()
     out = []
@@ -778,3 +780,270 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         if a.words not in plan.uncovered:
             plan.uncovered.append(a.words)
     return finished(plan), shown
+
+
+# ------------------------------------------------------------------------------------------- a plan that is changed later
+def as_asked(plan: Plan, shown: Sequence[Frame]) -> dict[str, Any]:
+    """A plan in the form the model writes it."""
+    label = {f.name: f"Table {n}" for n, f in enumerate(shown, 1)}
+    return {"wants": plan.wants, "asks": [asdict(a) for a in plan.asks], "procedures": [],
+            "sheets": [{"name": s.name, "tables": [label[t] for t in s.tables if t in label], "each_row": s.each_row,
+                        "columns": [{"name": c.name, "how": c.how, "rule": c.source if c.how == "copy" else c.rule} for c in s.columns],
+                        "only": s.only, "order": s.order, "first": s.first} for s in plan.sheets], "looks": [], "question": ""}
+
+
+def _spelt(text: str) -> str:
+    return re.sub(r"\W+", " ", text.casefold()).strip()
+
+
+def differences(old: Plan, new: Plan) -> list[tuple[str, str, Any, Any]]:
+    """What sets two plans apart: (what, on which sheet, before, now)."""
+    out: list[tuple[str, str, Any, Any]] = []
+    before = {idkey(s.name): s for s in old.sheets}
+
+    def how(c: Column) -> str:
+        return "left blank" + (f", then {c.rule}" if c.rule else "") if c.how == "leave blank" else f"the column “{c.source}” of the file" if c.how == "copy" else c.rule
+    for s in new.sheets:
+        was = before.pop(idkey(s.name), None)
+        if was is None:
+            out.append((f"Sheet added: {s.name}", s.name, None, ", ".join(c.name for c in s.columns)))
+            continue
+        mine = {idkey(c.name): c for c in was.columns}
+        for c in s.columns:
+            held = mine.pop(idkey(c.name), None)
+            if held is None:
+                out.append((f"Column added: {c.name}", s.name, None, how(c)))
+            elif (held.how, held.source, _spelt(held.rule) if held.rule else "", held.rule if re.search(r"[<>=*/+-]", held.rule) else "") != (c.how, c.source, _spelt(c.rule) if c.rule else "", c.rule if re.search(r"[<>=*/+-]", c.rule) else ""):
+                out.append((f"Worked out in another way: {c.name}", s.name, how(held), how(c)))
+        out += [(f"Column taken out: {c.name}", s.name, how(c), None) for c in mine.values()]
+        for what, a, b in (("Rows wanted", was.only or "all rows", s.only or "all rows"), ("Order of the rows", was.order or "as in the file", s.order or "as in the file"), ("One row for each", was.each_row, s.each_row),
+                           ("Number of rows", was.first or "all", s.first or "all")):
+            if _spelt(str(a)) != _spelt(str(b)) or what == "Rows wanted" and a != b:
+                out.append((what, s.name, a, b))
+    out += [(f"Sheet taken out: {s.name}", s.name, ", ".join(c.name for c in s.columns), None) for s in before.values()]
+    drawn = [(c.kind, c.sheet) for c in old.charts]
+    out += [(f"{c.kind.capitalize()} chart added", c.sheet, None, c.of or "the first figure") for c in new.charts if (c.kind, c.sheet) not in drawn]
+    return out
+
+
+_REVISE = """An Excel workbook was made from the plan below. The user has looked at it and wants something changed. The message may be in English, Hindi or Hinglish and badly spelt; "chhoot gaya", "reh gaya", "bhool gaye" and "छूट गया" mean that something was forgotten and has to be added. Write down only the changes that carry the message out, each as one entry. Do not calculate anything; Python does the work.
+
+changes, do = one of:
+- "add column": name; how = "copy" (rule = the one column of the table it is taken from), "work out" (rule = in words how, with the names of the columns), or "leave blank" (rule empty) when no table holds it, such as a confirmation, a reference, a signature or remarks; before = the column it stands in front of, or empty for the end.
+- "take out column": column. Only when the user wants the whole column gone; to leave out one name or some entries use "rows".
+- "work out differently": column, and its new rule.
+- "rows": only = the whole condition for the rows that are wanted, with the names of the columns ("<column> > 500000", "<column> is not <the name the user gives>"), or empty when all are wanted; first = how many rows, or 0 for all. "Top 5" is first = 5, only = empty, and an "order" with the highest first.
+- "order": order = the column and the direction.
+- "one row for each": each_row = what one row stands for from now on.
+- "ageing bands": bands = the last day of each band, in order ("30, 60, 90").
+- "add sheet": one more table with its own columns, condition and order. "take out sheet": sheet.
+- "chart": chart = pie, bar or line."""
+
+
+def _changes_form(old: Plan, tables: Sequence[str]) -> dict[str, Any]:
+    names = {"type": "string", "enum": [s.name for s in old.sheets]}
+    columns = {"type": "string", "enum": list(dict.fromkeys(c.name for s in old.sheets for c in s.columns))}
+    how = {"type": "string", "enum": ["copy", "work out", "leave blank"]}
+    column = _form(name=_text(60), how=how, rule=_text(200))
+
+    def one(do: str, **more: dict[str, Any]) -> dict[str, Any]:
+        return _form(do={"type": "string", "enum": [do]}, sheet=names, **more)
+    first = {"type": "integer", "minimum": 0, "maximum": 1000}
+    kinds = [one("add column", name=_text(60), how=how, rule=_text(200), before={"type": "string", "enum": [*columns["enum"], ""]}), one("take out column", column=columns), one("work out differently", column=columns, rule=_text(200)),
+             one("rows", only=_text(160), first=first), one("order", order=_text(80)), one("one row for each", each_row=_text(80)), one("ageing bands", bands=_text(60)), one("take out sheet"), one("chart", chart={"type": "string", "enum": ["pie", "bar", "line"]}),
+             _form(do={"type": "string", "enum": ["add sheet"]}, name=_text(60), tables=_list({"type": "string", "enum": list(tables)}, 2), each_row=_text(80), columns=_list(column, 12), only=_text(160), order=_text(80), first=first)]
+    return _form(changes={"type": "array", "items": {"anyOf": kinds}, "minItems": 1, "maxItems": 10})
+
+
+def _band_columns(sheet: dict[str, Any], said: str) -> None:
+    """Other limits for the bands of days a sheet has, in the place of the old ones."""
+    ends = [int(x) for x in re.findall(r"\d+", said)]
+    if len(ends) == 1:                                   # "bands of 45 days": three of them, and the rest
+        ends = [ends[0], ends[0] * 2, ends[0] * 3]
+    ends = sorted({e for e in ends if e > 1})
+    old = [n for n, c in enumerate(sheet["columns"]) if re.search(r"\bdays\b.*[<>]", c["rule"])]
+    if not ends or not old:
+        return
+    what = re.split(r"\s+(?:where|when|if)\s+", sheet["columns"][old[0]]["rule"], maxsplit=1, flags=re.I)[0]
+    bands = [(f"0-{ends[0]} days", f"days <= {ends[0]}"), *((f"{a + 1}-{b} days", f"days > {a} and days <= {b}") for a, b in zip(ends, ends[1:])), (f"Over {ends[-1]} days", f"days > {ends[-1]}")]
+    rest = [c for n, c in enumerate(sheet["columns"]) if n not in old]
+    sheet["columns"] = [*rest[:old[0]], *({"name": n, "how": "work out", "rule": f"{what} where {r}"} for n, r in bands), *rest[old[0]:]]
+
+
+_OUT = re.compile(r"\b(?:remov\w*|exclud\w*|delet\w*|drop\w*|leav\w* out|tak\w* out|without|except|not include|skip)\b", re.I)
+_BANDS = re.compile(r"\b(?:bands?|buckets?|slabs?|age?ing|intervals?|age brackets?)\b", re.I)
+
+
+def _surely(wish: Ask, before: dict[str, Any], shown: Sequence[Frame]) -> list[dict[str, Any]]:
+    """The changes for a wish that can mean one thing only: names of the file left out or picked, and other limits for bands of days.
+    Everything else is for the model."""
+    text = f"{wish.means} {wish.words}"
+    out: list[dict[str, Any]] = []
+    for sheet in before["sheets"]:
+        frames = [f for n, f in enumerate(shown, 1) if f"Table {n}" in sheet["tables"]]
+        if _BANDS.search(text) and re.search(r"\d", wish.words) and any(re.search(r"\bdays\b.*[<>]", c["rule"]) for c in sheet["columns"]):
+            ends = [int(b) for _, b in re.findall(r"(\d+)\s*(?:-|–|to|se)\s*(\d+)", wish.words)] or [int(x) for x in re.findall(r"\d+", wish.words)]      # as the user typed them
+            out.append({"do": "ageing bands", "sheet": sheet["name"], "bands": ", ".join(map(str, ends))})
+        elif (gone := _OUT.search(wish.means)) or re.search(r"\bonly\b", wish.means, re.I):
+            for f in frames[:1]:
+                for c, kind in f.kinds.items():
+                    if kind not in ("text", "id"):
+                        continue
+                    held = [str(v).strip() for v in f.df[c].dropna().unique() if len(str(v).strip()) > 2]
+                    names = [v for v in held if re.search(rf"(?<!\w){re.escape(v)}(?!\w)", text, re.I)] if len(held) < 3000 else []
+                    if names and not any(idkey(x["name"]) == idkey(n) for x in sheet["columns"] for n in names):
+                        new = " and ".join(f"{c} is not {n}" for n in names) if gone else f"{c} in ({', '.join(repr(n) for n in names)})"
+                        out.append({"do": "rows", "sheet": sheet["name"], "only": f"{sheet['only']} and {new}" if sheet["only"] else new, "first": sheet["first"]})
+                        break
+    return out
+
+
+_PLACE = re.compile(r"\b(?:before|after|beside|next to|in front|left of|right of|first|between|pehle|pahle|baad|bagal|ke saath)\b|पहले|बाद|बगल", re.I)
+
+
+def _applied(raw: dict[str, Any], changes: Sequence[dict[str, Any]], message: str = "") -> dict[str, Any]:
+    """The plan with the changes made in it. A new column stands after the figures there are, or at the end when it is left blank,
+    unless the user names a place."""
+    raw = json.loads(json.dumps(raw))
+    for c in changes:
+        sheet = next((s for s in raw["sheets"] if s["name"] == c.get("sheet")), None)
+        do = c.get("do")
+        if do == "add sheet":
+            raw["sheets"].append({k: v for k, v in c.items() if k != "do"})
+        elif sheet is None:
+            continue
+        elif do == "add column" and not any(idkey(x["name"]) == idkey(c["name"]) for x in sheet["columns"]):
+            at = len(sheet["columns"])
+            while c["how"] != "leave blank" and at and sheet["columns"][at - 1]["how"] == "leave blank":
+                at -= 1
+            if _PLACE.search(message):
+                at = next((n for n, x in enumerate(sheet["columns"]) if x["name"] == c["before"]), at)
+            sheet["columns"].insert(at, {"name": c["name"], "how": c["how"], "rule": c["rule"]})
+        elif do == "take out column":
+            sheet["columns"] = [x for x in sheet["columns"] if x["name"] != c["column"]]
+        elif do == "work out differently":
+            for x in sheet["columns"]:
+                if x["name"] == c["column"]:
+                    x["how"], x["rule"] = "leave blank" if x["how"] == "leave blank" else "work out", c["rule"]
+        elif do == "rows":
+            sheet["only"], sheet["first"] = c["only"], c["first"]
+        elif do == "order":
+            sheet["order"] = c["order"]
+        elif do == "one row for each":
+            sheet["each_row"] = c["each_row"]
+        elif do == "ageing bands":
+            _band_columns(sheet, c["bands"])
+        elif do == "take out sheet" and len(raw["sheets"]) > 1:
+            raw["sheets"].remove(sheet)
+    return raw
+
+
+_COLUMN_SAID = re.compile(r"\bcol(?:umn|oumn|um|mn)?s?\b|\bkhan[ae]\b|कॉलम|खान[ाे]|स्तंभ", re.I)
+
+
+def _only_in_name(plan: Plan) -> list[str]:
+    """Sheets whose name promises a limit that no condition of theirs holds."""
+    out = []
+    for s in plan.sheets:
+        limit = re.search(r"\b(?:above|over|below|under|more than|less than|greater than|exceeding|up to|upto|>|<)\s*(?:rs\.?\s*)?([\d,.]+(?:\s*(?:lakhs?|lacs?|crores?|cr|k|thousand))?)", s.name, re.I)
+        if limit and not re.search(r"\d", s.only):
+            out.append(f'The sheet "{s.name}" is to hold only the rows {limit.group(0)}, but its condition (only) is {repr(s.only) if s.only else "empty"}. Write the condition with the name of the column.')
+    return out
+
+
+def _made_up(old: Plan, new: Plan, message: str, wishes: Sequence[Ask], shown: Sequence[Frame]) -> list[str]:
+    """Names in a new condition that neither the user nor any file gives."""
+    said = _spelt(" ".join([message, *(a.means for a in wishes), *(s.only for s in old.sheets), *(c for f in shown for c in f.kinds), *(c.name for s in new.sheets for c in s.columns)]))
+    out = []
+    for sheet in new.sheets:
+        for name in re.findall(r"\b[A-Z][a-z]{2,}\b", sheet.only):
+            if _spelt(name) not in said and not any(f.df[c].astype(str).str.contains(re.escape(name), case=False).any() for f in shown for c, kind in f.kinds.items() if kind != "number"):
+                out.append(f'The condition "{sheet.only}" speaks of "{name}", which the user did not say. Leave it out.')
+    return out
+
+
+def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *, gateway: Gateway | None = None, engagement_id: str = "", ends: Any = None,
+           log: Callable[[str], None] = lambda _: None) -> tuple[Plan, list[Frame], list[tuple[str, str, Any, Any]]]:
+    """The plan of a finished workbook, changed as the ``wishes`` of a message say: (the plan, the tables, what is different). What cannot be done stands in ``uncovered``."""
+    gateway = gateway or Gateway()
+    files, shown = outline(evidence, f"{old.request} {message}", OUTLINE_CHARS // 2)
+    every = {**evidence.frames, **shared(evidence.frames)}
+    shown += [every[t] for s in old.sheets for t in s.tables if t in every and not any(f.name == t for f in shown)]
+    before = as_asked(old, shown)
+    text = f"{files}\n" + (f"The period ends on {ends:%d-%m-%Y}.\n" if ends else "") + "\nPLAN OF THE WORKBOOK\n" + "\n".join(
+        f'Sheet "{s["name"]}" from {", ".join(s["tables"])}, one row per {s["each_row"] or "row of the table"}' + (f', only: {s["only"]}' if s["only"] else "") + (f', order: {s["order"]}' if s["order"] else "") + "\n"
+        + "\n".join(f'  column "{c["name"]}": {c["how"]}' + (f' = {c["rule"]}' if c["rule"] else "") for c in s["columns"]) for s in before["sheets"])
+    sure = {n: found for n, a in enumerate(wishes) if (found := _surely(a, before, shown))}
+    open_ = [a for n, a in enumerate(wishes) if n not in sure]
+    messages = [{"role": "system", "content": _REVISE}, {"role": "user", "content": f"{text}\n\nMESSAGE: {message.strip() if not sure else ' '.join(a.words for a in open_)}\n\nChanges to write down:\n" + "\n".join(f"- {a.means}" for a in open_)}]
+    form = _changes_form(old, [f"Table {n}" for n in range(1, len(shown) + 1)])
+    masked = Outline([{"headings": list(f.kinds), "rows": []} for f in shown])
+    log("Changing the plan of the workbook…")
+
+    def ask(turns: list[dict[str, str]]) -> Any:
+        return gateway.ask(Call("planning", turns, engagement_id=engagement_id, schema=form, timeout=180, prefer_local=False, outline=masked, instruction=_REVISE, request=message,
+                                options={"temperature": 0, "num_predict": 900, "num_ctx": 8192}))
+
+    said = {checker._stem(w) for w in _bare(" ".join([message, *(a.means for a in wishes)]))}
+
+    def settled(data: dict[str, Any]) -> tuple[Plan, list[str], list[tuple[str, str, Any, Any]]]:
+        changes = [*(c for found in sure.values() for c in found), *(data.get("changes") or [])]
+        # a column changes or goes only when the user speaks of it: leaving out a customer is no wish to lose the column of the customers
+        more = re.search(r"\b(?:add|include|another|new|also|extra)\b", " ".join(a.means for a in open_), re.I)
+        changes = [c for c in changes if c.get("do") not in ("take out column", "work out differently") or {checker._stem(w) for w in _bare(c["column"])} - _LITTLE & said or _COLUMN_SAID.search(message) and not more]
+        plan, wrong = check({**_applied(before, changes, message), "asks": [asdict(a) for a in wishes]}, message, shown, old.wants)
+        plan.looks, plan.dropped = [], []                # read on their own
+        plan.request, plan.wants, plan.procedures, plan.question, plan.charts = f"{old.request.rstrip('. ')}. {message.strip()}", old.wants, [], "", []
+        for n, sheet in enumerate(plan.sheets):
+            same = next((s for s in old.sheets if idkey(s.name) == idkey(sheet.name)), None)
+            if same is not None and next(s for s in before["sheets"] if s["name"] == same.name) == next((s for s in as_asked(plan, shown)["sheets"] if s["name"] == sheet.name), None):
+                plan.sheets[n] = same                    # nothing was changed in it
+                continue
+            _like_with_like(sheet, shown)
+            _runs_with_time(sheet, plan, shown)
+            _listed(sheet)
+            _both_ways(sheet, plan)
+            _spread_bands(sheet, plan, shown)
+            _band_total(sheet)
+            _waits(sheet)
+        plan.already = [f"“{c['column']}” is already {c['rule']}" for c in changes if c.get("do") == "work out differently" and _applied(before, [c]) == before]
+        there = {s.name for s in plan.sheets}
+        plan.charts = [c for c in old.charts if c.sheet in there] + [Chart(message.strip(), c["chart"], c["sheet"]) for c in changes if c.get("do") == "chart" and c["sheet"] in there]
+        return plan, wrong, differences(old, plan)
+    reply = ask(messages) if open_ else Reply("", {}, "", old.model, 0.0, {})
+    plan, wrong, changed = settled(reply.data or {})
+    wrong += _made_up(old, plan, message, wishes, shown)
+
+    def undone(plan: Plan, changed: Sequence[Any]) -> list[Ask]:
+        """Each change was written down for a wish; only when there are fewer changes than wishes one of them may be lost."""
+        return checker.undone(plan, changed, gateway, engagement_id) if len(changed) + len(plan.already) < len(plan.asks) else []
+    lost = undone(plan, changed)
+    wrong += [f'The user says "{a.words}" ({a.means}), but none of the changes does it.' for a in lost]
+    wrong += _only_in_name(plan)
+    if wrong and open_:
+        log("Checking the changed plan…")
+        try:
+            second = ask([*messages, {"role": "assistant", "content": reply.text}, {"role": "user", "content": "Correct the changes and give them again in full.\n- " + "\n- ".join(wrong[:6])}])
+            better, _, other = settled(second.data or {})
+            if other or not changed:
+                plan, changed, lost = better, other, undone(better, other)
+        except GatewayError:
+            pass
+    plan.uncovered = list(dict.fromkeys([*(a.words for a in lost), *(a.words for a, _ in _limits_lost(plan, message))]))
+    plan.model = reply.model
+    carried = {c.name for s in plan.sheets for c in s.columns}
+    plan.cautions = {**{k: v for k, v in old.cautions.items() if k in carried}, **plan.cautions}
+    plan.answers = {**old.answers, **plan.answers}
+    plan.asks = [*old.asks, *plan.asks]
+    return plan, shown, changed
+
+
+def to_data(plan: Plan) -> dict[str, Any]:
+    """The plan as plain data, to be kept with the conversation. The looks are kept with the other changes of the look."""
+    return {**{k: v for k, v in asdict(plan).items() if k not in ("looks", "already", "seconds", "question", "dropped", "uncovered")}}
+
+
+def from_data(data: dict[str, Any]) -> Plan:
+    data = dict(data)
+    return Plan(**{**data, "asks": [Ask(**a) for a in data["asks"]], "charts": [Chart(**c) for c in data["charts"]],
+                   "sheets": [Sheet(**{**s, "columns": [Column(**c) for c in s["columns"]]}) for s in data["sheets"]]})
