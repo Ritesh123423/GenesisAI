@@ -2470,13 +2470,8 @@ const I = (() => {
  * render an honest "not available" state instead of inventing data.
  * -------------------------------------------------------------------------*/
 const API = {
-  token: localStorage.getItem('genesis.token') || '',
+  /* The session is a cookie this page cannot read; the browser sends it along. */
   absent: new Set(),
-
-  setToken(t) {
-    this.token = t || '';
-    try { t ? localStorage.setItem('genesis.token', t) : localStorage.removeItem('genesis.token'); } catch {}
-  },
 
   /* Routes this build of the server is known to implement. In local mode the
      client does not issue requests to anything else: an unimplemented POST
@@ -2501,7 +2496,6 @@ const API = {
     }
     const headers = { 'Accept': 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (this.token) { headers['Authorization'] = 'Bearer ' + this.token; headers['X-Genesis-Token'] = this.token; }
     let res;
     try {
       res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -2640,7 +2634,6 @@ const API = {
   // Stop pressed: closing the page's own connection leaves the work running on this Mac, so the server is told as well.
   stopAssistantTurn(eid, sid) {
     const headers = { 'Content-Type': 'application/json' };
-    if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
     return fetch('/api/engagements/' + encodeURIComponent(eid) + '/assistant/stop',
       { method: 'POST', headers, body: JSON.stringify(sid ? { session_id: sid } : {}) }).catch(() => {});
   },
@@ -2714,7 +2707,6 @@ const Store = {
 
   onUnauthorised() {
     if (this.healthTimer) { clearInterval(this.healthTimer); this.healthTimer = null; }
-    API.setToken('');
     this.user = null;
     if (typeof Chat !== 'undefined') {
       if (Chat.abort) { try { Chat.abort.abort(); } catch {} Chat.abort = null; }
@@ -3255,7 +3247,7 @@ function DataTable(cfg) {
 // The server writes its own list of formats here (audit_agent/tools/formats.py), so the page never has a second one.
 const UPLOAD_FORMATS = "__UPLOAD_FORMATS__";
 const ACCEPTED = UPLOAD_FORMATS.accepted || [];
-const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 33 * 1024 * 1024;
 const UPLOAD_FORMAT_HINT = `${UPLOAD_FORMATS.hint} · ${Fmt.bytes(MAX_UPLOAD_BYTES)} max`;
 
 /** Drive a progress bar with a composited transform rather than its width. */
@@ -3867,7 +3859,6 @@ async function signOut() {
   if (!yes) return;
   await API.logout();
   if (Store.healthTimer) { clearInterval(Store.healthTimer); Store.healthTimer = null; }
-  API.setToken('');
   Store.user = null;
   if (typeof Chat !== 'undefined') {
     if (Chat.abort) { try { Chat.abort.abort(); } catch {} Chat.abort = null; }
@@ -4093,12 +4084,11 @@ function renderAuth() {
     btn.dataset.busy = '1';
     const res = await API.login(email, pw);
     delete btn.dataset.busy;
-    if (!res.ok || !res.data || !res.data.token) {
+    if (!res.ok || !res.data || !res.data.user) {
       errBox.hidden = false;
       errBox.innerHTML = `<div class="banner" data-tone="alert">${I.alert}<span>${esc(res.status === 401 || res.status === 400 ? 'Those credentials were not accepted. Check the address and password, or ask an administrator to reset it.' : (res.error || 'Sign-in failed.'))}</span></div>`;
       return;
     }
-    API.setToken(res.data.token);
     Store.user = res.data.user;
     root.hidden = true;
     await startApp();
@@ -4327,7 +4317,6 @@ const Assistant = {
         throw new Error('Select an engagement to use the engagement-scoped assistant.');
       }
       const headers = { 'Content-Type': 'application/json' };
-      if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
       const resp = await fetch(url, {
         method: 'POST',
         headers,
@@ -6035,7 +6024,6 @@ async function runReconciliationFallback(sources, onStatus) {
       + (clientName ? `\nClient / entity name: ${clientName}` : '')
       + '\nGenerate the Excel workpaper and PowerPoint report.';
     const headers = { 'Content-Type': 'application/json' };
-    if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
     const resp = await fetch('/api/chat', {
       method: 'POST', headers,
       body: JSON.stringify({
@@ -7751,11 +7739,12 @@ route({
         const dlLinks = Array.isArray(cr.exports) ? cr.exports : [];
         if (dlLinks.length) {
           stage.appendChild(h(`<div class="u-row u-wrap" style="gap:8px">${dlLinks.map(ex => `<a class="btn btn-sm" href="${esc(ex.download_url || ex.url)}" download>${I.download}<span>${esc(ex.filename || ex.label || 'Export')}</span></a>`).join('')}
-              <button type="button" class="btn btn-sm btn-primary" onclick="Router.go('reconciliation/${esc(cr.id)}')">Open full comparison &amp; side-by-side review</button>
+              <button type="button" class="btn btn-sm btn-primary" data-open-comparison>Open full comparison &amp; side-by-side review</button>
             </div>`));
         } else {
-          stage.appendChild(h(`<div><button type="button" class="btn btn-sm btn-primary" onclick="Router.go('reconciliation/${esc(cr.id)}')">Open full comparison &amp; side-by-side review</button></div>`));
+          stage.appendChild(h(`<div><button type="button" class="btn btn-sm btn-primary" data-open-comparison>Open full comparison &amp; side-by-side review</button></div>`));
         }
+        stage.querySelector('[data-open-comparison]').onclick = () => Router.go('reconciliation/' + cr.id);
         return;
       }
 
@@ -7935,7 +7924,6 @@ async function runProcedureFallback(engine, file, extra, evidenceId) {
       return { result: null, error: 'Select an engagement before running this procedure.' };
     }
     const headers = { 'Content-Type': 'application/json' };
-    if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
     const url = useScoped ? API.scopedAssistantTurnUrl(Store.engagementId) : '/api/chat';
     const body = useScoped
       ? {
@@ -10458,7 +10446,6 @@ async function sendChat() {
       throw new Error('Select an engagement to use the engagement-scoped assistant.');
     }
     const headers = { 'Content-Type': 'application/json' };
-    if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
     const url = useScoped ? API.scopedAssistantTurnUrl(Store.engagementId) : '/api/chat';
     const body = useScoped
       ? {
@@ -11289,7 +11276,6 @@ async function streamModelReply(text, attached, evidenceIds = []) {
       throw new Error('Select an engagement to use the engagement-scoped assistant.');
     }
     const headers = { 'Content-Type': 'application/json' };
-    if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
     const url = useScoped ? API.scopedAssistantTurnUrl(Store.engagementId) : '/api/chat';
     const body = useScoped
       ? {
@@ -11457,10 +11443,8 @@ async function streamModelReply(text, attached, evidenceIds = []) {
 
 async function downloadAuthenticatedFile(url, filename) {
   if (!url) { fail('Download unavailable', 'No download URL was provided by the server.'); return; }
-  const headers = {};
-  if (API.token) { headers['Authorization'] = 'Bearer ' + API.token; headers['X-Genesis-Token'] = API.token; }
   try {
-    const resp = await fetch(url, { headers });
+    const resp = await fetch(url);
     if (resp.status === 401) { Store.onUnauthorised(); fail('Session expired', 'Please sign in again to download this file.'); return; }
     if (!resp.ok) {
       let msg = `Download failed (${resp.status})`;
@@ -13077,6 +13061,7 @@ async function startApp() {
 }
 
 (async function boot() {
+  try { localStorage.removeItem('genesis.token'); } catch {}   // left there by earlier versions of this page
   try {
     const authed = await Store.boot();
     if (!authed) { renderAuth(); return; }
@@ -13090,8 +13075,9 @@ async function startApp() {
         <h3 style="margin-bottom:6px">GenesisAI could not start</h3>
         <p class="u-small u-muted">${esc(err.message || 'Unexpected error during start-up.')}</p>
         <p class="u-small u-muted">Confirm the server is running, then reload this page.</p>
-        <button class="btn btn-primary" onclick="location.reload()">Reload</button>
+        <button class="btn btn-primary" data-reload>Reload</button>
       </div>`));
+    b.querySelector('[data-reload]').onclick = () => location.reload();
   }
 })();
 </script>

@@ -17,6 +17,8 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import signin
+
 from audit_agent.web.platform_api import FileResponse, PlatformAPI
 
 
@@ -85,10 +87,10 @@ class PlatformAPITestCase(unittest.TestCase):
             "POST", "/api/auth/login", {}, {"email": email, "password": password}, Headers()
         )
         assert status == 200, payload
-        return payload["token"]
+        return payload["_set_cookie"]
 
     def call(self, method: str, path: str, body=None, token: str | None = None, query=None):
-        headers = Headers({"Authorization": f"Bearer {token}"} if token else {})
+        headers = Headers({"Cookie": signin.cookie(token)} if token else {})
         result = self.api.handle(method, path, query or {}, body, headers)
         self.assertIsNotNone(result, f"{method} {path} is not a platform route")
         if isinstance(result, FileResponse):
@@ -97,11 +99,12 @@ class PlatformAPITestCase(unittest.TestCase):
 
 
 class TestAuthentication(PlatformAPITestCase):
-    def test_login_returns_a_token_and_no_password_hash(self):
+    def test_login_hands_the_token_to_the_cookie_only_and_no_password_hash(self):
         status, payload = self.call("POST", "/api/auth/login",
                                     {"email": "auditor@genesisai.local", "password": "Auditor@1234"})
         self.assertEqual(status, 200)
-        self.assertTrue(payload["token"])
+        self.assertTrue(payload.pop("_set_cookie"))      # the server makes the header of it
+        self.assertEqual(set(payload), {"user", "expires_at"})
         self.assertNotIn("password_hash", payload["user"])
 
     def test_wrong_password_is_rejected(self):

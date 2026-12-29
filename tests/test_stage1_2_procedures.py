@@ -19,6 +19,8 @@ from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
 
+import signin
+
 from audit_agent.web.server import WebAppState, make_handler
 from audit_agent.platform.procedures import canonical_result_hash
 
@@ -96,10 +98,10 @@ class Stage12HTTPTests(unittest.TestCase):
             "client": self.login("client.acme@acme.local", "Client@1234"),
             "globex": self.login("client.globex@globex.local", "Client@1234"),
         }
-        auditor = self.api.auth.authenticate(self.tokens["auditor"])
+        auditor = self.api.auth.authenticate(self.tokens["auditor"].partition("=")[2])
         self.engagement_id = next(e["id"] for e in self.api.db.list_engagements_for_user(auditor) if "Cash" in e["name"])
         self.other_engagement_id = next(e["id"] for e in self.api.db.list_engagements_for_user(
-            self.api.auth.authenticate(self.tokens["admin"])) if e["id"] != self.engagement_id)
+            self.api.auth.authenticate(self.tokens["admin"].partition("=")[2])) if e["id"] != self.engagement_id)
         self.unassigned = self.api.auth.create_user(
             "unassigned-stage12@genesis.local", "Unassigned", "AUDITOR", None, "Stage12@1234")
         self.tokens["unassigned"] = self.login("unassigned-stage12@genesis.local", "Stage12@1234")
@@ -114,9 +116,10 @@ class Stage12HTTPTests(unittest.TestCase):
     def request(self, method: str, path: str, body: dict | None = None, role: str | None = None):
         headers = {"Content-Type": "application/json"}
         if role:
-            headers["Authorization"] = "Bearer " + self.tokens[role]
+            headers["Cookie"] = self.tokens[role]
         self.connection.request(method, path, json.dumps(body).encode() if body is not None else None, headers)
         response = self.connection.getresponse()
+        self.answer = response
         raw = response.read()
         content_type = response.getheader("Content-Type", "")
         if "application/json" in content_type:
@@ -131,7 +134,7 @@ class Stage12HTTPTests(unittest.TestCase):
     def login(self, email: str, password: str) -> str:
         status, payload, _ = self.request("POST", "/api/auth/login", {"email": email, "password": password})
         self.assertEqual(status, 200, payload)
-        return payload["token"]
+        return signin.from_answer(self.answer)
 
     def upload(self, role: str, engagement_id: str, filename: str, raw: bytes):
         path = "/api/portal/upload" if role == "client" else "/api/evidence/upload"
@@ -281,8 +284,8 @@ class Stage12HTTPTests(unittest.TestCase):
         self.assertEqual(status, 403, response)
 
     def test_client_document_extraction_engine_error_is_not_success(self):
-        client = self.api.auth.authenticate(self.tokens["client"])
-        admin = self.api.auth.authenticate(self.tokens["admin"])
+        client = self.api.auth.authenticate(self.tokens["client"].partition("=")[2])
+        admin = self.api.auth.authenticate(self.tokens["admin"].partition("=")[2])
         client_engagement = next(e["id"] for e in self.api.db.list_engagements_for_user(client))
         self.api.set_org_capabilities(admin, client["org_id"], ["document_extraction"])
         status, uploaded, _ = self.upload("client", client_engagement, "client-invoice.pdf",
@@ -450,7 +453,7 @@ class Stage12HTTPTests(unittest.TestCase):
         self.assertEqual(preview["pages"], [])
 
     def test_client_upload_status_manual_match_workpaper_rules_and_download_scope(self):
-        client = self.api.auth.authenticate(self.tokens["client"])
+        client = self.api.auth.authenticate(self.tokens["client"].partition("=")[2])
         client_engagement = next(e["id"] for e in self.api.db.list_engagements_for_user(client))
         request_status, request_payload, _ = self.request("POST", "/api/document-requests", {
             "engagement_id": client_engagement, "title": "Bank statement", "description": "April statement",
@@ -527,7 +530,7 @@ class Stage12HTTPTests(unittest.TestCase):
         status, downloaded, _ = self.request("GET", "/api/portal/download?name=authorized.xlsx", role="client")
         self.assertEqual(status, 200)
         self.assertEqual(downloaded, report.read_bytes())
-        globex = self.api.auth.authenticate(self.tokens["globex"])
+        globex = self.api.auth.authenticate(self.tokens["globex"].partition("=")[2])
         globex_dir = self.root / "output" / "client_outputs" / globex["org_id"]
         globex_dir.mkdir(parents=True, exist_ok=True)
         (globex_dir / "private.xlsx").write_bytes(b"private")

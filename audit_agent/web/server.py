@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
 import queue
 import re
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,9 +28,28 @@ from audit_agent.agent.sessions import ChatSessionStore
 from audit_agent.tools import formats
 from audit_agent.tools.collector import collect_evidence
 from audit_agent.web.build_info import build_info
-from audit_agent.web.platform_api import FileResponse, PlatformAPI
+from audit_agent.web.platform_api import MAX_UPLOAD_BYTES, FileResponse, PlatformAPI, session_cookie
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+MAX_BODY = 45 * 1024 * 1024              # one request
+MAX_BODY_SIGNED_OUT = 64 * 1024          # before sign-in there is nothing to send but an address and a password
+
+
+def page_policy(page: bytes) -> str:
+    """What the page may load and run: its own scripts, known by their fingerprint, and nothing from anywhere else.
+
+    Styles may stand in the page, because it sets them on single elements all over; a style cannot read or send anything here."""
+    own = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s).digest()).decode()}'" for s in re.findall(rb"<script>(.*?)</script>", page, re.S))
+    return (f"default-src 'none'; script-src {own}; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
+            "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+
+
+def workspace_roots(first: Path) -> tuple[Path, ...]:
+    """The folders the evidence folder may be set to, with everything below them: the one the program was started with, and
+    those in GENESIS_WORKSPACE_ROOTS (separated as in PATH). Only who starts the program can add one, not a page."""
+    more = [Path(p).expanduser().resolve() for p in os.environ.get("GENESIS_WORKSPACE_ROOTS", "").split(os.pathsep) if p.strip()]
+    return (first, *more)
 
 
 class WebAppState:
@@ -41,6 +63,7 @@ class WebAppState:
         output_dir: str = "./audit_output",
     ) -> None:
         self.workspace_dir = Path(workspace_dir).expanduser().resolve()
+        self.workspace_roots = workspace_roots(self.workspace_dir)
         self.output_dir = Path(output_dir).expanduser().resolve()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -333,23 +356,57 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_body(self) -> bytes:
-            """Read the request body once and keep it.
+        def _read_body(self) -> bytes | None:
+            """Read the request body once and keep it. None: it was refused, and the answer is sent.
 
             The connection is keep-alive, so every POST must consume its body
             even when the reply is an error; an unread body is otherwise parsed
-            as the start of the next request.
+            as the start of the next request. A refused body is never read into
+            memory, so the connection is closed after it.
             """
             cached = getattr(self, "_body_cache", None)
             if cached is None:
-                length = int(self.headers.get("Content-Length", "0") or 0)
+                said = (self.headers.get("Content-Length") or "0").strip()
+                if self.headers.get("Transfer-Encoding") or not (said.isascii() and said.isdigit()):
+                    self._refuse_body(HTTPStatus.LENGTH_REQUIRED, "The request does not say how long it is.")
+                    return None
+                length = int(said) if len(said) < 16 else MAX_BODY + 1
+                if length > MAX_BODY:
+                    self._refuse_body(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                                             f"This is too large to send. A file can have up to {MAX_UPLOAD_BYTES // 1048576} MB.")
+                    return None
+                if length > MAX_BODY_SIGNED_OUT and state.platform and not state.platform.current_user(self.headers):
+                    self._refuse_body(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Sign in before sending anything this large.")
+                    return None
                 cached = self.rfile.read(length) if length > 0 else b""
                 self._body_cache = cached
             return cached
 
+        def _refuse_body(self, status: HTTPStatus, message: str) -> None:
+            self.close_connection = True
+            self._send_json({"error": message}, status, [("Connection", "close")])
+            # A browser shows the answer only when its sending is not cut off, so take what comes for a moment and drop it.
+            try:
+                self.connection.settimeout(0.5)
+                until, left = time.monotonic() + 3, 2 * MAX_BODY
+                while left > 0 and time.monotonic() < until and (got := self.rfile.read1(65536)):
+                    left -= len(got)
+            except OSError:
+                pass
+
+        def _from_another_page(self) -> bool:
+            """A page of another address asked for a change. The browser sends the session cookie along to every port of this
+            computer, so where the request comes from is looked at. True: refused, and the answer is sent."""
+            origin = self.headers.get("Origin")
+            if not origin or origin.partition("://")[2].lower() == (self.headers.get("Host") or "").lower():
+                return False
+            self.close_connection = True
+            self._send_json({"error": "This request came from another page."}, HTTPStatus.FORBIDDEN, [("Connection", "close")])
+            return True
+
         def _read_json(self) -> dict[str, Any]:
             raw = self._read_body()
-            if not raw:
+            if not raw:            # nothing was sent, or it was refused before
                 return {}
             try:
                 return json.loads(raw.decode("utf-8"))
@@ -374,7 +431,7 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
             if api is None:
                 return False
             result = api.handle(
-                method, parsed.path, urllib.parse.parse_qs(parsed.query), body, self.headers
+                method, parsed.path, urllib.parse.parse_qs(parsed.query), body, self.headers, self.client_address[0]
             )
             if result is None:
                 return False
@@ -388,10 +445,13 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 if token:
                     headers.append((
                         "Set-Cookie",
-                        f"genesis_token={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400",
+                        f"{session_cookie(self.headers)}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400",
                     ))
                 if payload.pop("_clear_cookie", None):
-                    headers.append(("Set-Cookie", "genesis_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
+                    headers.append(("Set-Cookie", f"{session_cookie(self.headers)}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
+                wait = payload.pop("_retry_after", None)
+                if wait:
+                    headers.append(("Retry-After", str(wait)))
             self._send_json(payload, status, headers)
             return True
 
@@ -531,6 +591,8 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 data = html_path.read_bytes().replace(b'"__UPLOAD_FORMATS__"', json.dumps(formats.for_page(), ensure_ascii=False).encode("utf-8"))
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy", page_policy(data))
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -683,7 +745,8 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
         def do_PATCH(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             self._body_cache = None
-            self._read_body()
+            if self._from_another_page() or self._read_body() is None:
+                return
             try:
                 body = self._read_json()
             except Exception:
@@ -699,6 +762,8 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
         def do_DELETE(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             self._body_cache = None
+            if self._from_another_page() or self._read_body() is None:
+                return
             if parsed.path.startswith("/api/") and self._platform("DELETE", parsed, None):
                 return
             if self._assistant_sessions_route("DELETE", parsed):
@@ -711,7 +776,8 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             self._body_cache = None
-            self._read_body()
+            if self._from_another_page() or self._read_body() is None:
+                return
 
             if path.startswith("/api/"):
                 try:
@@ -907,6 +973,10 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/workspace":
                 body = self._read_json()
                 new_dir = Path(str(body.get("directory", ""))).expanduser().resolve()
+                if not any(new_dir == root or root in new_dir.parents for root in state.workspace_roots):
+                    self._send_json({"error": "This folder is not one the server may use. Allowed: " + ", ".join(map(str, state.workspace_roots))
+                                     + ". To allow another, start the server with GENESIS_WORKSPACE_ROOTS set to it."}, HTTPStatus.FORBIDDEN)
+                    return
                 if not new_dir.exists() or not new_dir.is_dir():
                     self._send_json({"error": f"Directory not found: {new_dir}"}, HTTPStatus.BAD_REQUEST)
                     return

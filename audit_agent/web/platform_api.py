@@ -44,7 +44,7 @@ from audit_agent.agent.context_budget import fit_json
 from audit_agent.agent.model_runtime import InferenceTestBusy, ModelRuntime
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError
 from audit_agent.genesis import gateway
-from audit_agent.platform.auth import AuthService
+from audit_agent.platform.auth import AuthService, TooManyAttempts
 from audit_agent.platform.catalog import list_audit_procedures, list_workpaper_templates
 from audit_agent.platform.db import PlatformDB
 from audit_agent.platform.artifacts import ArtifactError, ArtifactService
@@ -65,7 +65,8 @@ from audit_agent.platform.services import (
 # Accepted evidence formats and the hard upload ceiling. The browser performs
 # the same checks for a fast error, but this is the control that counts.
 ACCEPTED_EXTENSIONS = formats.UPLOAD
-MAX_UPLOAD_BYTES = 40 * 1024 * 1024
+# A file travels as text that is a third longer than the file, inside a request of at most 45 MB (web/server.py).
+MAX_UPLOAD_BYTES = 33 * 1024 * 1024
 
 EXCEPTION_STATUSES = {"OPEN", "UNDER_REVIEW", "RESOLVED", "REJECTED", "ESCALATED"}
 TASK_STATUSES = {"PENDING", "NOT_STARTED", "IN_PROGRESS", "DONE", "BLOCKED"}
@@ -73,6 +74,14 @@ REQUEST_STATUSES = {"REQUESTED", "UPLOADED", "SUBMITTED", "ACCEPTED", "REJECTED"
 ENGAGEMENT_STATUSES = {"PLANNING", "FIELDWORK", "REVIEW", "COMPLETE", "ARCHIVED"}
 
 SESSION_COOKIE = "genesis_token"
+
+
+def session_cookie(headers: Any) -> str:
+    """The name of the cookie for this server. Browsers share cookies between the ports of one computer, so the port is part of
+    the name: two copies of the program on one Mac do not sign each other out."""
+    port = re.search(r":(\d{1,5})$", (headers.get("Host") or "") if headers is not None else "")
+    return f"{SESSION_COOKIE}_{port.group(1)}" if port else SESSION_COOKIE
+
 
 # What a client can be sold. An organisation is granted a subset of these when
 # the admin creates it; the client never has to know the list exists — they
@@ -260,24 +269,18 @@ class PlatformAPI:
     # ------------------------------------------------------------------ auth
 
     def token_from_headers(self, headers: Any) -> str:
-        """Bearer header, explicit token header, or the session cookie.
+        """The session cookie, and nothing else.
 
-        Downloads are plain ``<a download>`` links and cannot carry a header,
-        so the cookie set at login is what authorises them. The token is never
-        placed in a URL.
+        The page cannot read the cookie, so a script that got into the page
+        cannot take the session with it. The token is never placed in a URL,
+        in an answer or in the storage of the browser.
         """
         if headers is None:
             return ""
-        auth = headers.get("Authorization") or ""
-        if auth.lower().startswith("bearer "):
-            return auth[7:].strip()
-        explicit = headers.get("X-Genesis-Token")
-        if explicit:
-            return explicit.strip()
-        raw_cookie = headers.get("Cookie") or ""
-        for part in raw_cookie.split(";"):
+        wanted = session_cookie(headers)
+        for part in (headers.get("Cookie") or "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == SESSION_COOKIE and value:
+            if name == wanted and value:
                 return value.strip()
         return ""
 
@@ -354,15 +357,20 @@ class PlatformAPI:
         query: dict[str, list[str]],
         body: Any,
         headers: Any,
+        client: str = "",
     ) -> tuple[int, Any] | FileResponse | None:
-        """Route one request. ``None`` means "not a platform route"."""
+        """Route one request. ``None`` means "not a platform route". ``client``: the computer that asks."""
         try:
             if method == "GET":
                 return self._get(path, query, headers)
+            if method == "POST" and path == "/api/auth/login":
+                return self._login(_json_body(body), client)
             if method == "POST":
                 return self._post(path, query, _json_body(body), headers)
         except HttpError as exc:
             return int(exc.status), {"error": exc.message}
+        except TooManyAttempts as exc:
+            return int(HTTPStatus.TOO_MANY_REQUESTS), {"error": str(exc), "_retry_after": exc.seconds}
         except PermissionError as exc:
             return int(HTTPStatus.FORBIDDEN), {"error": str(exc)}
         except (ValueError, TypeError, KeyError) as exc:
@@ -536,21 +544,17 @@ class PlatformAPI:
 
     # ----------------------------------------------------------------- POST
 
-    def _post(self, path: str, query: dict[str, list[str]], body: dict[str, Any], headers: Any):
-        if path == "/api/auth/login":
-            email, password = _str(body, "email"), _str(body, "password")
-            if not email or not password:
-                raise HttpError(HTTPStatus.BAD_REQUEST, "Enter both your email address and password.")
-            result = self.auth.login(email, password)
-            if not result:
-                raise HttpError(HTTPStatus.UNAUTHORIZED, "Those credentials were not accepted.")
-            return 200, {
-                "token": result["token"],
-                "expires_at": result["expires_at"],
-                "user": result["user"],
-                "_set_cookie": result["token"],
-            }
+    def _login(self, body: dict[str, Any], client: str) -> tuple[int, dict[str, Any]]:
+        email, password = _str(body, "email"), _str(body, "password")
+        if not email or not password:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "Enter both your email address and password.")
+        result = self.auth.login(email, password, client)
+        if not result:
+            raise HttpError(HTTPStatus.UNAUTHORIZED, "Those credentials were not accepted.")
+        # The server turns "_set_cookie" into the header; it never reaches the page.
+        return 200, {"expires_at": result["expires_at"], "user": result["user"], "_set_cookie": result["token"]}
 
+    def _post(self, path: str, query: dict[str, list[str]], body: dict[str, Any], headers: Any):
         if path == "/api/auth/logout":
             self.auth.logout(self.token_from_headers(headers))
             return 200, {"ok": True, "_clear_cookie": True}

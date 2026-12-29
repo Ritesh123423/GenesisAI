@@ -149,9 +149,9 @@ class PhaseAServer(unittest.TestCase):
     def raw(cls, method, path, body=None, token="auditor"):
         connection = HTTPConnection("127.0.0.1", cls.server.server_address[1], timeout=60)
         headers = {"Content-Type": "application/json"}
-        bearer = getattr(cls, "tokens", {}).get(token)
-        if bearer:
-            headers["Authorization"] = "Bearer " + bearer
+        session = getattr(cls, "tokens", {}).get(token)
+        if session:
+            headers["Cookie"] = session
         connection.request(method, path, None if body is None else json.dumps(body), headers)
         response = connection.getresponse()
         data = response.read()
@@ -166,7 +166,8 @@ class PhaseAServer(unittest.TestCase):
 
     @classmethod
     def login(cls, email, password):
-        return cls.call("POST", "/api/auth/login", {"email": email, "password": password}, token=None)[1]["token"]
+        headers = cls.raw("POST", "/api/auth/login", {"email": email, "password": password}, token=None)[1]
+        return headers["Set-Cookie"].split(";")[0]
 
     @classmethod
     def upload(cls, name, data):

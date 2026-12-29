@@ -48,13 +48,16 @@ class App:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(WebAppState(workspace_dir=str(base / "workspace"), output_dir=str(base / "output"))))
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.token = ""
-        self.token = self.call("POST", "/api/auth/login", {"email": "auditor@genesisai.local", "password": "Auditor@1234"})[1]["token"]   # the demo account of a new workspace
+        self.session = ""
+        link, answer = self.send("POST", "/api/auth/login", {"email": "auditor@genesisai.local", "password": "Auditor@1234"})   # the demo account of a new workspace
+        self.session = answer.getheader("Set-Cookie", "").split(";")[0]                                  # the session is a cookie, as in a browser
+        answer.read()
+        link.close()
         self.engagement = self.call("GET", "/api/engagements")[1]["engagements"][0]["id"]
 
     def send(self, method: str, path: str, body: object = None):
         link = HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=LIMIT)
-        link.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json", **({"Authorization": "Bearer " + self.token} if self.token else {})})
+        link.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json", **({"Cookie": self.session} if self.session else {})})
         return link, link.getresponse()
 
     def call(self, method: str, path: str, body: object = None) -> tuple[int, dict]:

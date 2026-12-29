@@ -224,7 +224,7 @@ class Uploads(base.PhaseAServer):
     """The way a person uses it: over HTTP, into the evidence register and the chat."""
 
     def setUp(self):
-        self.user = self.state.platform.auth.authenticate(self.tokens["auditor"])
+        self.user = self.state.platform.auth.authenticate(self.tokens["auditor"].partition("=")[2])
 
     def item(self, evidence_id):
         return self.state.platform.evidence.get_evidence(evidence_id, self.user)

@@ -25,7 +25,7 @@ from audit_agent.tools.ppt_reporter import generate_reconciliation_pptx
 from audit_agent.tools.party_reconciliation import analyze_vendor_purchase_sources
 
 ALLOWED_EXTENSIONS = formats.UPLOAD
-MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB (aligned with the API and UI limits)
+MAX_UPLOAD_BYTES = 33 * 1024 * 1024  # 33 MB (aligned with the API and UI limits)
 
 
 def _safe_filename(name: str) -> str:

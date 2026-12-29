@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from audit_agent.platform.db import PlatformDB
 
@@ -40,12 +43,67 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# Checked when there is no such user, so that the answer takes as long as for a real one. No password matches it.
+_NOBODY = f"pbkdf2_sha256${'00' * 16}${'00' * 32}"
+
+
+class TooManyAttempts(Exception):
+    """A sign-in that is not looked at yet, because too many before it failed."""
+
+    def __init__(self, seconds: int) -> None:
+        self.seconds = seconds
+        wait = f"{seconds} seconds" if seconds < 90 else f"{math.ceil(seconds / 60)} minutes"
+        super().__init__(f"Too many failed sign-ins. Try again in {wait}.")
+
+
+class FailedSignIns:
+    """How long the next try has to wait: each failure after the free ones doubles the time.
+
+    Counted for an e-mail address from one computer, for the e-mail address from anywhere, and for the computer with any
+    e-mail address. A try counts as failed from the moment it starts, so many at once gain nothing. Kept in memory only."""
+
+    FREE = {"both": 5, "email": 20, "address": 20}
+    FIRST_WAIT, LONGEST_WAIT, FORGET_AFTER = 15, 15 * 60, 60 * 60
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._failed: dict[tuple[str, str], tuple[int, float, float]] = {}     # how many, when the last one was, wait until
+
+    @staticmethod
+    def _keys(email: str, address: str) -> list[tuple[str, str]]:
+        return [("both", _hash_token(f"{address} {email}")), ("email", _hash_token(email)), ("address", address)]
+
+    def start(self, email: str, address: str) -> None:
+        with self._lock:
+            now = self._clock()
+            self._failed = {k: v for k, v in self._failed.items() if now - v[1] < self.FORGET_AFTER}
+            keys = self._keys(email, address)
+            wait = max((self._failed[k][2] - now for k in keys if k in self._failed), default=0)
+            if wait > 0:
+                raise TooManyAttempts(math.ceil(wait))
+            for key in keys:
+                count = self._failed.get(key, (0, now, now))[0] + 1
+                over = count - self.FREE[key[0]]
+                pause = min(self.LONGEST_WAIT, self.FIRST_WAIT * 2 ** min(over, 10)) if over >= 0 else 0
+                self._failed[key] = (count, now, now + pause)
+
+    def succeeded(self, email: str, address: str) -> None:
+        """Take back what ``start`` counted. Only the count of this address from this computer starts again at nothing."""
+        with self._lock:
+            for key in self._keys(email, address):
+                count, last, _ = self._failed.pop(key, (0, 0.0, 0.0))
+                if key[0] != "both" and count > 1:
+                    self._failed[key] = (count - 1, last, last)
+
+
 class AuthService:
     """Handles user login, session tokens, RBAC, and organisation/engagement isolation."""
 
     def __init__(self, db: PlatformDB, session_ttl_hours: int = 24) -> None:
         self.db = db
         self.session_ttl_hours = session_ttl_hours
+        self.failed = FailedSignIns()
 
     def seed_default_users_and_orgs(self) -> None:
         """Seed initial organisations, users, and sample engagements if the DB is empty."""
@@ -126,12 +184,15 @@ class AuthService:
         pw_hash = hash_password(password)
         return self.db.create_user(email=email.strip().lower(), full_name=full_name.strip(), role=role_u, org_id=org_id, password_hash=pw_hash)
 
-    def login(self, email: str, password: str) -> dict[str, Any] | None:
-        user = self.db.get_user_by_email(email.strip().lower())
-        if not user or not user["is_active"]:
+    def login(self, email: str, password: str, address: str = "") -> dict[str, Any] | None:
+        """A new session, or None. ``address``: the computer that asks. Raises TooManyAttempts after repeated failures."""
+        email = email.strip().lower()
+        self.failed.start(email, address)
+        user = self.db.get_user_by_email(email)
+        right = verify_password(password, user["password_hash"] if user else _NOBODY)
+        if not user or not right or not user["is_active"]:
             return None
-        if not verify_password(password, user["password_hash"]):
-            return None
+        self.failed.succeeded(email, address)
 
         raw_token = secrets.token_urlsafe(32)
         expires = (datetime.now(tz=timezone.utc) + timedelta(hours=self.session_ttl_hours)).isoformat()

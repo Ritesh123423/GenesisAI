@@ -15,6 +15,8 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import signin
+
 from audit_agent.agent.engagement_assistant import EngagementAssistantService
 from audit_agent.agent.loop import AuditAgent
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError
@@ -90,7 +92,7 @@ class Stage1ServiceTests(unittest.TestCase):
         ):
             status, payload = self.api.handle("POST", "/api/auth/login", {}, {"email": email, "password": password}, Headers())
             self.assertEqual(status, 200)
-            self.tokens[email] = payload["token"]
+            self.tokens[email] = payload["_set_cookie"]
         auditor = self.api.auth.authenticate(self.tokens["auditor@genesisai.local"])
         engagements = self.api.db.list_engagements_for_user(auditor)
         self.acme_eng = next(row["id"] for row in engagements if "Cash" in row["name"])
@@ -100,7 +102,7 @@ class Stage1ServiceTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method, path, body=None, token=None):
-        headers = Headers({"Authorization": "Bearer " + token} if token else {})
+        headers = Headers({"Cookie": signin.cookie(token)} if token else {})
         return self.api.handle(method, path, {}, body, headers)
 
     def upload(self, engagement, filename, raw):
@@ -186,10 +188,10 @@ class Stage1ServiceTests(unittest.TestCase):
         (client_output / "client-report.xlsx").write_bytes(b"report")
         # Exercise the route with a download name supplied.
         result = self.api.handle("GET", "/api/portal/download", {"name": ["client-report.xlsx"]}, None,
-                                 Headers({"Authorization": "Bearer " + self.tokens["client.acme@acme.local"]}))
+                                 Headers({"Cookie": signin.cookie(self.tokens["client.acme@acme.local"])}))
         self.assertEqual(result.path.resolve(), (client_output / "client-report.xlsx").resolve())
         denied = self.api.handle("GET", "/api/portal/download", {"name": ["client-report.xlsx"]}, None,
-                                 Headers({"Authorization": "Bearer " + globex_token}))
+                                 Headers({"Cookie": signin.cookie(globex_token)}))
         self.assertEqual(denied[0], 404)
 
     def test_client_profiling_export_download_is_org_scoped(self):
@@ -211,12 +213,12 @@ class Stage1ServiceTests(unittest.TestCase):
         self.assertTrue(download_url.startswith("/api/portal/download?name="))
         filename = urllib.parse.parse_qs(urllib.parse.urlparse(download_url).query)["name"][0]
 
-        headers = Headers({"Authorization": "Bearer " + acme_token})
+        headers = Headers({"Cookie": signin.cookie(acme_token)})
         own_file = self.api.handle("GET", "/api/portal/download", {"name": [filename]}, None, headers)
         self.assertTrue(hasattr(own_file, "path"))
         self.assertTrue(own_file.path.is_file())
 
-        other_headers = Headers({"Authorization": "Bearer " + self.tokens["client.globex@globex.local"]})
+        other_headers = Headers({"Cookie": signin.cookie(self.tokens["client.globex@globex.local"])})
         other_file = self.api.handle("GET", "/api/portal/download", {"name": [filename]}, None, other_headers)
         self.assertEqual(other_file[0], 404)
 
@@ -660,7 +662,7 @@ class Stage1ServiceTests(unittest.TestCase):
                 conn.request("POST", f"/api/engagements/{engagement['id']}/assistant/turn",
                              json.dumps({"prompt": "Perform reconciliation on these files",
                                          "evidence_ids": [book["id"], statement["id"]]}).encode(),
-                             {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+                             {"Content-Type": "application/json", "Cookie": signin.cookie(token, server.server_address[1])})
                 response = conn.getresponse()
                 body = response.read().decode()
                 conn.close()
@@ -823,7 +825,7 @@ class Stage1HttpFallbackTests(unittest.TestCase):
                            side_effect=AssertionError("mocked synthesis should not reach Ollama")) as ollama, \
                      patch.object(AuditAgent, "run_turn", return_value="Workbook inspected from source evidence.") as synthesis:
                     conn.request("POST", f"/api/engagements/{engagement['id']}/assistant/turn", body,
-                                 {"Content-Type": "application/json", "Authorization": "Bearer " + login["token"]})
+                                 {"Content-Type": "application/json", "Cookie": signin.cookie(login["token"], server.server_address[1])})
                     response = conn.getresponse()
                     stream = response.read().decode()
                 conn.close()
@@ -860,7 +862,8 @@ class Stage1HttpFallbackTests(unittest.TestCase):
                     response = conn.getresponse()
                     data = json.loads(response.read())
                     self.assertEqual(response.status, 200)
-                    tokens[key] = data["token"]
+                    self.assertNotIn("token", data)
+                    tokens[key] = signin.from_answer(response)
                 def request_status(method, path, body=None, headers=None):
                     conn.request(method, path, body, headers or {})
                     response = conn.getresponse()
@@ -870,12 +873,12 @@ class Stage1HttpFallbackTests(unittest.TestCase):
 
                 self.assertEqual(request_status("GET", "/api/evidence"), 401)
                 self.assertEqual(request_status("GET", "/api/reports", headers={
-                    "Authorization": "Bearer " + tokens["client"]}), 403)
+                    "Cookie": tokens["client"]}), 403)
                 self.assertEqual(request_status("POST", "/api/upload",
                     json.dumps({"filename": "x.csv", "content_base64": "eA=="}),
-                    {"Content-Type": "application/json", "Authorization": "Bearer " + tokens["auditor"]}), 403)
+                    {"Content-Type": "application/json", "Cookie": tokens["auditor"]}), 403)
                 self.assertEqual(request_status("GET", "/api/evidence", headers={
-                    "Authorization": "Bearer " + tokens["admin"]}), 200)
+                    "Cookie": tokens["admin"]}), 200)
                 # Platform chat history is engagement-scoped for every role;
                 # process-wide legacy chat and session routes are unavailable.
                 def fake_turn(_state, _prompt, _files, emit, **_kwargs):
@@ -887,13 +890,13 @@ class Stage1HttpFallbackTests(unittest.TestCase):
                             status = request_status("POST", "/api/chat",
                                 json.dumps({"prompt": "hello"}),
                                 {"Content-Type": "application/json",
-                                 "Authorization": "Bearer " + tokens[role]})
+                                 "Cookie": tokens[role]})
                             self.assertEqual(status, expected)
                 for path in ("/api/sessions", "/api/sessions/new", "/api/sessions/delete"):
                     self.assertEqual(request_status("GET", path, headers={
-                        "Authorization": "Bearer " + tokens["admin"]}), 403)
+                        "Cookie": tokens["admin"]}), 403)
                 self.assertEqual(request_status("POST", "/api/sessions/new", json.dumps({}), {
-                    "Content-Type": "application/json", "Authorization": "Bearer " + tokens["admin"]}), 403)
+                    "Content-Type": "application/json", "Cookie": tokens["admin"]}), 403)
             finally:
                 conn.close()
                 server.shutdown()
@@ -922,16 +925,16 @@ class Stage1HttpFallbackTests(unittest.TestCase):
             def request(method, path, body=None, token=None):
                 headers = {"Content-Type": "application/json"}
                 if token:
-                    headers["Authorization"] = "Bearer " + token
+                    headers["Cookie"] = signin.cookie(token, server.server_address[1])
                 conn.request(method, path, json.dumps(body).encode() if body is not None else None, headers)
                 response = conn.getresponse()
                 status, response_headers, data = response.status, dict(response.getheaders()), response.read()
                 return status, response_headers, data
 
             def login(email, password):
-                status, _, raw = request("POST", "/api/auth/login", {"email": email, "password": password})
+                status, sent, raw = request("POST", "/api/auth/login", {"email": email, "password": password})
                 self.assertEqual(status, 200, raw)
-                return json.loads(raw)["token"]
+                return sent["Set-Cookie"].split(";")[0].partition("=")[2]
 
             try:
                 admin = login("admin@genesisai.local", "Admin@1234")
@@ -1153,7 +1156,7 @@ class Stage1HttpFallbackTests(unittest.TestCase):
                             local_conn.request("PATCH",
                                 f"/api/engagements/{acme_eng}/assistant/sessions/{collision_sid}",
                                 json.dumps({"title": title}).encode(),
-                                {"Content-Type": "application/json", "Authorization": "Bearer " + user_token})
+                                {"Content-Type": "application/json", "Cookie": signin.cookie(user_token, server.server_address[1])})
                             response = local_conn.getresponse()
                             concurrent_results.append((response.status, response.read()))
                         finally:

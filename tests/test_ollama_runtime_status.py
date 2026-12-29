@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import signin
+
 from audit_agent.agent.model_runtime import DEFAULT_MODEL, InferenceTestBusy, ModelRuntime
 from audit_agent.agent.ollama_client import (
     OllamaClient, OllamaError, model_name_matches, set_runtime_options,
@@ -299,9 +301,10 @@ class ServerCase(StubCase):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=30)
         headers = {"Content-Type": "application/json"}
         if token:
-            headers["Authorization"] = f"Bearer {token}"
+            headers["Cookie"] = token
         connection.request(method, path, None if body is None else json.dumps(body), headers)
         response = connection.getresponse()
+        self.answer = response
         payload = json.loads(response.read().decode("utf-8") or "{}")
         connection.close()
         return response.status, payload
@@ -309,7 +312,7 @@ class ServerCase(StubCase):
     def login(self, email, password):
         status, payload = self.request("POST", "/api/auth/login", {"email": email, "password": password})
         self.assertEqual(status, 200)
-        return payload["token"]
+        return signin.from_answer(self.answer)
 
     def admin(self):
         return self.login("admin@genesisai.local", "Admin@1234")
