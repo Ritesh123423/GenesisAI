@@ -46,3 +46,20 @@ Request 1 was first noted as right; a closer look at the workbook showed that it
 | 28 | sales_two_branches.xlsx | See if quantity times rate gives the value on every invoice and list the ones where it does not | wrong | no table after 4 tries; said so |
 | 29 | sales_two_branches.xlsx | mahine ke hisaab se North aur South ki sales side by side, header freeze kar do | wrong | 4 invoices instead of 12 months |
 | 30 | insurance_policies.csv | 31 March 2026 ko kitna premium prepaid hai, har policy ka hisaab dikhao | wrong | shows the premium used up, not the part paid in advance |
+
+## A second set of new requests
+
+| No. | File | Request |
+|---:|---|---|
+| 31 | debtors.csv | invoice date se 90 din se zyada purane bills ki list do jinka paisa abhi baaki hai, kitna baaki hai wo bhi dikhao |
+| 32 | ↳ | in bills ka customer wise total bhi ek alag sheet me daal do |
+| 33 | fixed_deposits.xlsx | Which deposits mature in the next financial year and what is their principal? Put the earliest first. |
+| 34 | fixed_deposits.xlsx | हर बैंक में कुल कितनी राशि जमा है और उस पर कितना ब्याज बुक हुआ? हेडर गहरा हरा, अक्षर सफेद |
+| 35 | project_costs.xlsx | compare actual spend with the budget for every project and show the overrun or saving, call the sheet Budget vs Actual |
+| 36 | ↳ | jo projects budget se upar gaye sirf wahi rakho |
+| 37 | project_costs.xlsx | cost heads across the top, projects down the side, amounts spent in the cells |
+| 38 | debtors.csv | salesperson ke hisaab se collection percentage nikalo, sabse kam wala upar |
+| 39 | fixed_deposits.xlsx | work out a full year's simple interest at the given rate on every deposit and show me where the booked interest is different |
+| 40 | debtors.csv | top 3 customers by sales with a pie chart |
+| 41 | debtors.csv | Is any invoice number missing from the series? |
+| 42 | project_costs.xlsx | किन वेंडरों को कुल बीस लाख से ज़्यादा का भुगतान हुआ? वेंडर वार जोड़ दिखाओ |

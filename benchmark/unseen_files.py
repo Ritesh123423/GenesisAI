@@ -74,6 +74,24 @@ SOUTH[20][5] += 10000
 COVER = [("PL-9001", "New India Assurance", "Factory building", 365000, date(2025, 7, 1), date(2026, 6, 30)), ("PL-9002", "HDFC Ergo", "Vehicles", 146000, date(2025, 10, 1), date(2026, 9, 30)), ("PL-9003", "Oriental Insurance", "Stock", 91250, date(2025, 4, 1), date(2026, 3, 31)),
          ("PL-9004", "ICICI Lombard", "Group mediclaim", 730000, date(2026, 1, 1), date(2026, 12, 31)), ("PL-9005", "New India Assurance", "Marine", 54750, date(2025, 12, 1), date(2026, 11, 30))]
 
+# the files of the second set (31 on), asked after the causes of the first set were removed
+q = Random(4711)
+DEPOSITS = [["Axis Bank", "FD-2201", date(2025, 6, 10), date(2026, 6, 10), 1500000, 7.1, 86066, 8607], ["Axis Bank", "FD-2207", date(2025, 11, 2), date(2027, 11, 2), 800000, 7.25, 23836, 2384],
+            ["Bank of Baroda", "BOB/778", date(2024, 9, 1), date(2026, 9, 1), 2500000, 6.9, 172500, 17250], ["Bank of Baroda", "BOB/791", date(2025, 4, 1), date(2028, 4, 1), 1200000, 7, 84000, 8400],
+            ["IDBI Bank", "91-4401", date(2025, 4, 1), date(2027, 3, 31), 600000, 7.4, 44400, 4440], ["IDBI Bank", "91-4409", date(2025, 4, 1), date(2026, 5, 15), 950000, 6.8, 60000, 6000],
+            ["Karnataka Bank", "KBL-17", date(2023, 12, 20), date(2028, 12, 20), 3200000, 7.5, 240000, 24000]]
+DEBTORS = []
+for n in range(34):
+    who = q.choice(["Arihant Traders", "Bluestar Retail", "Chandra Agencies", "Deccan Stores", "Everest Mart"])
+    on, value = date(2025, 7, 4) + timedelta(days=8 * n), q.randrange(40, 900) * 500
+    DEBTORS.append([who, f"SI-{1201 + n + (n > 9) + (n > 21)}", on, on + timedelta(days=30), value, q.choice([value, value, 0, value // 2]), q.choice(["Imran", "Kavya", "Tarun"])])
+BUDGETS = [["Harbour Road", 4200000], ["Lakeview Block B", 2750000], ["Metro Skywalk", 6100000], ["School Annexe", 1350000], ["Water Tank 3", 900000]]
+SPENT = []
+for n in range(45):
+    at = q.choice([0, 0, 1, 2, 2, 3, 4])
+    SPENT.append([BUDGETS[at][0], q.choice(["Labour", "Cement", "Steel", "Hire charges"]), q.choice(["Ganesh Contractors", "Shree Cement Depot", "Tirupati Steel", "Quick Hire", "Yash Labour"]),
+                  date(2025, 4, 6) + timedelta(days=7 * n), q.randrange(30, 520) * 1000 // (1 + 2 * (at > 2))])
+
 
 def _sheet(ws, rows):
     for row in rows:
@@ -106,6 +124,9 @@ def make(folder: Path) -> None:
     book("two_year_tb.xlsx", TB=[["Ledger", "Head", "31-03-2026", "31-03-2025"], *BALANCES])
     text("statutory_payments.csv", [["Due", "For Month", "Amount", "Last Date", "Deposited On"], *DUES])
     book("sales_two_branches.xlsx", North=[["Invoice", "Date", "Customer", "Quantity", "Rate", "Value"], *NORTH], South=[["Invoice", "Date", "Customer", "Quantity", "Rate", "Value"], *SOUTH])
+    book("fixed_deposits.xlsx", FD=[["Bank", "FD No", "Deposited On", "Matures On", "Principal", "Rate %", "Interest Booked", "TDS on Interest"], *DEPOSITS])
+    text("debtors.csv", [["Customer", "Invoice No", "Invoice Date", "Due Date", "Invoice Value", "Received", "Salesperson"], *DEBTORS])
+    book("project_costs.xlsx", Budget=[["Project", "Budget"], *BUDGETS], Actual=[["Project", "Cost Head", "Vendor", "Paid On", "Amount"], *SPENT])
     text("insurance_policies.csv", [["Policy No", "Insurer", "Cover For", "Premium Paid", "Start Date", "End Date"], *COVER])
 
 
@@ -133,7 +154,24 @@ def right() -> dict[int, dict]:
     both = _sums([*((s, "North") for s in NORTH), *((s, "South") for s in SOUTH)], lambda x: f"{x[0][2]}|{x[1]}", lambda x: x[0][5])
     months = [_month(date(2025 + (m < 4), m, 1)) for m in [*range(4, 13), 1, 2, 3]]
     left = {c[0]: [round(c[3] * max(0, (c[5] - END).days) / ((c[5] - c[4]).days + 1), 2)] for c in COVER}
+    old = [d for d in DEBTORS if (END - d[2]).days > 90 and d[4] > d[5]]
+    spent = {p: v for p, (v,) in _sums(SPENT, lambda s: s[0], lambda s: s[4]).items()}
+    heads = sorted({s[1] for s in SPENT})
+    paid = {k: 100 * b / a for k, (a, b) in _sums(DEBTORS, lambda d: d[6], lambda d: d[4], lambda d: d[5]).items()}
+    sold = _sums(DEBTORS, lambda d: d[0], lambda d: d[4])
     return {
+        31: rows({d[1]: [d[4] - d[5]] for d in old}),
+        32: rows(_sums(old, lambda d: d[0], lambda d: d[4] - d[5])),
+        33: rows({d[1]: [d[4]] for d in sorted(DEPOSITS, key=lambda d: d[3]) if date(2026, 4, 1) <= d[3] <= date(2027, 3, 31)}, order=True),
+        34: rows(_sums(DEPOSITS, lambda d: d[0], lambda d: d[4], lambda d: d[6])),
+        35: rows({p: [b, spent[p], abs(spent[p] - b)] for p, b in BUDGETS}),
+        36: rows({p: [b, spent[p]] for p, b in BUDGETS if spent[p] > b}),
+        37: rows({p: [sum(s[4] for s in SPENT if s[0] == p and s[1] == h) for h in heads] for p, _ in BUDGETS}),
+        38: rows({k: [round(v, 2)] for k, v in sorted(paid.items(), key=lambda kv: kv[1])}, order=True),
+        39: rows({d[1]: [round(d[4] * d[5] / 100, 2), round(abs(d[4] * d[5] / 100 - d[6]), 2)] for d in DEPOSITS if abs(d[4] * d[5] / 100 - d[6]) > 1}),
+        40: rows({k: v for k, v in sorted(sold.items(), key=lambda kv: -kv[1][0])[:3]}, order=True),
+        41: rows({"1211": [], "1224": []}),
+        42: rows({k: v for k, v in _sums(SPENT, lambda s: s[2], lambda s: s[4]).items() if v[0] > 2000000}),
         1: rows(_sums(RENT, lambda x: x[1], lambda x: x[4], lambda x: x[5])),
         2: rows({k: [a * 0.1, a * 0.1 - t] for k, (a, t) in _sums(RENT, lambda x: x[1], lambda x: x[4], lambda x: x[5]).items()}),
         3: rows({x[0]: [x[6]] for x in RENT if x[6] < date(2026, 9, 30)}),

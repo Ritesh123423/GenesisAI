@@ -319,7 +319,7 @@ def _words_from_another(values: list[Any], c: Any, main: Frame, made: Any) -> Tr
             for key in [k for k, kind in g.kinds.items() if kind in ("text", "id") and k != c.source]:
                 there = dict(zip(_folded(g.df[key]), theirs))
                 if len(there) == len(g.df) and any(n in there for n in names) and all(there.get(n, "") == v for n, v in zip(names, mine)):
-                    return Trace("text", f"{c.source} as in {g.source}, by {key}")
+                    return Trace("copy", f"{c.source} as in {g.source}, by {key}")
     return None
 
 

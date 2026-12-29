@@ -298,6 +298,7 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
             continue
         for words, sign in _OPS:
             part = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", f" {sign} ", part, flags=re.I)
+        part = re.sub(r"^(.+?)\s+is\s+(['\"]?(?:yes|no)['\"]?)$", r"\1 = \2", part.strip(), flags=re.I)
         m = re.fullmatch(r"(.*?)\s*(<=|>=|!=|==|<|>|=)\s*(.+?)", part.strip())
         if not m:
             return ""
@@ -324,7 +325,7 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
         elif column and kinds[column] in ("text", "id") and sign in ("==", "!="):
             held = {str(v).strip().casefold() for v in f.df[column].dropna().unique()} if column in f.df else set()
             want = right.strip("'\"").casefold()
-            if want not in held:
+            if want not in held and not (column not in f.df and want in ("yes", "no")):      # a yes or no the plan itself works out
                 return ""
             codes.append(f"(df[{column!r}].astype(str).str.strip().str.casefold() {sign} {want!r})")
         else:

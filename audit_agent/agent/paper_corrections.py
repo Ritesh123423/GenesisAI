@@ -316,6 +316,8 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
         prepared.work = completion.Work(vouched="the program", faults=[f"“{prompt.strip()[:200]}”: {problem}"])
         _finish(service, prepared, prompt, references, stream, f"Nothing was changed: {record['filename']} is as it was.", "PARTIAL")
         return True
+    rules = " ".join(c.rule for s in getattr(getattr(work, "plan", None), "sheets", []) for c in s.columns)      # "10 percent" stands in "Total Rent * 10%"
+    lost = [w for w in lost if not (figures := re.findall(r"\d+(?:\.\d+)?", w)) or not all(re.search(rf"(?<![\d.]){re.escape(x)}(?![\d.])", rules) for x in figures)]
     result.open += [f"“{words}”: I did not understand this part" for words in lost]
     if result.changed:
         _made_ready(draft, work, result)

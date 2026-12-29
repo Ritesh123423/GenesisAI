@@ -462,9 +462,16 @@ class Table:
             kinds[name] = "number" if values and counted >= 0.6 * len(values) else "text"
             if kinds[name] == "number" and is_code_column(name, values):
                 kinds[name] = "code"
+        if kinds and not {"text", "code"} & set(kinds.values()):       # nothing but figures: the first column names the rows when its whole numbers are all different
+            first_name = self.columns[0]
+            held = [n for r in body if self.positions[first_name] < len(r) and (n := num(r[self.positions[first_name]])) is not None]
+            if len(held) > 2 and len(set(held)) == len(held) and all(n >= 0 and float(n).is_integer() for n in held) and not _QUANTIFIED.search(first_name):
+                kinds[first_name] = "code"
         self.kinds = kinds
         text_columns = [n for n in self.columns if kinds[n] == "text"]
         number_columns = [n for n in self.columns if kinds[n] == "number"]
+        code_columns = [n for n in self.columns if kinds[n] == "code"]
+        wordless = not any(isinstance(r[self.positions[n]], str) and num(r[self.positions[n]]) is None for n in text_columns for r in body if self.positions[n] < len(r))
         self.records: list[dict[str, Any]] = []
         self.notes: list[str] = []
         self.total_rows: list[dict[str, Any]] = []  # the table's own total and closing rows, as found
@@ -498,12 +505,14 @@ class Table:
             # mentions a total is an ordinary entry.
             labelled = any(re.match(r"\s*((grand\s+|sub[\s-]*)?totals?|closing(?!\s+(?:stock|inventor|work|wip|raw|finished|goods|material|entr))(\s+balance)?)\b", t, re.I) and len(t) <= 50
                            for t in texts)
-            if labelled or (not texts and len(sums_above) >= 1):
+            # a bill number or a date names an entry too, in a list without any words ("Bill No | Date | Quantity | Rate | Value")
+            named = bool(texts) or wordless and (any(get(n) not in (None, "") for n in code_columns) or any(is_date(v) for v in row))
+            if labelled or (not named and len(sums_above) >= 1):
                 self.total_rows.append({**{n: get(n) for n in self.columns}, "_row": r + 1})
                 self.notes.append(f"Row {r + 1} is a total row, left out of the records" +
                                   (f" (its {sums_above[0]} {numbers[sums_above[0]]:,.2f} equals the sum of the rows above)" if sums_above else ""))
                 continue
-            if not texts:
+            if not named:
                 self.unlabelled.append({**{n: get(n) for n in self.columns}, "_row": r + 1})
                 shown = ", ".join(f"{n} {v:,.2f}" for n, v in list(numbers.items())[:3] if v)
                 self.notes.append(f"Row {r + 1} has amounts but no description, left out of the records: {shown}")

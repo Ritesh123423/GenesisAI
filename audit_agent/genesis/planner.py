@@ -392,6 +392,15 @@ def _evidence_missing(column: Column, frames: Sequence[Frame]) -> str:
     return ""
 
 
+def _in_full(column: Column, columns: Sequence[Column], deep: int = 3) -> str:
+    """The rule of a column with the rules of the columns it names put in their place."""
+    rule = column.rule
+    for c in sorted(columns, key=lambda c: -len(c.name)):
+        if c is not column and c.how != "leave blank" and len(c.name) > 2 and deep and re.search(rf"(?<!\w){re.escape(c.name)}(?!\w)", rule):
+            rule = re.sub(rf"(?<!\w){re.escape(c.name)}(?!\w)", lambda m, c=c: f"({c.source or _in_full(c, columns, deep - 1)})", rule)
+    return rule
+
+
 def _years_added(column: Column, frames: Sequence[Frame]) -> list[str]:
     """The year columns a rule puts together into one figure, which never means anything; the latest first."""
     from audit_agent.workpapers.readers import _is_period_heading, period_of
@@ -504,7 +513,7 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
                 plan.blanks.append(f"{column.name}: the files hold no {lacks}")
             sheet.columns.append(column)
         for c in sheet.columns:
-            if years := _years_added(c, frames):         # two years put together mean nothing: the current one is taken, and said
+            if years := _years_added(Column(c.name, c.how, c.source, _in_full(c, sheet.columns)), frames):         # two years put together mean nothing: the current one is taken, and said
                 there = next((x for x in sheet.columns if x is not c and x.how == "copy" and x.source == years[0]), None)
                 if there is not None:                    # the current year stands there already
                     sheet.columns = [x for x in sheet.columns if x is not c]
@@ -910,6 +919,32 @@ def _still_to_run(sheet: Sheet, request: str, frames: Sequence[Frame], ends: Any
 _UNEXPIRED = re.compile(r"\b(?:pre-?paid|un-?expired|unearned|paid in advance)\b|प्रीपेड|पूर्वदत्त", re.I)
 
 
+def _answering(sheet: Sheet, request: str) -> None:
+    """"Check it on every bill and list the ones where it does not agree": a column answers yes or no, and the list holds the rows with the answer meant."""
+    tests = [c for c in sheet.columns if c.how == "work out" and re.search(r"\bif\b", c.rule, re.I) and re.search(r"\byes\b", c.rule, re.I) and re.search(r"\bno\b", c.rule, re.I)]
+    some = _SOME.search(request)
+    if len(tests) != 1 or sheet.only or sheet.first or some is None:
+        return
+    rule = tests[0].rule
+    wish = request[some.start():]
+    differs = bool(_NOT_THERE.search(wish) or re.search(r"n't\b|\b(?:differ\w*|wrong|mismatch\w*|incorrect|galat|alag|fark|farak)\b|गलत|अलग|फ़र्क|फर्क", wish, re.I))
+    agrees = bool(re.search(r"(?<![<>!=])==?(?!=)|\b(?:equals?|same|agrees?|match\w*)\b", rule, re.I)) and not re.search(r"!=|<>|\bnot\b", rule, re.I)
+    yes_first = re.search(r"\byes\b.*\bno\b", rule, re.I) is not None
+    good = "Yes" if yes_first else "No"                  # the answer when the condition of the rule holds
+    other = "No" if yes_first else "Yes"
+    sheet.only = f"{tests[0].name} is {other if differs and agrees else good}"
+
+
+def _two_sides(sheet: Sheet) -> None:
+    """Debit and credit are two sides of the same balance: "max(0, this year)" goes with "max(0, -this year)", never with last year's."""
+    sides = {name: c for c in sheet.columns for name in ("debit", "credit") if c.how == "work out" and re.search(rf"\b{name}s?\b", c.name, re.I)}
+    one = {name: re.fullmatch(r"\s*(?:max\s*\(\s*0\s*,\s*(-?)\s*(.+?)\s*\)|max\s*\(\s*(-?)\s*(.+?)\s*,\s*0\s*\))\s*", c.rule, re.I) for name, c in sides.items()}
+    if len(one) == 2 and all(one.values()):
+        base = {name: (m[2] or m[4]) for name, m in one.items() if m}
+        if not any(m and (m[1] or m[3]) for m in one.values()):
+            sides["credit"].rule = f"max(0, -{base['debit']})"
+
+
 def _only_late(sheet: Sheet, request: str) -> None:
     """"Which of them are late, and by how many days" lists the late ones, not all with the days they were early."""
     days = [c for c in sheet.columns if c.how == "work out" and _LATE.search(c.name) and re.search(r" - |\bdays\b", c.rule) and not re.search(r"[<>]|\bif\b", c.rule)]
@@ -938,7 +973,7 @@ def _finer(sheet: Sheet, frames: Sequence[Frame], ends: Any) -> None:
 _TWICE = re.compile(r"\b(?:twice|duplicat\w*|(?:do|2) baa?r|two times|repeat(?:ed|s)?|double entr\w+|dobara)\b|दो बार|दोहरा|दोबारा", re.I)
 _A_MONTH = re.compile(r"months?|mahin[ea]?|maah|महीन[ेा]|माह", re.I)
 # "list the ones where it does not": some of the rows, not all of them
-_SOME = re.compile(r"\b(?:the ones|those|only the|only those|which ones) (?:\w+ ){0,3}?(?:that|which|where|who|whose|with|not|over|above|below|under)\b|\bwhere it (?:does|is|has)(?: not|n't)\b|\b(?:which|kaun\w*|kin|jin|jinka|jinki|jinke|jinme\w*)\b(?=.{0,60}\b(?:late|der[ie]?|overdue|exceed\w*|over|above|below|under|before|after|not|nahi|nhi|zyada|kam|more|less|pending|unpaid|short|missing|wrong|differ\w*)\b)|(?:जिन|किन|कौन)\S*(?=.{0,60}(?:देर|नहीं|ज़्यादा|ज्यादा|कम|गलत|बाकी))", re.I)
+_SOME = re.compile(r"\b(?:the ones|those|only the|only those|which ones) (?:\w+ ){0,3}?(?:that|which|where|who|whose|with|not|over|above|below|under)\b|\bwhere it (?:does|is|has)(?: not|n't)\b|\b(?:which|kaun\w*|kin|jin|jinka|jinki|jinke|jinme\w*)\b(?=.{0,60}\b(?:late|der[ie]?|overdue|exceed\w*|over|above|below|under|before|after|not|nahi|nhi|zyada|kam|more|less|pending|unpaid|short|missing|wrong|differ\w*|galat|far?a?k|alag)\b)|(?:जिन|किन|कौन)\S*(?=.{0,60}(?:देर|नहीं|ज़्यादा|ज्यादा|कम|गलत|बाकी|फर्क|फ़र्क|अलग))", re.I)
 _NOT_THERE = re.compile(r"\b(?:not|nobody|none|never|nothing|without|missing|pending|nahi[n]?|nhi|bina|baaki|baki)\b|\bun(?!i|der|til)\w+ed\b|नहीं|नही|बिना|बाकी", re.I)
 _BY = re.compile(r"([^\W\d_]+(?: [^\W\d_]+)?)[\s-]*(?:wise\b|ke hisaa?b se|ke mutabi[qk]|के हिसाब से|के अनुसार|वार\b)|\b(?:by|per|for each|each|every|har|prati|हर|प्रति)\s+([^\W\d_]+(?: [^\W\d_]+)?)", re.I)
 
@@ -1037,8 +1072,10 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _not_done(sheet, plan, shown)
             _whole_series(sheet, plan, shown)
             _finer(sheet, shown, ends)
+            _two_sides(sheet)
             _entry_by_entry(sheet, shown, request)
             _only_late(sheet, request)
+            _answering(sheet, request)
             _still_to_run(sheet, request, shown, ends)
         plan.sheets = [s for s in plan.sheets if not any(s is not o and s.tables == o.tables and s.only == o.only and s.first == o.first and idkey(s.each_row) == idkey(o.each_row)
                                                          and {_spelt(c.name) for c in s.columns} < {_spelt(c.name) for c in o.columns} for o in plan.sheets)]      # the same rows with fewer columns

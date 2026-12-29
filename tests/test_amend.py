@@ -138,6 +138,14 @@ class InAnyWording(Amending):
         self.assertEqual({k: v["Number of bills"] for k, v in rows.items() if k != "Total"}, {"Kiran Stores": 1, "Lotus Mart": 2, "Moti Traders": 1})
         self.assertEqual(list(rows["Lotus Mart"])[:4], ["Party", "Due", "Number of bills", "Confirmation"])
 
+    def test_a_rate_in_the_message_that_stands_in_the_rule_is_understood(self):
+        self.start()
+        final, _ = self.then("5 percent kaatna tha, retention ka column jod do", wishes(table("retention ka column jod do", "add a column for the retention of 5 percent")), changes(add("Retention", rule="5% of Due")))
+        self.assertNotIn("did not understand", final["content"])
+        rows = self.rows(self.workbook(final))
+        self.assertTrue(rows)
+        self.assertIn("Retention", next(iter(rows.values())))
+
     def test_a_wish_that_can_mean_one_thing_only_needs_no_second_answer(self):
         self.start(column("Party", "copy", "Party"), column("Due", "copy", "Due"), column("Share", rule="sum of Due / sum of Due * 100"))
         words = "Lotus Mart ko list se nikal do"

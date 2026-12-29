@@ -21,7 +21,7 @@ def _plain(text):
 class Unseen(unittest.TestCase):
     def test_no_request_stands_in_the_code(self):
         asked = unseen.requests()
-        self.assertEqual([n for n, _, _ in asked], list(range(1, 31)))
+        self.assertEqual([n for n, _, _ in asked], list(range(1, 43)))
         held = _plain("\n".join(p.read_text(encoding="utf-8", errors="ignore") for folder in ("audit_agent", "tests") for p in (ROOT / folder).rglob("*") if p.suffix in (".py", ".md", ".json", ".js", ".html")))
         self.assertEqual([n for n, _, request in asked if _plain(request) in held], [])
 
@@ -31,7 +31,7 @@ class Unseen(unittest.TestCase):
         self.assertEqual({f for _, f, _ in unseen.requests() if f != "↳"}, {p.name for p in folder.iterdir()})
         for p in folder.iterdir():
             self.assertGreater(parser.parse_tabular_file(str(p))["row_count"], 4, p.name)
-        self.assertEqual(set(unseen_files.right()), set(range(1, 31)))
+        self.assertEqual(set(unseen_files.right()), set(range(1, 43)))
 
 
 if __name__ == "__main__":

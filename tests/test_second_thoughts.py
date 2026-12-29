@@ -16,7 +16,7 @@ sys.path[:0] = [str(Path(__file__).parent)]
 from test_checks_and_status import book  # noqa: E402
 from test_planner import Scripted, ask, column, files, plan, sheet  # noqa: E402
 
-from audit_agent.genesis import checker, planner, rules, runner  # noqa: E402
+from audit_agent.genesis import checker, paper, planner, rules, runner  # noqa: E402
 from audit_agent.genesis.evidence import Evidence  # noqa: E402
 from audit_agent.genesis.planner import Column, Plan, Sheet  # noqa: E402
 
@@ -38,6 +38,7 @@ class OnPermits(unittest.TestCase):
         cls.yards = Evidence(files(yards=book(**YARDS)), quick=True)
         cls.parties = Evidence(files(slips=book(Slips=[["Slip", "Customer", "Amount"], *[[f"S{n}", f"Party {n % 4}", 500.0 + n % 6] for n in range(9)]])), quick=True)
         cls.stores = Evidence(files(stock=book(Stock=[["Item", "Store", "Pieces", "Rate"], ["A", "One", 3, 10.0], ["B", "One", 5, 2.5], ["C", "Two", 4, 7.0]]), seen=book(Seen=[["Item", "Found"], ["A", 3], ["B", 4], ["C", 4]])), quick=True)
+        cls.two_years = Evidence(files(tb=book(TB=[["Ledger", "Group", "31-03-2026", "31-03-2025"], ["Stock", "Assets", 500, 450], ["Loan", "Liabilities", -900, -950], ["Rent", "Expenses", 40, 35], ["Capital", "Equity", -700, -700], ["Cash", "Assets", 1060, 1165]])), quick=True)
         cls.parts = Evidence(files(books=book(Books=PARTS), shelf=book(Shelf=SEEN)), quick=True)
 
     def back(self, request, columns, of=None, asks=None, **more):
@@ -155,6 +156,28 @@ class WhatThePlanLeftOutIsPutIn(OnPermits):
             planner._only_late(one, request)
             self.assertEqual(one.only, only, request)
 
+    def test_a_yes_or_no_column_gives_the_list(self):
+        for request, rule, only in (("check each bill and list the ones where it does not agree", "if Value = Worked then 'Yes' else 'No'", "Ok? is No"), ("list the ones that are over 5 lakh", "Yes if Value > 500000, otherwise No", "Ok? is Yes"),
+                                    ("kaunsi entries galat hain, sirf wo dikhao", "if Value != Worked then 'Yes' else 'No'", "Ok? is Yes"), ("जिन बिलों में फर्क है", "if Value = Worked then 'Yes' else 'No'", "Ok? is No"), ("check every bill", "if Value = Worked then 'Yes' else 'No'", "")):
+            one = Sheet("T", columns=[*copies("Permit"), Column("Ok?", "work out", "", rule)])
+            planner._answering(one, request)
+            self.assertEqual(one.only, only, request)
+
+    @pytest.mark.needs("sandbox")
+    def test_that_list_is_made(self):
+        bills = Evidence(files(b=book(B=[["Bill", "Pieces", "Rate", "Value"], ["1", 3, 33.33, 99.99], ["2", 4, 10, 41], ["3", 7, 1.1, 7.7], ["4", 2, 5, 9]])), quick=True)
+        got = self.made(bills, [*copies("Bill", "Value"), Column("Worked", "work out", "", "Pieces * Rate"), Column("Agrees?", "work out", "", "if Value = Worked then 'Yes' else 'No'")], only="Agrees? is No")
+        self.assertEqual([str(b) for b in got["Bill"]], ["2", "4"])
+
+    def test_two_years_are_never_added_even_through_other_columns(self):
+        columns = [column("Ledger", "copy", "Ledger"), column("Debit", rule="max(0, 31-03-2026)"), column("Credit", rule="max(0, 31-03-2025)"), column("Total", rule="Debit + Credit"), column("Change", rule="31-03-2026 - 31-03-2025")]
+        _, shown = planner.outline(self.two_years, "x")
+        made, _ = planner.check(plan(asks=[ask("the biggest three")], sheets=[sheet("T", columns)]), "the biggest three", shown, None)
+        got = {c.name: c for c in made.sheets[0].columns}
+        self.assertEqual((got["Total"].how, got["Total"].source, got["Change"].how), ("copy", "31-03-2026", "work out"))
+        planner._two_sides(made.sheets[0])
+        self.assertEqual(got["Credit"].rule, "max(0, -31-03-2026)")
+
     def test_the_model_sees_which_cells_are_empty(self):
         text, _ = planner.outline(self.permits, "x")
         self.assertIn("Inspector [text, 3 empty]", text)
@@ -187,6 +210,46 @@ class CellsThatCannotBeRead(unittest.TestCase):
                 c.fill = PatternFill("solid", fgColor="FF" + paper)
             self.assertEqual(checker.unreadable(c), bad, (ink, paper))
         self.assertFalse(checker.unreadable(Workbook().active["A1"]))
+
+
+class NothingDoneIsCalledMissing(OnPermits):
+    """What stands in the workbook is not reported as missing."""
+
+    def open(self, wish, looks=(), **more):
+        _, shown = planner.outline(self.permits, wish)
+        made, _ = planner.check({**plan(asks=[ask(wish)], sheets=[sheet("Permits", [column("Permit", "copy", "Permit"), column("Vehicle", "copy", "Vehicle"), column("Fee", "copy", "Fee")], **more)]), "looks": list(looks)}, wish, shown, None)
+        return [lost for _, lost in checker.doubtful(made)]
+
+    def test_wishes_the_plan_answers_in_other_words(self):
+        self.assertEqual(self.open("put a border around all cells"), [])
+        self.assertEqual(self.open("any permit entered twice", only="same Vehicle and same Fee more than once"), [])
+
+    @pytest.mark.needs("sandbox")
+    def test_a_column_that_is_empty_because_the_empty_ones_were_asked_for(self):
+        frames = list(self.permits.frames.values())
+        one = Sheet("Open", tables=[frames[0].name], columns=copies("Permit", "Inspector"), only="Inspector is blank")
+        whole = Plan("permits nobody inspected", sheets=[one])
+        made = runner.make_sheet(whole, one, frames, self.permits.files, pd.Timestamp(END), gateway=Scripted(), engagement_id="t")
+        self.assertEqual((len(made.table), made.blank, paper.open_points(made)), (3, ["Inspector"], []))
+        one.only = ""
+        made.sheet = Sheet("Open", tables=one.tables, columns=one.columns)
+        self.assertEqual(len(paper.open_points(made)), 1, "nobody asked for empty ones here")
+
+    @pytest.mark.needs("sandbox")
+    def test_words_out_of_the_second_table_are_held_against_it(self):
+        frames = list(self.parts.frames.values())
+        one = Sheet("T", tables=[f.name for f in frames], columns=copies("Part No", "Name", "On Shelf"), each_row="each part")
+        made = runner.make_sheet(Plan("x", sheets=[one]), one, frames, self.parts.files, pd.Timestamp(END), gateway=Scripted(), engagement_id="t")
+        self.assertEqual((made.faults, made.traces["Name"].kind), ([], "copy"))
+
+
+class ListsWithoutAWordInThem(unittest.TestCase):
+    def test_numbers_and_dates_name_the_rows_too(self):
+        for head, make in ((["Slip No", "Tonnes", "Charge"], lambda n: [900 + n, 3 + n, 70.5 * n]), (["Slip", "Tonnes", "Charge"], lambda n: [900 + n, 3, 70.5 * n]), (["Paid On", "Tonnes", "Charge"], lambda n: [datetime(2025, 5, n), 3 + n, 70.5 * n]),
+                           (["Slip", "Paid On", "Charge"], lambda n: [900 + n, datetime(2025, 5, n), 70.5 * n])):
+            rows = [make(n) for n in range(1, 8)]
+            got = Evidence(files(x=book(X=[head, *rows, [None] * (len(head) - 1) + [sum(r[-1] for r in rows)]])), quick=True)
+            self.assertEqual([len(f.df) for f in got.frames.values()], [7], head)
 
 
 class RulesWrittenWithoutAModel(OnPermits):

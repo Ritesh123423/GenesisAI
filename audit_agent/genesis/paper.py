@@ -22,6 +22,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from audit_agent.genesis import checker, rules, tracing
+from audit_agent.genesis.evidence import idkey
 from audit_agent.genesis.planner import Plan
 from audit_agent.genesis.runner import Made
 from audit_agent.genesis.tracing import _ADDED, Trace, money, numbers
@@ -281,12 +282,15 @@ def _under(made: Made) -> list[str]:
 
 def ties(made: Made) -> list[dict[str, Any]]:
     """The totals of the paper next to those of the client's file, with what was left out."""
-    f, rows = made.main, made.rows
+    main = made.main
     out: list[dict[str, Any]] = []
-    if f is None:
+    if main is None:
         return out
     for name, t in made.traces.items():
-        f, rows = t.frame if t.frame is not None else made.main, t.rows if t.rows is not None else made.rows
+        if t.frame is not None and t.rows is not None:
+            f, rows = t.frame, t.rows
+        else:
+            f, rows = main, made.rows
         left = len(f.df) - len(rows.taken)
         moved = [n for column, n in made.typed if column == name]
         if moved and t.paper_total is not None and made.table is not None:      # the user's figure stands in the place of what the file gives
@@ -435,7 +439,8 @@ def open_points(made: Made) -> list[str]:
         return [f"the table “{name}”: it could not be made after {made.tries} {'try' if made.tries == 1 else 'tries'}. The last error was: {made.error.strip().splitlines()[0][:220] if made.error.strip() else 'none was given'}"]
     if not len(made.table):
         return []                                        # nothing was found, and the reply says so
-    planned = [c.name for c in made.sheet.columns if c.how != "leave blank"]
+    asked_empty = re.findall(r"([^()&]+?) (?:is|are) (?:blank|empty|missing|not filled)", re.sub(r"\b(?:and|or)\b", "&", made.sheet.only), re.I)      # "Approved By is blank": then it is blank in every row
+    planned = [c.name for c in made.sheet.columns if c.how != "leave blank" and not any(idkey(x) in (idkey(c.name), idkey(c.source)) for x in asked_empty)]
     out = [f"“{c}” in “{name}”: no figure for it could be found in the files" for c in made.blank if c in planned]
     return out + [f"“{name}”: {_plainly(fault)}" for fault in made.faults if not any(f"“{c}”" in fault or f'"{c}"' in fault for c in made.blank)]
 

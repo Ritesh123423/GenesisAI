@@ -243,7 +243,7 @@ _ALIKE = ({"customer", "debtor", "receivable", "party", "client", "buyer"}, {"su
           {"change", "movement", "moved", "variance", "growth", "increase", "decrease"}, {"confirmation", "confirm", "confirmed"}, {"book", "ledger"}, {"nrv", "realisable", "realizable", "selling", "market"}, {"duplicate", "twice", "repeated", "repeat"},
           {"month", "monthly"}, {"quarter", "quarterly"}, {"year", "yearly", "annual"}, {"salary", "wage", "payroll", "pay"}, {"bank", "cash"}, {"percentage", "percent", "share", "proportion", "contribution"}, {"average", "avg", "mean"},
           {"remark", "comment", "note", "observation"}, {"cost", "expense", "expenditure"}, {"slow", "moving", "moved", "issue", "issued", "used", "unused"}, {"state", "region", "location", "place"})
-_SIGNS = ((r"%", "percentage"), (r"<", "less below lower under"), (r">", "more above greater over exceeding older"), (r"\b20\d\d\b|\d\d-\d\d\b", "year"), (r"more than once", "duplicate twice"), (r" - |\bless\b|\bminus\b", "difference"),
+_SIGNS = ((r"%", "percentage"), (r"<", "less below lower under"), (r">", "more above greater over exceeding older"), (r"\b20\d\d\b|\d\d-\d\d\b", "year"), (r"more than once", "duplicate twice repeat double two times same entered recorded booked again"), (r" - |\bless\b|\bminus\b", "difference"),
           (r"/ ?1,?00,?000\b|0\.00001\b", "lakh lakhs lac"), (r"/ ?1,?00,?00,?000\b", "crore crores"), (r"/ ?1000\b", "thousand thousands"), (r"\bblank\b|\bempty\b", "not missing without pending unpaid open"))
 _COLUMN_FOR = re.compile(r"\bcolumns?\b", re.I)
 _TO_FILL = re.compile(r"\b(?:columns?|space|blank|empty|confirmations?|remarks?|comments?|references?|ref|sign\w*|working paper|workpaper)\b", re.I)
@@ -299,7 +299,7 @@ def places(plan: Any) -> dict[str, str]:
     for chart in plan.charts:
         out[f"{chart.kind} chart of “{chart.sheet}”"] = f"{chart.kind} chart graph diagram picture {chart.sheet} {chart.of}"
     for look in plan.looks:
-        out[f"look: {looks.what(look)}, {looks.value(look)}"] = f"{looks.what(look)} {looks.value(look)} {look.part} {look.do} colour color font format"
+        out[f"look: {looks.what(look)}, {looks.value(look)}"] = f"{looks.what(look)} {looks.value(look)} {look.part} {look.do} colour color font format cell around line box"
     return out
 
 
