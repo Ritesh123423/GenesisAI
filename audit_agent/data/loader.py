@@ -25,12 +25,11 @@ MAX_JSON_BYTES = 100 * 1024 * 1024
 COUNT_REMAINDER_UP_TO = 5_000_000
 HEADER_SCAN_ROWS = 40
 EXCEL = {".xlsx", ".xlsm"}
-LEGACY_EXCEL = {".xls"}
+LEGACY_EXCEL = {".xls", ".xlsb"}      # read by the parser into the same view
 TEXT_TABLES = {".csv", ".tsv", ".txt"}
 JSON_TABLES = {".json", ".jsonl"}
 SUPPORTED = EXCEL | LEGACY_EXCEL | TEXT_TABLES | JSON_TABLES
 NOT_SUPPORTED = {
-    ".xlsb": "Binary Excel workbooks are not supported for datasets: reading them has not been verified.",
     ".pdf": "PDF documents are not datasets. Use document questions, or convert the table to a spreadsheet.",
     ".docx": "Word documents are not datasets.", ".pptx": "PowerPoint files are not datasets.",
 }
@@ -216,13 +215,16 @@ def _excel_tables(path: Path, limits: dict[str, int]) -> Iterator[TableSource]:
 
 
 def _legacy_tables(path: Path, limits: dict[str, int]) -> Iterator[TableSource]:
-    from audit_agent.tools.parser import _load_xls_workbook
-    workbook = _load_xls_workbook(str(path))
+    from audit_agent.tools import parser
+    workbook: Any = (parser._load_xlsb_workbook if path.suffix.lower() == ".xlsb" else parser._load_xls_workbook)(str(path))
     if isinstance(workbook, dict):
-        raise LoadError(workbook.get("error", "The legacy workbook could not be read."))
+        raise LoadError(workbook.get("error", "The workbook could not be read."))
     try:
         for sheet in workbook.worksheets:
-            yield _build(sheet.title, ((n, list(r)) for n, r in enumerate(sheet.iter_rows(values_only=True), 1)), limits)
+            table = _build(sheet.title, ((n, list(r)) for n, r in enumerate(sheet.iter_rows(values_only=True), 1)), limits)
+            if getattr(sheet, "sheet_state", "visible") != "visible":
+                table.warnings.append(_warn("hidden_sheet", f"The sheet {sheet.title} is hidden in the workbook."))
+            yield table
     finally:
         workbook.close()
 

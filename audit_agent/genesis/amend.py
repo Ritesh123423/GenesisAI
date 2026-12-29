@@ -395,8 +395,8 @@ class Amended(revision.Revision):
 
     def _totals(self, done: paper.Paper) -> None:
         held = [t for t in done.ties if t["ties"]]
-        changed = {c["file"] for c in self.state["corrected"]}
-        lines = [f"- {t['column']}: {tracing.money(t['paper'])} agrees with " + (f"“{t['of']}” " if t["of"] else "the number of rows ") + f"in {t['where']} (rows {t['rows']})" + (", with your correction" if t["where"].split(" › ")[0] in changed else "") for t in held[:4]]
+        changed = {(f.source, name) for c in self.state["corrected"] for f in self.evidence.frames.values() if f.source == f"{c['file']} › {c['sheet']}" for name, letter in f.letters.items() if letter == get_column_letter(c["col"])}
+        lines = [f"- {t['column']}: {tracing.money(t['paper'])} agrees with " + (f"“{t['of']}” " if t["of"] else "the number of rows ") + f"in {t['where']} (rows {t['rows']})" + (", with your correction" if (t["where"], t["of"]) in changed else "") for t in held[:4]]
         if lines:
             self.result.said.append("**Held against your file again:**\n" + "\n".join(lines))
 

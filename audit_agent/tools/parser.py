@@ -262,6 +262,19 @@ def _load_xlsb_workbook(path: str):
     return _XlsbWorkbookView(sheets)
 
 
+def _heading_row(rows: list[tuple[Any, ...]]) -> int | None:
+    """The row of a sheet that names its columns: different words side by side, with figures or dates in the rows under it."""
+    for at, row in enumerate(rows[:50]):
+        cells = [v for v in row if v not in (None, "")]
+        words = [str(v).strip().casefold() for v in cells if isinstance(v, str) and re.search(r"[^\W\d_]", v)]
+        if len(cells) < 3 or len(words) < len(cells) or len(set(words)) < len(words):
+            continue
+        under = [r for r in rows[at + 1:at + 6] if any(v not in (None, "") for v in r)]
+        if under and all(sum(v not in (None, "") for v in r) >= 2 for r in under[:1]) and any(not isinstance(v, (str, bool, type(None))) for r in under for v in r):
+            return at
+    return None
+
+
 def _headings_misread(columns: list[str], records: list[dict[str, Any]]) -> bool:
     """Whether the row taken for the headings cannot be them: no rows under it, unnamed columns that hold data, a row of
     values, or a second line of headings under it."""
@@ -391,10 +404,20 @@ def parse_tabular_file(
                 # Prefer a real transaction table over side summaries when headers are similar.
                 populated = sum(1 for row in raw[header_idx + 1:] if any(v not in (None, "") for v in row))
                 candidates.append((score, populated, ws_candidate, raw))
+        plain_heading: int | None = None
+        if not candidates:                               # no dates with amounts: a list of accounts, assets or balances is a table too
+            for ws_candidate in sheets:
+                if getattr(ws_candidate, "sheet_state", "visible") != "visible":
+                    continue
+                raw = list(ws_candidate.iter_rows(values_only=True))
+                at = _heading_row(raw)
+                if at is not None:
+                    candidates.append((0, len(raw) - at, ws_candidate, raw))
         if candidates:
-            _, _, ws, raw = max(candidates, key=lambda x: (x[0], x[1]))
-            header_idx = max((idx for idx, row in enumerate(raw[:50]) if header_score(row)),
-                             key=lambda idx: header_score(raw[idx]))
+            best, _, ws, raw = max(candidates, key=lambda x: (x[0], x[1]))
+            plain_heading = _heading_row(raw) if not best else None
+            header_idx = plain_heading if plain_heading is not None else max((idx for idx, row in enumerate(raw[:50]) if header_score(row)),
+                                                                             key=lambda idx: header_score(raw[idx]))
             raw_headers = [str(v).strip() if v is not None else "" for v in raw[header_idx]]
             columns = []
             used: dict[str, int] = {}

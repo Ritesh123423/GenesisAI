@@ -160,6 +160,11 @@ def _cell(one: dict[str, Any], message: str, said: set[str], typed: set[float], 
     if not put or (round(value, 2) not in typed if value is not None else not _typed(put, said)):
         return None
     row = int(one["row"] or 0)
+    if not column:                                       # a word that stands in one heading only names that column ("ICICI ka confirmation")
+        spoken = set(_bare(f"{message} {one['means']}")) - set(_bare(str(one["beside"])))
+        every = list(dict.fromkeys(n for names in heads.values() for n in names))      # the same heading on two sheets is one name
+        told = [n for n in every if any(len(w) > 3 and sum(w in _bare(x) for x in every) == 1 for w in spoken & set(_bare(n)))]
+        column = told[0] if len(told) == 1 else ""
     wish = Figure(message.strip(), value, row=row if row and row != value and re.search(rf"(?<!\d){row}(?!\d)", message) else None, sheets=corrections.sheets_named(corrections.plain(message), list(heads)) if len(heads) > 1 else [],
                   clues=[w for w in _bare(str(one["beside"])) if len(w) > 1 or w.isdigit()], heading=column, text="" if value is not None else put)
     if value is not None:

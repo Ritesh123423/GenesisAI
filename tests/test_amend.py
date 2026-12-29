@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent)]
 from openpyxl import Workbook  # noqa: E402
+from openpyxl.styles import Font  # noqa: E402
 from test_checks_and_status import book  # noqa: E402
 from test_corrections import fills, values  # noqa: E402
 from test_planner import GREEN, TRUCKS, InTheChat, Scripted, ask, column, plan, sheet  # noqa: E402
@@ -223,6 +224,8 @@ class WhatTheModelReads(unittest.TestCase):
         ws.title = "Rent"
         for row in (["Shop", "Rent", "Remarks"], ["Aster", 5200, None], ["Birch", 6100, None], ["Total", 11300, None]):
             ws.append(row)
+        for cell in ws[1]:                               # a heading row as every workbook the program makes has one
+            cell.font = Font(bold=True)
 
     def read(self, message, *said, about=followup.HERE):
         return followup.read(message, self.book, gateway=Scripted(wishes(*said, about=about)))
@@ -235,6 +238,13 @@ class WhatTheModelReads(unittest.TestCase):
     def test_words_the_user_never_wrote_are_thrown_out(self):
         got = self.read("heading laal karo", {"words": "make it bold", "means": "bold", "kind": "look", "part": "header", "do": "bold", "value": "", "at": ""})
         self.assertEqual((got.wishes, bool(got.lost)), ([], True))
+
+    def test_a_word_of_one_heading_names_the_column(self):
+        said = {"words": "Birch ka remarks: vacant hai", "means": "the remarks of Birch should be vacant", "kind": "cell", "row": 0, "column": "", "beside": "Birch", "should_be": "vacant"}
+        got = self.read("Birch ka remarks: vacant hai", said).wishes[0]
+        self.assertEqual((got.heading, got.text, got.clues), ("Remarks", "vacant", ["birch"]))
+        self.book.copy_worksheet(self.book.active)       # the same heading on a second sheet is still one name
+        self.assertEqual(self.read("Birch ka remarks: vacant hai", said).wishes[0].heading, "Remarks")
 
     def test_looks_cells_and_changes_come_out_as_the_programs_own_wishes(self):
         got = self.read("heading laal karo aur Aster ka 5,400 hoga aur deposit ka column do", {"words": "heading laal karo", "means": "red header", "kind": "look", "part": "header", "do": "fill", "value": "red", "at": ""},
