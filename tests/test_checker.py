@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
 import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.chart import BarChart, Reference
@@ -212,6 +213,7 @@ class TheStatusFollowsTheCheck(InTheChat):
                 sheets=[sheet(columns=[column("Truck", "copy", "Truck"), column("Freight", rule="sum of Freight for the truck")], each_row="each truck")],
                 looks=[{"words": "header green", "part": "header", "do": "fill", "value": "green", "at": ""}])
 
+    @pytest.mark.needs("sandbox")
     def test_the_checks_sheet_says_where_each_wish_is(self):
         final, _ = self.say(self.WORDS, self.PLAN, names=("trips.xlsx",))
         self.assertEqual(final["status"], "COMPLETED", final["content"])
@@ -224,6 +226,7 @@ class TheStatusFollowsTheCheck(InTheChat):
         final, _ = self.say("payroll ki katautiyan dekh lo", plan(asks=[ask("payroll ki katautiyan dekh lo", "check the payroll deductions")], procedures=["payroll"]))
         self.assertIn("**Held against your files:**", final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_a_total_that_does_not_hold_makes_it_partial_and_stands_first(self):
         wrong = checker.Proof("x.xlsx", wrong=["Freight: the total 1.00 in Freight by truck!B9 neither stands in your files nor is the sum of the lines above it"])
         with mock.patch.object(checker, "against_files", lambda *_: wrong):
@@ -231,6 +234,7 @@ class TheStatusFollowsTheCheck(InTheChat):
         self.assertEqual(final["status"], "PARTIAL")
         self.assertIn("neither stands in your files", final["content"].split("\n\n")[0])
 
+    @pytest.mark.needs("sandbox")
     def test_a_check_that_breaks_down_is_said(self):
         def breaks(*_):
             raise RuntimeError("no")
@@ -239,6 +243,7 @@ class TheStatusFollowsTheCheck(InTheChat):
         self.assertEqual(final["status"], "PARTIAL")
         self.assertIn("could not be held against your files", final["content"].split("\n\n")[0])
 
+    @pytest.mark.needs("sandbox")
     def test_a_look_that_is_not_in_the_file_makes_it_partial(self):
         with mock.patch.object(looks, "dress", lambda *_: ([], ["Headers: fill: green"])):
             final, _ = self.say(self.WORDS, self.PLAN, names=("trips.xlsx",))
@@ -252,6 +257,7 @@ class TheStatusFollowsTheCheck(InTheChat):
         self.assertEqual(final["status"], "PARTIAL")
         self.assertIn("malik ko chitthi bhi", final["content"].split("\n\n")[0])
 
+    @pytest.mark.needs("sandbox")
     def test_a_chart_is_drawn_from_the_finished_table(self):
         for words, kind in (("pie chart bhi", "pie"), ("line graph bhi", "line"), ("ek graph laga do", "bar")):
             drawn = {**self.PLAN, "asks": [*self.PLAN["asks"], ask(words, words)], "sheets": [*self.PLAN["sheets"], sheet("Pie Chart", columns=[column("Truck", "copy", "Truck")])]}

@@ -429,6 +429,7 @@ class RulesWrittenWithoutAModel(OnPermits):
             got = self.made(of, [*copies("Site", "Allowed"), Column("Spent", "work out", "", spent_rule), Column("Over or under", "work out", "", "sum of Spent - Allowed")], tables=2, each_row="each Site")
             self.assertEqual({r["Site"]: (r["Allowed"], r["Spent"], r["Over or under"]) for _, r in got.iterrows()}, {"North": (900, 520, -380), "South": (500, 416, -84), "East": (300, 0, -300)})
 
+    @pytest.mark.needs("sandbox")
     def test_the_biggest_whichever_sign_they_have(self):
         ledgers = Evidence(files(tb=book(TB=[["Ledger", "Balance"], ["Stock", 500], ["Loan", -900], ["Rent", 40], ["Capital", -700], ["Cash", 650]])), quick=True)
         for order in ("Balance, highest first", "abs(Balance), highest first"):

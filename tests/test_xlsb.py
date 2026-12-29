@@ -7,6 +7,8 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 sys.path[:0] = [str(Path(__file__).parent)]
 from openpyxl import load_workbook  # noqa: E402
 from test_checks_and_status import book  # noqa: E402
@@ -61,6 +63,7 @@ class TheCashAndBankPaper(InTheChat):
         super().setUpClass()
         cls.ids["banks.xlsb"] = cls.upload("banks.xlsb", bank_accounts())
 
+    @pytest.mark.needs("sandbox")
     def test_the_request_of_the_brief(self):
         columns = (column("Bank and account", rule="Bank Name and Account No"), column("Balance per books", "copy", "Balance as per Books"), column("Balance per bank statement", "copy", "Balance as per Bank Statement"),
                    column("Balance per confirmation", "leave blank"), column("Difference", rule="Balance per books - Balance per bank statement"),

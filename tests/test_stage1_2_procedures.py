@@ -559,8 +559,9 @@ class Stage12HTTPTests(unittest.TestCase):
 
         image = Image.new("RGB", (1400, 350), "white")
         draw = ImageDraw.Draw(image)
+        arial = Path("/System/Library/Fonts/Supplemental/Arial.ttf")          # on a Mac; elsewhere the font that comes with Pillow
         draw.text((40, 50), "INVOICE INV-927 TOTAL 550.00 DATE 2026-01-15", fill="black",
-                  font=ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 40))
+                  font=ImageFont.truetype(str(arial), 40) if arial.exists() else ImageFont.load_default(40))
         output = io.BytesIO()
         image.save(output, format="PDF", resolution=150)
         status, uploaded, _ = self.upload("auditor", self.engagement_id, "scanned_invoice.pdf", output.getvalue())

@@ -224,17 +224,20 @@ class ARuleInWordsBecomesTests(OnFiles):
     def readings(self, *said):
         return {f"row_{n}": {"because": "as the rule says", "is": s} for n, s in enumerate(said, 1)}
 
+    @pytest.mark.needs("sandbox")
     def test_the_tests_are_run_by_the_program_and_read_a_second_time(self):
         right = {"lines": [self.line("Fit", ("Kind", "is one of", ["Own"])), self.line("Return", ("days from the period end to Hired Till", "more than", 92))], "otherwise": "Fit"}
         made, model, _ = self.made(self.cranes, self.COLUMNS, right, self.readings("Fit", "Fit", "Fit", "Return"))
         self.assertEqual(list(made.table["Class"]), ["Fit", "Fit", "Fit", "Return"])
         self.assertEqual(([c.role for c in model.calls], made.faults), (["conditions", "check"], []))
 
+    @pytest.mark.needs("sandbox")
     def test_where_the_readings_do_not_agree_the_row_is_named(self):
         right = {"lines": [self.line("Fit", ("Kind", "is one of", ["Own"]))], "otherwise": "Return"}
         made, _, _ = self.made(self.cranes, self.COLUMNS, right, self.readings("Fit", "Fit", "Fit", "Return"), {"row_3": {"because": "40 days", "is": "Fit"}})
         self.assertTrue(any("C3" in fault and "not certain" in fault for fault in made.faults), made.faults)
 
+    @pytest.mark.needs("sandbox")
     def test_a_test_that_makes_no_sense_is_given_back_once_and_never_run(self):
         odd = {"lines": [self.line("Fit", ("Kind", "is one of", ["Leased"]))], "otherwise": "Return"}
         good = {"lines": [self.line("Fit", ("Kind", "is one of", ["Own"]))], "otherwise": "Return"}

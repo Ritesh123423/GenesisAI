@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+import pytest
 import pandas as pd
 
 
@@ -106,6 +107,7 @@ class Rows(unittest.TestCase):
         self.assertEqual((model.calls, out.faults), ([], []))
         return out.table
 
+    @pytest.mark.needs("sandbox")
     def test_bands_of_what_is_owed(self):
         for request in ("tenant wise outstanding by days from Payable By: 0-100, 101-200, over 200", "kiraya jo baki hai, Payable By se 0-100, 101-200, 200 se upar din"):
             columns = [*copies("Tenant"), Column("0-100", "work out", "", "sum of Billed where Payable By is between Raised On and 2026-03-31 and Collected is 0 and days <= 100"),
@@ -125,6 +127,7 @@ class Rows(unittest.TestCase):
         made, _ = self.settled(self.charges, "billing per tenant by age 0-100 and over 100 days", columns, planner._own_bands, each_row="each Tenant")
         self.assertEqual([c.rule for c in made.sheets[0].columns[1:]], ["sum of Billed where days <= 100", "sum of Billed where days > 100"])
 
+    @pytest.mark.needs("sandbox")
     def test_only_the_wrong_ones(self):
         for request in ("levy must be 7% of turnover, list the wrong ones with the difference", "levy turnover ka 7% hai, jo galat hain unki list do", "किन यूनिट का लेवी गलत है, अंतर दिखाओ"):
             made, shown = self.settled(self.levy, request, [*copies("Unit", "Turnover", "Levy"), *works(Should_Be="Turnover * 0.07", Difference="Levy - Should Be")], planner._only_wrong)
@@ -134,6 +137,7 @@ class Rows(unittest.TestCase):
             made, _ = self.settled(self.levy, request, [*copies("Unit", "Levy"), *works(Should_Be="Turnover * 0.07", Difference="Levy - Should Be")], planner._only_wrong)
             self.assertEqual(made.sheets[0].only, "", request)
 
+    @pytest.mark.needs("sandbox")
     def test_ranked_by_what_is_spoken_of(self):
         for request, by in (("सबसे ज़्यादा वेतन वाले दो सदस्य", "Special Pay"), ("two members with the highest grade pay", "Grade Pay")):
             made, _ = self.settled(self.crew, request, copies("Member", "Special Pay", "Grade Pay"), planner._ranked_by, order="Special Pay, highest first", first=2)

@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path[:0] = [str(Path(__file__).parent)]
 from openpyxl import Workbook  # noqa: E402
 from openpyxl.styles import Font  # noqa: E402
@@ -83,6 +85,7 @@ class Amending(InTheChat):
 class WithoutTheModel(Amending):
     """What the program reads for certain never reaches the model."""
 
+    @pytest.mark.needs("sandbox")
     def test_the_three_corrections_of_every_day(self):
         self.start()
         final, model = self.then("header should be green")
@@ -98,6 +101,7 @@ class WithoutTheModel(Amending):
         line = next(x for x in self.log(wb) if str(x["What changed"]).startswith("Figure corrected"))
         self.assertEqual((line["What you said"], line["Old value"], line["New value"]), (f"row {row} is wrong, should be 9,500", 9000, 9500))
 
+    @pytest.mark.needs("sandbox")
     def test_a_missed_column_is_added_without_the_model(self):
         self.start(column("Party", "copy", "Party"), column("Due", rule="sum of Due for the party"))
         final, model = self.then("you missed the confirmation column", planner_on="0")
@@ -107,6 +111,7 @@ class WithoutTheModel(Amending):
         self.assertIsNone(rows["Lotus Mart"]["Confirmation"])
         self.assertIn("Column added: Confirmation", [x["What changed"] for x in self.log(self.workbook(final))])
 
+    @pytest.mark.needs("sandbox")
     def test_a_question_that_is_not_answered_is_dropped_and_a_column_is_not_made_twice(self):
         self.start(column("Party", "copy", "Party"), column("Due", rule="sum of Due for the party"), column("Confirmation", "leave blank"), column("Statement", "leave blank"), column("Remarks", "leave blank"))
         first, _ = self.then("one figure is wrong, it should be 61,000", planner_on="0")
@@ -117,6 +122,7 @@ class WithoutTheModel(Amending):
         rows = self.rows(self.workbook(final))
         self.assertEqual((rows["Lotus Mart"]["Confirmation"], rows["Lotus Mart"]["Due"], list(rows["Lotus Mart"])[:5]), (61000, 60000, ["Party", "Due", "Confirmation", "Statement", "Remarks"]), final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_the_last_change_is_taken_back(self):
         self.start()
         self.then("header should be green")
@@ -129,6 +135,7 @@ class WithoutTheModel(Amending):
 class InAnyWording(Amending):
     """What the program cannot read is read by the model, and carried out in the plan."""
 
+    @pytest.mark.needs("sandbox")
     def test_a_column_that_was_forgotten_is_worked_out(self):
         self.start()
         words = "due ke baad har party ke bills ki ginti chhoot gayi"
@@ -138,6 +145,7 @@ class InAnyWording(Amending):
         self.assertEqual({k: v["Number of bills"] for k, v in rows.items() if k != "Total"}, {"Kiran Stores": 1, "Lotus Mart": 2, "Moti Traders": 1})
         self.assertEqual(list(rows["Lotus Mart"])[:4], ["Party", "Due", "Number of bills", "Confirmation"])
 
+    @pytest.mark.needs("sandbox")
     def test_a_rate_in_the_message_that_stands_in_the_rule_is_understood(self):
         self.start()
         final, _ = self.then("5 percent kaatna tha, retention ka column jod do", wishes(table("retention ka column jod do", "add a column for the retention of 5 percent")), changes(add("Retention", rule="5% of Due")))
@@ -146,6 +154,7 @@ class InAnyWording(Amending):
         self.assertTrue(rows)
         self.assertIn("Retention", next(iter(rows.values())))
 
+    @pytest.mark.needs("sandbox")
     def test_a_wish_that_can_mean_one_thing_only_needs_no_second_answer(self):
         self.start(column("Party", "copy", "Party"), column("Due", "copy", "Due"), column("Share", rule="sum of Due / sum of Due * 100"))
         words = "Lotus Mart ko list se nikal do"
@@ -162,6 +171,7 @@ class InAnyWording(Amending):
             got = planner._surely(planner.Ask(words, "change the ageing bands from 0-30 and over 30 days"), old, [])
             self.assertEqual([c["bands"] for c in got], [bands], words)
 
+    @pytest.mark.needs("sandbox")
     def test_a_column_nobody_spoke_of_is_not_lost(self):
         self.start()
         words = "sirf 10,000 se zyada wale"
@@ -170,6 +180,7 @@ class InAnyWording(Amending):
         self.assertEqual([k for k in self.rows(self.workbook(final)) if k != "Total"], ["Kiran Stores", "Lotus Mart"], final["content"])
         self.assertEqual(list(self.rows(self.workbook(final))["Lotus Mart"])[:4], ["Party", "Due", "Confirmation", "Difference"])
 
+    @pytest.mark.needs("sandbox")
     def test_a_sheet_that_holds_its_limit_in_its_name_only_goes_back(self):
         self.start()
         words = "50,000 se bade bill alag sheet me"
@@ -178,6 +189,7 @@ class InAnyWording(Amending):
         self.assertEqual(len(model.calls), 3)
         self.assertEqual([k for k in self.rows(self.workbook(final), "Bills above 50,000") if k != "Total"], ["Lotus Mart"], final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_order_rows_and_a_sheet_more(self):
         self.start()
         final, _ = self.then("sabse bada upar rakho", wishes(table("sabse bada upar rakho", "sort by due, highest first")), changes({"do": "order", "sheet": STATE, "order": "Due desc"}))
@@ -192,6 +204,7 @@ class InAnyWording(Amending):
         self.assertEqual([x["No."] for x in self.log(wb)], sorted(x["No."] for x in self.log(wb)), "the log goes on from one message to the next")
         self.assertEqual({x["What you said"] for x in self.log(wb)}, {"sabse bada upar rakho", "sirf 10,000 se zyada wale", "ek alag sheet me saare bill bhi do"})
 
+    @pytest.mark.needs("sandbox")
     def test_a_sheet_about_the_listed_entries_takes_in_no_others(self):
         listed = [column(c, "copy", c) for c in ("Bill", "Party", "Due")]
         more = {"do": "add sheet", "name": "By party", "tables": ["Table 1"], "each_row": "each Party", "columns": [column("Party", "copy", "Party"), column("Total due", rule="sum of Due")], "only": "", "order": "", "first": 0}
@@ -208,6 +221,7 @@ class InAnyWording(Amending):
             if len(wanted) == 3:
                 self.assertIn("takes in all entries of the file", final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_a_figure_of_many_entries_stands_and_the_reply_says_it_no_longer_agrees(self):
         self.start()
         final, _ = self.then("Lotus Mart ka 61,000 hona chahiye", wishes({"words": "Lotus Mart ka 61,000 hona chahiye", "means": "the figure of Lotus Mart should be 61,000", "kind": "cell", "row": 0, "column": "Due", "beside": "Lotus Mart", "should_be": "61,000"}))
@@ -215,6 +229,7 @@ class InAnyWording(Amending):
         self.assertEqual(final["status"], "PARTIAL")
         self.assertIn("add up to 110,000.00", final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_a_blank_column_takes_the_users_figure_and_the_difference_follows(self):
         self.start()
         final, _ = self.then("Kiran Stores ne 40,000 confirm kiya", wishes({"words": "Kiran Stores ne 40,000 confirm kiya", "means": "the confirmation of Kiran Stores is 40,000", "kind": "cell", "row": 0, "column": "Confirmation", "beside": "Kiran Stores", "should_be": "40,000"}))
@@ -223,6 +238,7 @@ class InAnyWording(Amending):
         self.assertIn("Difference: empty → 1,000", final["content"])
         self.assertEqual(final["status"], "COMPLETED", final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_a_wish_the_changes_do_not_carry_out_is_said_first(self):
         self.start()
         words = "party ka pincode bhi daalo"
@@ -231,6 +247,7 @@ class InAnyWording(Amending):
         self.assertIn(words, final["content"].split("\n\n")[0])
         self.assertEqual(len(model.calls), 3, "the plan goes back to the model once")
 
+    @pytest.mark.needs("sandbox")
     def test_when_the_model_does_not_answer_nothing_is_changed(self):
         before = self.start()
         final, _ = self.then("sabse bada upar rakho", wishes(table("sabse bada upar rakho", "sort by due, highest first")), GatewayError("no answer"))

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill
@@ -143,6 +144,7 @@ class InTheReply(InTheChat):
         under = " ".join(str(c.value) for row in ws.iter_rows(min_row=head.row + 5) for c in row if c.value)
         return [ws.cell(head.row + n, at).value for n in range(1, 5)], under
 
+    @pytest.mark.needs("sandbox")
     def test_a_cash_credit_goes_under_borrowings_and_the_user_is_asked(self):
         for name, why in (("banks.xlsb", "is a cash credit account with a negative balance (-845,000.00)"), ("plain.xlsb", "has a negative balance (-845,000.00)")):
             final, _ = self.say(WORDS, plan(wants="Cash and bank balances", asks=[ask(WORDS[:97]), ask("add a column for balance confirmation"), ask("make the header color green")], sheets=[sheet("Cash and bank", self.COLUMNS)], looks=self.LOOK),
@@ -154,6 +156,7 @@ class InTheReply(InTheChat):
                 self.assertIn("repayable on demand", text)
             self.assertIn("Is that so here?", final["content"])
 
+    @pytest.mark.needs("sandbox")
     def test_the_answer_moves_the_account_and_is_not_undone(self):
         """A plain yes and a yes with its reason need no model; a whole sentence is read by it."""
         made = plan(wants="Cash and bank balances", asks=[ask(WORDS[:97]), ask("add a column for balance confirmation"), ask("make the header color green")], sheets=[sheet("Cash and bank", self.COLUMNS)], looks=self.LOOK)

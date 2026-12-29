@@ -170,9 +170,8 @@ def statements(folder: Path) -> dict:
 # ---------------------------------------------------------------- 3 scanned invoice
 def invoice(folder: Path) -> dict:
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
-    names = ["/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-    path = next((n for n in names if Path(n).exists()), None)
-    font = lambda size: ImageFont.truetype(path, size) if path else ImageFont.load_default(size)  # noqa: E731
+    arial = "/System/Library/Fonts/Supplemental/Arial.ttf"      # on a Mac; elsewhere the font that comes with Pillow, which is as narrow
+    font = lambda size: ImageFont.truetype(arial, size) if Path(arial).exists() else ImageFont.load_default(size)  # noqa: E731
     page = Image.new("L", (1240, 1754), 250)
     draw = ImageDraw.Draw(page)
     put = lambda x, y, t, s=24, a="la": draw.text((x, y), t, fill=25, font=font(s), anchor=a)  # noqa: E731

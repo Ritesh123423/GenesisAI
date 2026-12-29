@@ -14,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 sys.path[:0] = [str(Path(__file__).parent)]
 import test_phase_a as base  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
@@ -301,6 +303,7 @@ class InTheChat(base.PhaseAServer):
         self.assertTrue(final["content"].startswith("**Not finished"), final["content"][:200])
         self.assertIn("gratuity provision", final["content"].split("\n\n")[0])
 
+    @pytest.mark.needs("sandbox")
     def test_a_table_answers_when_the_ready_made_check_does_not_fit(self):
         words = "kisi truck ka freight do baar to nahi likha"
         final, model = self.say(words, plan(asks=[ask(words)], procedures=["payroll"]), plan(asks=[ask(words)], sheets=[sheet("Repeated", columns=[column("Truck", "copy", "Truck"), column("Freight", "copy", "Freight")], only="same Truck and same Freight more than once")]),
