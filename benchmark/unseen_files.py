@@ -92,6 +92,16 @@ for n in range(45):
     SPENT.append([BUDGETS[at][0], q.choice(["Labour", "Cement", "Steel", "Hire charges"]), q.choice(["Ganesh Contractors", "Shree Cement Depot", "Tirupati Steel", "Quick Hire", "Yash Labour"]),
                   date(2025, 4, 6) + timedelta(days=7 * n), q.randrange(30, 520) * 1000 // (1 + 2 * (at > 2))])
 
+# the files of the third set (43 on), asked after the causes of the second set were removed
+w = Random(99)
+STAFF = []
+for n, who in enumerate(["Anita Desai", "Bharat Joshi", "Chitra Nair", "Dev Malhotra", "Esha Gupta", "Firoz Khan", "Gauri Patil", "Hitesh Shah", "Isha Verma", "Jatin Mehta", "Kiran Bedekar", "Lalit Soni", "Mina Fernandes", "Nitin Rao"]):
+    basic = w.randrange(18, 90) * 1000 + n * 10
+    fund = basic * 12 // 100 + {3: -600, 8: 450, 12: -1200}.get(n, 0)
+    STAFF.append([f"E{40 + n}", who, ("Plant", "Accounts", "Stores", "Sales")[w.randrange(4)], basic, basic * 2 // 5, fund, basic + basic * 2 // 5 - fund, date(2016 + w.randrange(10), 1 + w.randrange(12), 1 + w.randrange(28))])
+ASSETS = [["Lathe machine", "Plant", date(2019, 6, 11), 1850000, 742000, 15], ["CNC cutter", "Plant", date(2025, 8, 4), 2600000, 0, 15], ["Delivery van", "Vehicles", date(2022, 1, 20), 980000, 512000, 30], ["Forklift", "Vehicles", date(2025, 11, 17), 640000, 0, 30],
+          ["Office chairs", "Furniture", date(2020, 9, 2), 215000, 118500, 10], ["Laptops", "Computers", date(2024, 5, 30), 730000, 438000, 40], ["Server rack", "Computers", date(2026, 2, 9), 365000, 0, 40], ["Reception desk", "Furniture", date(2018, 3, 15), 92000, 31250, 10]]
+
 
 def _sheet(ws, rows):
     for row in rows:
@@ -127,6 +137,8 @@ def make(folder: Path) -> None:
     book("fixed_deposits.xlsx", FD=[["Bank", "FD No", "Deposited On", "Matures On", "Principal", "Rate %", "Interest Booked", "TDS on Interest"], *DEPOSITS])
     text("debtors.csv", [["Customer", "Invoice No", "Invoice Date", "Due Date", "Invoice Value", "Received", "Salesperson"], *DEBTORS])
     book("project_costs.xlsx", Budget=[["Project", "Budget"], *BUDGETS], Actual=[["Project", "Cost Head", "Vendor", "Paid On", "Amount"], *SPENT])
+    book("staff_salaries.xlsx", March_2026=[["Code", "Employee", "Department", "Basic", "HRA", "PF Deducted", "Net Pay", "Joined On"], *STAFF])
+    text("fixed_assets.csv", [["Asset", "Class", "Bought On", "Cost", "Opening WDV", "Rate of Depreciation"], *ASSETS])
     text("insurance_policies.csv", [["Policy No", "Insurer", "Cover For", "Premium Paid", "Start Date", "End Date"], *COVER])
 
 
@@ -158,7 +170,26 @@ def right() -> dict[int, dict]:
     heads = sorted({s[1] for s in SPENT})
     paid = {k: 100 * b / a for k, (a, b) in _sums(DEBTORS, lambda d: d[6], lambda d: d[4], lambda d: d[5]).items()}
     sold = _sums(DEBTORS, lambda d: d[0], lambda d: d[4])
-    return {
+    def band(d):
+        days = (END - d[3]).days
+        return 0 if days <= 60 else 1 if days <= 120 else 2 if days <= 180 else 3
+    due = [d for d in DEBTORS if d[4] > d[5]]
+    bands = {k: v for k, v in _sums(due, lambda d: d[0], *(lambda d, n=n: (d[4] - d[5]) * (band(d) == n) for n in range(4))).items()}
+    heads_claimed = {h: [c[4] for c in CLAIMS if c[3] == h] for h in {c[3] for c in CLAIMS}}
+    sides = _sums([b for b in BALANCES if b[1] in ("Assets", "Liabilities", "Equity")], lambda b: b[1], lambda b: b[2], lambda b: b[3])
+    third = {
+        43: rows(_sums(STAFF, lambda s: s[2], lambda s: 1, lambda s: s[3] + s[4])),
+        44: rows({s[1]: [s[5], s[3] * 12 / 100, abs(s[5] - s[3] * 12 / 100)] for s in STAFF if abs(s[5] - s[3] * 12 / 100) > 1}),
+        45: rows({s[1]: [s[5], s[3] * 12 / 100, abs(s[5] - s[3] * 12 / 100)] for s in STAFF if abs(s[5] - s[3] * 12 / 100) > 1}),
+        46: rows({s[1]: [s[6]] for s in sorted(STAFF, key=lambda s: -s[6])[:3]}, order=True),
+        47: rows({a[0]: [round(a[4] * a[5] / 100, 2), round(a[4] - a[4] * a[5] / 100, 2)] for a in ASSETS}),
+        48: rows({a[0]: [a[3]] for a in ASSETS if date(2025, 4, 1) <= a[2] <= END}),
+        49: rows(sides),
+        50: rows(bands),
+        51: rows({m: v for m, v in _sums(sorted(BILLS, key=lambda b: b[2]), lambda b: _month(b[2]), lambda b: b[4], lambda b: b[5]).items()}, order=True),
+        52: rows({h: [round(sum(v) / len(v), 2), max(v)] for h, v in heads_claimed.items()}),
+    }
+    return third | {
         31: rows({d[1]: [d[4] - d[5]] for d in old}),
         32: rows(_sums(old, lambda d: d[0], lambda d: d[4] - d[5])),
         33: rows({d[1]: [d[4]] for d in sorted(DEPOSITS, key=lambda d: d[3]) if date(2026, 4, 1) <= d[3] <= date(2027, 3, 31)}, order=True),

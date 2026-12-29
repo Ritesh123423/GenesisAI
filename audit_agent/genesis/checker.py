@@ -24,6 +24,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter, range_boundaries
 
+from audit_agent.genesis import amounts
 from audit_agent.genesis.evidence import Evidence
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError
 from audit_agent.genesis.xlformula import Evaluator, XLError
@@ -263,7 +264,7 @@ _UNITS = {"thousand": 1_000, "hazaar": 1_000, "hazar": 1_000, "lakh": 100_000, "
 
 def _plain_numbers(text: str) -> str:
     """"2,00,000" and "2 lakh" as 200000, so that one figure is one word."""
-    text = re.sub(r"(?<=\d),(?=\d)", "", text.casefold())
+    text = re.sub(r"(?<=\d),(?=\d)", "", amounts.in_figures(text).casefold())
     return re.sub(rf"(\d+(?:\.\d+)?)\s*({'|'.join(sorted(_UNITS, key=len, reverse=True))})\b", lambda m: f"{float(m.group(1)) * _UNITS[m.group(2)]:.0f}", text)
 
 

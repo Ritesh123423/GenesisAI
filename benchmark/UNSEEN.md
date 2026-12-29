@@ -47,19 +47,38 @@ Request 1 was first noted as right; a closer look at the workbook showed that it
 | 29 | sales_two_branches.xlsx | mahine ke hisaab se North aur South ki sales side by side, header freeze kar do | wrong | 4 invoices instead of 12 months |
 | 30 | insurance_policies.csv | 31 March 2026 ko kitna premium prepaid hai, har policy ka hisaab dikhao | wrong | shows the premium used up, not the part paid in advance |
 
-## A second set of new requests
+## A second set of 12 new requests
+
+Written after the causes behind the first score were fixed, on 3 new made-up files, and asked once before anything was changed for them.
+
+**4 right, 1 partly right, 7 wrong.** One reply said Completed although it was wrong (42).
+
+| No. | File | Request | First try | What came out |
+|---|---|---|---|---|
+| 31 | debtors.csv | invoice date se 90 din se zyada purane bills ki list do jinka paisa abhi baaki hai, kitna baaki hai wo bhi dikhao | wrong | lists all 34 bills older than the limit, paid ones too, and without their numbers; Partial for another reason |
+| 32 | ↳ | in bills ka customer wise total bhi ek alag sheet me daal do | wrong | no sheet added; said so |
+| 33 | fixed_deposits.xlsx | Which deposits mature in the next financial year and what is their principal? Put the earliest first. | wrong | 2 of the 4 deposits: the next year was read as the current one; Partial |
+| 34 | fixed_deposits.xlsx | हर बैंक में कुल कितनी राशि जमा है और उस पर कितना ब्याज बुक हुआ? हेडर गहरा हरा, अक्षर सफेद | right | 4 banks, both totals, dark green header with white text |
+| 35 | project_costs.xlsx | compare actual spend with the budget for every project and show the overrun or saving, call the sheet Budget vs Actual | wrong | the budget is counted once for every payment; marked as not confirmed, Partial |
+| 36 | ↳ | jo projects budget se upar gaye sirf wahi rakho | wrong | nothing changed; said so |
+| 37 | project_costs.xlsx | cost heads across the top, projects down the side, amounts spent in the cells | wrong | a list of 45 payments instead of a grid; said so |
+| 38 | debtors.csv | salesperson ke hisaab se collection percentage nikalo, sabse kam wala upar | right | 3 salespeople, lowest first |
+| 39 | fixed_deposits.xlsx | work out a full year's simple interest at the given rate on every deposit and show me where the booked interest is different | right | 7 deposits, the 3 differences shown |
+| 40 | debtors.csv | top 3 customers by sales with a pie chart | partly | the 3 customers are right, but there is no pie chart; said so |
+| 41 | debtors.csv | Is any invoice number missing from the series? | right | both missing numbers |
+| 42 | project_costs.xlsx | किन वेंडरों को कुल बीस लाख से ज़्यादा का भुगतान हुआ? वेंडर वार जोड़ दिखाओ | wrong | 20 lakh was read as 2 lakh and held against single payments; a second table has the right totals, but the reply says Completed |
+
+## A third set of 10 new requests
 
 | No. | File | Request |
-|---:|---|---|
-| 31 | debtors.csv | invoice date se 90 din se zyada purane bills ki list do jinka paisa abhi baaki hai, kitna baaki hai wo bhi dikhao |
-| 32 | ↳ | in bills ka customer wise total bhi ek alag sheet me daal do |
-| 33 | fixed_deposits.xlsx | Which deposits mature in the next financial year and what is their principal? Put the earliest first. |
-| 34 | fixed_deposits.xlsx | हर बैंक में कुल कितनी राशि जमा है और उस पर कितना ब्याज बुक हुआ? हेडर गहरा हरा, अक्षर सफेद |
-| 35 | project_costs.xlsx | compare actual spend with the budget for every project and show the overrun or saving, call the sheet Budget vs Actual |
-| 36 | ↳ | jo projects budget se upar gaye sirf wahi rakho |
-| 37 | project_costs.xlsx | cost heads across the top, projects down the side, amounts spent in the cells |
-| 38 | debtors.csv | salesperson ke hisaab se collection percentage nikalo, sabse kam wala upar |
-| 39 | fixed_deposits.xlsx | work out a full year's simple interest at the given rate on every deposit and show me where the booked interest is different |
-| 40 | debtors.csv | top 3 customers by sales with a pie chart |
-| 41 | debtors.csv | Is any invoice number missing from the series? |
-| 42 | project_costs.xlsx | किन वेंडरों को कुल बीस लाख से ज़्यादा का भुगतान हुआ? वेंडर वार जोड़ दिखाओ |
+|---|---|---|
+| 43 | staff_salaries.xlsx | department wise kitne log hain aur basic plus HRA ka total kitna hai, header purple rang ka |
+| 44 | staff_salaries.xlsx | PF should be 12% of basic. Check it for each employee and list the wrong ones with the difference |
+| 45 | ↳ | sheet ka naam PF errors rakho aur header laal kar do |
+| 46 | staff_salaries.xlsx | सबसे ज़्यादा तनख्वाह वाले तीन कर्मचारी कौन हैं? नेट पे के साथ दिखाओ |
+| 47 | fixed_assets.csv | har asset ka depreciation nikalo opening WDV par given rate se, closing WDV bhi dikhao |
+| 48 | fixed_assets.csv | Which assets were bought during April 2025 to March 2026? Show the cost with a total and give the header a light green fill |
+| 49 | two_year_tb.xlsx | only assets, liabilities and equity, totals for both years side by side, no income or expenses |
+| 50 | debtors.csv | customer wise unpaid amount ko due date se 0-60, 61-120, 121-180 aur 180 se upar din me baanto, 31 March 2026 tak |
+| 51 | purchase_bills.csv | महीने के हिसाब से खरीद की नेट रकम और GST का जोड़ दो, साथ में एक लाइन चार्ट |
+| 52 | travel_claims.xlsx | average claim and the highest single claim for every expense head, with thin borders everywhere |

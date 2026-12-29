@@ -20,7 +20,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import checker, knowledge, rules
+from audit_agent.genesis import amounts, checker, knowledge, rules
 from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline, Reply
 from audit_agent.workpapers import corrections
@@ -257,7 +257,48 @@ def _prompt(request: str, files: str, hints: str, earlier: str = "", without: Se
     ready = "\n".join(f"- {name}: {what}" for name, (what, _) in PROCEDURES.items() if name not in without)
     return [{"role": "system", "content": SYSTEM + "\n\nReady-made checks:\n" + (ready or "none for this request: describe the sheets that answer it")},
             {"role": "user", "content": _EXAMPLE[0]}, {"role": "assistant", "content": json.dumps(_EXAMPLE[1], separators=(",", ":"))},
-            {"role": "user", "content": f"{files}\n\n{hints}" + (f"DONE BEFORE in this chat, only to understand words like 'it' or 'the same': {earlier}\n\n" if earlier else "") + f"REQUEST: {request}"}]
+            {"role": "user", "content": f"{files}\n\n{hints}" + (f"DONE BEFORE in this chat, only to understand words like 'it' or 'the same': {earlier}\n\n" if earlier else "") + f"REQUEST: {request}" + _in_figures(request)}]
+
+
+def _in_figures(request: str) -> str:
+    """The amounts of a message as figures, so that the model has none to work out."""
+    said = amounts.said(request)
+    return "\n(" + ", ".join(f"{words} = {value:.10g}" for words, value in said.items()) + ")" if said else ""
+
+
+def _scaled(sheet: Sheet, request: str, stood: str = "") -> None:
+    """20 lakh written down as 200000 is a slip of the model: the figure the user said is put back."""
+    said = {*amounts.said(request).values(), *(float(x.replace(",", "")) for x in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w.])", request) if len(x) > 3)}
+    before = {float(x.replace(",", "")) for x in re.findall(r"\d[\d,]*(?:\.\d+)?", stood)}
+    if not said:
+        return
+
+    def right(m: re.Match[str]) -> str:
+        value = float(m.group().replace(",", ""))
+        meant = [v for v in said if v and value >= 1000 and v != value and value not in said | before and any(abs(v / value - 10.0 ** k) < 1e-9 * 10.0 ** k for k in (-3, -2, -1, 1, 2, 3))]
+        return f"{meant[0]:.10g}" if len(meant) == 1 else m.group()
+    figure = r"(?<![\w.\-/])\d[\d,]*(?:\.\d+)?(?![\w\-/])"
+    sheet.only = re.sub(figure, right, sheet.only)
+    for c in sheet.columns:
+        if re.search(r"[<>]|\bif\b|\bwhere\b", c.rule):
+            c.rule = re.sub(figure, right, c.rule)
+
+
+_IN_TOTAL = re.compile(r"\b(?:total|totall?ing|in all|altogether|overall|combined|kul|sum)\b|कुल", re.I)
+
+
+def _of_the_total(sheet: Sheet, request: str, frames: Sequence[Frame]) -> None:
+    """"Vendors paid more than 20 lakh in total": the limit is one for the total of the vendor, not for a single payment."""
+    f = next((f for f in frames if f.name in sheet.tables), None)
+    if f is None or not sheet.only or re.search(r"\bor\b", sheet.only) or not _IN_TOTAL.search(request) or not rules.adds_up(sheet, f):
+        return
+    parts = []
+    for part in re.split(r"\s+and\s+", sheet.only):
+        m = re.fullmatch(r"\s*(.+?)\s*(<=|>=|<|>|\bis (?:more|less|greater) than\b|\b(?:more|less|greater) than\b|\babove\b|\bbelow\b)\s*([\d,.]+)\s*", part, re.I)
+        source = next((k for k, kind in f.kinds.items() if m and kind == "number" and idkey(k) == idkey(m.group(1))), "")
+        total = next((c.name for c in sheet.columns if source and c.how == "work out" and re.fullmatch(rf"(?:the )?(?:sum|total) of {re.escape(source)}(?: for .+| per .+| of (?:the|each) .+)?", c.rule.strip(), re.I)), "")
+        parts.append(f"{total} {m.group(2)} {m.group(3)}" if m and total else part)
+    sheet.only = " and ".join(parts)
 
 
 _PAPER = re.compile(r"\bwork\w*\W{0,2}pap\w*|\bw\W?ps?\b|\bworkings?\b|\bschedules?\b|\blead\b|वर्क|कार्यपत्र|शेड्यूल", re.I)   # only whether a usual layout is shown
@@ -473,8 +514,9 @@ def _drawn(plan: Plan) -> None:
 _ASKING = frozenset("have has had did does received want would like any if whether same".split())
 
 
-def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: str = "") -> tuple[Plan, list[str]]:
-    """The plan as far as it holds against the files, and what is wrong with it in words the model can act on."""
+def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: str = "", stood: str = "") -> tuple[Plan, list[str]]:
+    """The plan as far as it holds against the files, and what is wrong with it in words the model can act on. ``stood``: the plan before a
+    change, whose figures are not up for correction."""
     by_name = {f"Table {n}": f for n, f in enumerate(shown, 1)}
     if not _STRAY.search(request):
         raw = json.loads(_STRAY.sub("", re.sub(r"\s*纸", " paper", json.dumps(raw, ensure_ascii=False))))
@@ -524,6 +566,8 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
                     continue
                 c.how, c.source, c.rule = "copy", years[0], ""
                 plan.remarks.append(f"“{c.name}” is about {years[0]} only.")
+        _scaled(sheet, request, stood)
+        _of_the_total(sheet, request, frames)
         _right_way(sheet, [request, *(a.words for a in plan.asks), *(a.means for a in plan.asks)])
         condition = set(_bare(sheet.only)) - _LITTLE
         limits = set(re.findall(r"\d+(?:\.\d+)?", sheet.only))
@@ -725,7 +769,7 @@ def _limits_lost(plan: Plan, request: str) -> list[tuple[Ask, str]]:
     looks = {w for look in plan.looks for w in re.findall(r"\d+", look.words)} if any(look.do in ("size", "width", "number") for look in plan.looks) else set()
     out = []
     for a in plan.asks:
-        said = re.sub(r"(?<=\d),(?=\d)", "", a.words)
+        said = re.sub(r"(?<=\d),(?=\d)", "", amounts.in_figures(a.words))
         if looks_said(a.words) or _DAYLIKE.search(said):
             continue
         for m in re.finditer(r"(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|[^\W\d_]+)?", said):
@@ -1501,7 +1545,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         # a column changes or goes only when the user speaks of it: leaving out a customer is no wish to lose the column of the customers
         more = re.search(r"\b(?:add|include|another|new|also|extra)\b", " ".join(a.means for a in open_), re.I)
         changes = [c for c in changes if c.get("do") not in ("take out column", "work out differently") or {checker._stem(w) for w in _bare(c["column"])} - _LITTLE & said or _COLUMN_SAID.search(message) and not more]
-        plan, wrong = check({**_applied(before, changes, message), "asks": [asdict(a) for a in wishes]}, message, shown, old.wants)
+        plan, wrong = check({**_applied(before, changes, message), "asks": [asdict(a) for a in wishes]}, message, shown, old.wants, json.dumps(before["sheets"], ensure_ascii=False))
         plan.looks, plan.dropped = [], []                # read on their own
         _of_these(old, plan, message, shown)
         plan.request, plan.wants, plan.procedures, plan.question, plan.charts = f"{old.request.rstrip('. ')}. {message.strip()}", old.wants, [], "", []

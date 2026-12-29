@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import pandas as pd
 
+from audit_agent.genesis import amounts
 from audit_agent.genesis.evidence import Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 
@@ -235,6 +236,7 @@ _NONE_OF = re.compile(r"^(?:not|exclud\w+|except(?: for)?|without|leav\w+ out|ot
 
 def _in_figures(rule: str) -> str:
     """ "10 lakh" as 1000000."""
+    rule = amounts.in_figures(rule)
     return re.sub(rf"(\d[\d,]*(?:\.\d+)?)\s*({'|'.join(sorted(_TIMES, key=len, reverse=True))})\b", lambda m: f"{float(m.group(1).replace(',', '')) * _TIMES[m.group(2).casefold()]:.10g}", rule, flags=re.I)
 
 
