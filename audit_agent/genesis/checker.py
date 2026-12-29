@@ -137,6 +137,33 @@ def _heading(ws: Any, row: int, column: int) -> tuple[str, int]:
     return "", 0
 
 
+def _shade(colour: Any, otherwise: str) -> str:
+    """A colour of a cell as RRGGBB; "" when it is one of the workbook's theme, which cannot be told from here."""
+    if colour is None:
+        return otherwise
+    if colour.type == "rgb" and isinstance(colour.rgb, str):
+        return colour.rgb[-6:].upper()
+    if colour.type == "indexed":
+        return "" if colour.indexed not in (64, 65) else otherwise
+    return {0: "FFFFFF", 1: "000000"}.get(colour.theme, "") if colour.type == "theme" and not colour.tint else ""
+
+
+def unreadable(cell: Any) -> bool:
+    """Words in the colour of the paper behind them, or as good as that."""
+    fill = cell.fill
+    paper = _shade(fill.fgColor, "FFFFFF") if fill is not None and fill.fill_type == "solid" else "FFFFFF"
+    ink = _shade(cell.font.color if cell.font is not None else None, "000000")
+    if not paper or not ink:
+        return False
+
+    def light(shade: str) -> float:
+        parts = [int(shade[n:n + 2], 16) / 255 for n in (0, 2, 4)]
+        parts = [p / 12.92 if p <= 0.03928 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+    a, b = sorted((light(paper), light(ink)))
+    return (b + 0.05) / (a + 0.05) < 1.25
+
+
 def against_files(path: str | Path, sources: Sources) -> Proof:
     """Every total of a finished workbook, held against the client's files or added up again from the lines above it."""
     book = load_workbook(path)
@@ -148,6 +175,9 @@ def against_files(path: str | Path, sources: Sources) -> Proof:
     for ws in book:
         if _OWN.match(ws.title):
             continue
+        hidden = [c.coordinate for row in ws.iter_rows() for c in row if c.value not in (None, "") and unreadable(c)]
+        if hidden:
+            proof.wrong.append(f"{len(hidden)} cells of the sheet {ws.title} cannot be read, such as {hidden[0]}: their text has the colour of the cell behind it")
         for row in ws.iter_rows():
             words = next((c for c in row[:4] if isinstance(c.value, str) and c.value.strip()), None)
             total = words is not None and bool(_TOTAL.match(words.value))
@@ -207,13 +237,14 @@ _LOOSE = frozenset("""a an the of for in on at to by with from and or as is are 
 make made create prepare give need want get help show shown list listed find check calculate compute add added include including put work out separate separately different sheet sheets table tables column columns row rows
 workpaper working paper papers report format file files excel data detail details summary summarise summarize total totals per against which who whose what how many much there not no than then so do does did has have having
 using use based according wise item items entry entries record records value values amount amounts figure figures number one two three new another same both along required requires request requested whether should will can client audit
-highest lowest largest biggest top first last most least greatest order sorted sort descending ascending space blank empty room""".split())
+highest lowest largest biggest top first last most least greatest order sorted sort descending ascending space blank empty room rupee rupees rs inr""".split())
 _ALIKE = ({"customer", "debtor", "receivable", "party", "client", "buyer"}, {"supplier", "vendor", "creditor", "payable", "party"}, {"sale", "revenue", "turnover", "invoice", "billing"}, {"purchase", "bill", "invoice", "expense"},
           {"gst", "tax", "cgst", "sgst", "igst", "vat"}, {"ageing", "aging", "age", "overdue", "band", "bucket", "slab", "day", "old", "older"}, {"stock", "inventory", "item", "goods"}, {"difference", "variance", "gap", "mismatch"},
           {"change", "movement", "moved", "variance", "growth", "increase", "decrease"}, {"confirmation", "confirm", "confirmed"}, {"book", "ledger"}, {"nrv", "realisable", "realizable", "selling", "market"}, {"duplicate", "twice", "repeated", "repeat"},
           {"month", "monthly"}, {"quarter", "quarterly"}, {"year", "yearly", "annual"}, {"salary", "wage", "payroll", "pay"}, {"bank", "cash"}, {"percentage", "percent", "share", "proportion", "contribution"}, {"average", "avg", "mean"},
           {"remark", "comment", "note", "observation"}, {"cost", "expense", "expenditure"}, {"slow", "moving", "moved", "issue", "issued", "used", "unused"}, {"state", "region", "location", "place"})
-_SIGNS = ((r"%", "percentage"), (r"<", "less below lower under"), (r">", "more above greater over exceeding older"), (r"\b20\d\d\b|\d\d-\d\d\b", "year"), (r"more than once", "duplicate twice"), (r" - |\bless\b|\bminus\b", "difference"))
+_SIGNS = ((r"%", "percentage"), (r"<", "less below lower under"), (r">", "more above greater over exceeding older"), (r"\b20\d\d\b|\d\d-\d\d\b", "year"), (r"more than once", "duplicate twice"), (r" - |\bless\b|\bminus\b", "difference"),
+          (r"/ ?1,?00,?000\b|0\.00001\b", "lakh lakhs lac"), (r"/ ?1,?00,?00,?000\b", "crore crores"), (r"/ ?1000\b", "thousand thousands"), (r"\bblank\b|\bempty\b", "not missing without pending unpaid open"))
 _COLUMN_FOR = re.compile(r"\bcolumns?\b", re.I)
 _TO_FILL = re.compile(r"\b(?:columns?|space|blank|empty|confirmations?|remarks?|comments?|references?|ref|sign\w*|working paper|workpaper)\b", re.I)
 _LOOK = re.compile(r"\b(?:colou?r|bold|border|font|width|wide|highlight|shade|align|format|green|blue|red|yellow|grey|gray|orange|sum|total)\w*\b", re.I)
@@ -259,6 +290,8 @@ def places(plan: Any) -> dict[str, str]:
         for c in s.columns:
             empty = " (empty, to be filled in by hand)" if c.how == "leave blank" and not c.rule else ""
             out[f"column “{c.name}”" + (f" of “{s.name}”" if len(plan.sheets) > 1 else "") + empty] = f"{c.name} {c.source} {c.rule}"
+        if any(c.how != "leave blank" and re.search(r"\bsum\b|\btotal\b|\bcount\b|\bnumber of\b", c.rule, re.I) for c in s.columns):
+            out[f"total row at the foot of “{s.name}”"] = "grand total totals sum row line at the bottom foot end last below under all"
         if s.only:
             out[f"only the rows where {s.only}"] = s.only
         if s.order or s.first:
@@ -270,22 +303,24 @@ def places(plan: Any) -> dict[str, str]:
     return out
 
 
+def words_of(texts: Iterable[str]) -> set[str]:
+    """The words of the texts by their stems, with what the signs in them mean ("<" is below, "/ 100000" is in lakhs)."""
+    text = _plain_numbers(" ".join(texts))
+    for sign, meant in _SIGNS:
+        text += " " + meant if re.search(sign, text) else ""
+    return {_stem(w) for w in re.findall(r"[^\W_]+", text)}
+
+
 def doubtful(plan: Any) -> list[tuple[Any, list[str]]]:
     """The wishes in which some word stands nowhere in the plan, with these words. A wish whose words all stand there is answered."""
     parts = places(plan)
-
-    def words_of(texts: Iterable[str]) -> set[str]:
-        text = _plain_numbers(" ".join(texts))
-        for sign, meant in _SIGNS:
-            text += " " + meant if re.search(sign, text) else ""
-        return {_stem(w) for w in re.findall(r"[^\W_]+", text)}
     there = words_of(words for name, words in parts.items() if not name.endswith("by hand)"))       # an empty column answers nothing but the wish for that column
-    heads = words_of(f"{c.name} {c.source}" for s in plan.sheets for c in s.columns)
+    heads = words_of(f"{c.name} {c.source}" for s in plan.sheets for c in s.columns if c.how != "leave blank" or c.rule)
     out = []
     for a in plan.asks:
         empty = words_of(c.name for s in plan.sheets for c in s.columns if c.how == "leave blank") if _TO_FILL.search(a.means) else set()
         own = bool(heads) and bool(_COLUMN_FOR.search(a.means)) and not _LOOK.search(a.means)      # a column that was asked for has to be there by name
-        lost = [w for w in dict.fromkeys(_words(a.means)) if not _held(w, heads if own else there | empty)]
+        lost = [w for w in dict.fromkeys(_words(a.means)) if not _held(w, heads | empty if own else there | empty)]
         if lost:
             out.append((a, lost))
     return out
@@ -382,7 +417,7 @@ def kept(made: Any, ties: Sequence[dict[str, Any]] = ()) -> list[str]:
     if sheet.order and len(table) > 2:
         named = next((c for c in sorted(table.columns, key=lambda c: -len(str(c))) if len(str(c)) > 1 and str(c).casefold() in sheet.order.casefold()), None)
         values = [v for v in table[named] if isinstance(v, (int, float, pd.Timestamp)) and v == v] if named is not None else []
-        if len(values) == len(table) and values != sorted(values) and values != sorted(values, reverse=True):
+        if len(values) == len(table) and values != sorted(values) and values != sorted(values, reverse=True) and not (all(isinstance(v, (int, float)) for v in values) and [abs(v) for v in values] == sorted(map(abs, values), reverse=True)):
             out.append(f"“{sheet.name}” is not in the order “{sheet.order}”")
     if not sheet.only and not sheet.first and not made.none_found:
         lost = max((t["rows_left_out"] for t in ties if t["sheet"] == sheet.name and not t["cut"]), default=0)

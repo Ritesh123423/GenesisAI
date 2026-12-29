@@ -1017,6 +1017,9 @@ class Revision:
         """Remember how one changed cell looks now, to compare it with the saved file."""
         found = looks.roles(ws)
         if look.do in ("fill", "colour", "bold", "italic", "underline", "size", "font", "wrap", "align", "borders", "number") and look.part != "tab":
+            for (sheet, at, do), (what, _) in list(self.painted.items()):        # a wider wish has just gone over the cells of an earlier one
+                if sheet is ws and do == look.do:
+                    self.painted[(ws, at, do)] = (what, _look_of(ws[at], do))
             cell = next((c for c in looks._cells(ws, look, found) if c.__class__.__name__ != "MergedCell"), None)
             if cell is not None:
                 self.painted[(ws, cell.coordinate, look.do)] = (looks.what(look), _look_of(cell, look.do))   # a later wish for the same thing takes its place

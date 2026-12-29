@@ -138,7 +138,7 @@ _ROMAN = [(re.compile(pattern, re.I), plain) for pattern, plain in (
 _ROMAN_WORDS = {w: plain for plain, group in {
     "wrong": "galat ghalat glt galt", "correct": "sahi theek thik", "bigger": "bada badi bade bdaa bara", "smaller": "chhota chota chhoti choti chhote chote", "bold": "mota moti mote", "wider": "chauda chaudi chaude chaura choda",
     "narrower": "patla patli patle", "blue": "neela neeli neele nila nili nile", "red": "laal lal", "green": "hara hari hare", "yellow": "peela peeli peele pila pili", "black": "kaala kaali kaale kala kali", "white": "safed safaid",
-    "orange": "narangi", "pink": "gulabi", "purple": "baingani", "brown": "bhura bhoora", "light": "halka halki halke", "dark": "gehra gahra gadha gaadha", "grey": "slaiti", "sky blue": "aasmani asmani", "gold": "sunehra",
+    "orange": "narangi", "pink": "gulabi", "purple": "baingani jamuni", "brown": "bhura bhoora", "light": "halka halki halke", "dark": "gehra gahra gadha gaadha", "grey": "slaiti sleti", "sky blue": "aasmani asmani", "gold": "sunehra",
     "also": "bhi", "and": "aur evam", "in": "me mein mai mei main", "this": "ye yeh is iss isme ismein iska iski isko", "top": "upar", "bottom": "neeche niche", "row": "pankti laain", "column": "khana stambh", "amount": "rakam rakm raqam rashi",
     "header": "shirshak", "name": "naam", "year": "saal", "previous": "pichla pichle pichli", "what": "kya", "who": "kaun kon", "which": "kaunsa kaunsi kaunse konsa konsi konse", "much": "kitna kitni kitne", "why": "kyu kyun kyon", "where": "kahan kaha kidhar", "want": "chahiye chaiye chahie chahye", "check": "jaanch janch jach", "again": "dobara",
     "": "ka ki ke ko se hai hain he tha thi the ho wala wali wale mujhe mere mera meri hume hamare zara jara thoda thodi bhai sir ji na toh to phir fir ab abhi kripya par pe",
@@ -152,7 +152,7 @@ _HINDI_PHRASES = [(re.compile(pattern), plain) for pattern, plain in (
     ("कर\\s*(?:दो|दीजिए|दें)|करो|करें|कीजिए|बना\\s*(?:दो|दीजिए|दें)|बनाओ|बनाएं", " make "), ("पहले\\s+जैसा|वापस", " undo "), ("इस\\s+साल", " current year "), ("पिछले\\s+साल", " previous year "),
 )]
 _HINDI_WORDS = {w: plain for plain, group in {
-    "wrong": "गलत ग़लत", "correct": "सही ठीक", "header": "हेडर शीर्षक हेडिंग", "title": "टाइटल", "blue": "नीला नीली नीले", "red": "लाल", "green": "हरा हरी हरे", "yellow": "पीला पीली पीले", "black": "काला काली काले", "white": "सफेद सफ़ेद", "orange": "नारंगी",
+    "wrong": "गलत ग़लत", "correct": "सही ठीक", "header": "हेडर शीर्षक हेडिंग", "title": "टाइटल", "blue": "नीला नीली नीले", "red": "लाल", "green": "हरा हरी हरे", "yellow": "पीला पीली पीले", "black": "काला काली काले", "white": "सफेद सफ़ेद", "orange": "नारंगी", "purple": "बैंगनी जामुनी", "pink": "गुलाबी", "brown": "भूरा भूरी भूरे", "grey": "स्लेटी", "sky blue": "आसमानी", "gold": "सुनहरा सुनहरी सुनहरे",
     "pink": "गुलाबी", "grey": "ग्रे", "bold": "बोल्ड मोटा मोटी मोटे", "bigger": "बड़ा बड़ी बड़े", "smaller": "छोटा छोटी छोटे", "wider": "चौड़ा चौड़ी चौड़े", "row": "पंक्ति लाइन रो कतार", "column": "कॉलम स्तंभ", "sheet": "शीट", "cell": "सेल", "figure": "आंकड़ा फिगर संख्या",
     "amount": "राशि रकम अमाउंट", "check": "जांच जाँच चेक", "tds": "टीडीएस", "gst": "जीएसटी", "payroll": "वेतन पेरोल सैलरी", "depreciation": "मूल्यह्रास डेप्रिसिएशन", "bank": "बैंक", "total": "कुल टोटल योग", "font": "फॉन्ट फ़ॉन्ट", "text": "टेक्स्ट", "colour": "रंग कलर",
     "in": "में", "also": "भी", "and": "और तथा", "name": "नाम", "client": "क्लाइंट ग्राहक", "year": "साल वर्ष", "previous": "पिछले पिछला", "current": "चालू", "this": "यह ये इस इसमें", "light": "हल्का हल्के", "dark": "गहरा गहरे", "want": "चाहिए", "workpaper": "वर्कपेपर कार्यपत्र",
@@ -630,7 +630,7 @@ def _looks(clause: str, taken: Taken, known: Known, before: list[Look]) -> list[
         wishes.append(("italic", not off, ""))
     if re.search(r"\bunderlin\w+\b", clause):
         wishes.append(("underline", not off, ""))
-    font = next((FONTS[f] for f in sorted(FONTS, key=len, reverse=True) if re.search(rf"\b{f}\b", clause)), None)
+    font = next((FONTS[f] for f in sorted(FONTS, key=len, reverse=True) if re.search(rf"\b{f}\b", clause) and (f != "times" or re.search(r"\bfont\b|\btypeface\b", clause))), None)      # "quantity times rate"
     if font:
         wishes.append(("font", font, "text"))
         if raw and 5 <= raw[0] <= 72 and not re.search(r"\bsize\b", clause):   # "use Arial 11"

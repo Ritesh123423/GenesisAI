@@ -16,7 +16,7 @@ import pickle
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -239,7 +239,8 @@ def _sorted(sheet: Sheet, out: pd.DataFrame, table: pd.DataFrame) -> pd.DataFram
             down = bool(_DOWN.search(said)) or not _UP.search(said) and by[0] in figures and bool(sheet.first)
             values = out[by[0]]
             timed = None if tracing.is_figure(list(values)) or tracing._day(list(values)) else _in_time(values)
-            key = values if tracing.is_figure(list(values)) or tracing._day(list(values)) else timed if timed is not None else values.astype(str).str.casefold()
+            sizes = tracing.is_figure(list(values)) and down and (bool(sheet.first) or re.search(r"\babs", said, re.I)) and (values < 0).any() and (values > 0).any()
+            key = values.abs() if sizes else values if tracing.is_figure(list(values)) or tracing._day(list(values)) else timed if timed is not None else values.astype(str).str.casefold()
             order = pd.Series(list(key), index=out.index).sort_values(ascending=not down, kind="stable", na_position="last").index
             out = out.loc[order].reset_index(drop=True)
     return out.head(sheet.first).reset_index(drop=True) if sheet.first and len(out) > sheet.first else out
@@ -440,6 +441,24 @@ def _first_of(made: Made, n: int) -> str:
     return next((str(made.table[c.name].iloc[n])[:50] for c in made.sheet.columns if made.table[c.name].iloc[n] not in (None, "") and not tracing.is_figure([made.table[c.name].iloc[n]])), f"row {n + 1}")
 
 
+def side_by_side(frames: Sequence[Frame]) -> tuple[Frame, str] | None:
+    """Two tables that name the same things (item codes, account numbers) as one, the second beside the first, with the line that puts
+    them together; None when they have no such name in common or share other headings."""
+    for a, b, one, two in ((frames[0], frames[1], "table_1", "table_2"), (frames[1], frames[0], "table_2", "table_1")):
+        common = [k for k, kind in a.kinds.items() if kind in ("text", "id") and b.kinds.get(k) in ("text", "id")]
+        for key in common:
+            mine, theirs = set(a.df[key].dropna()), b.df[key].dropna()
+            if theirs.duplicated().any() or not mine or not set(theirs) <= mine:       # what stands in one table only would be lost
+                continue
+            more = [k for k in b.kinds if k not in a.kinds]
+            if not more or any(k != key and b.kinds[k] == "number" for k in b.kinds if k in a.kinds):
+                continue
+            line = f"df = {one}.merge({two}[{[key, *more]!r}], on={key!r}, how='left')"
+            joined = a.df.merge(b.df[[key, *more]], on=key, how="left")
+            return replace(a, df=joined, kinds={**a.kinds, **{k: b.kinds[k] for k in more}}), line
+    return None
+
+
 def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence[Path], ends: Any, *, gateway: Gateway, engagement_id: str = "", given: str = "", answered: dict[str, Any] | None = None,
                log: Callable[[str], None] = lambda _: None, stopped: Callable[[], bool] = lambda: False) -> Made:
     """Write, run and check the program for one table. The best table so far is kept with what is still wrong with it."""
@@ -459,9 +478,10 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
 
     def drafted(hints: dict[str, str]) -> Draft | None:
         """What follows from the plan by itself; the model only reads rules in words. Two tables at once need a program."""
-        if len(frames) != 1:
+        beside = side_by_side(frames) if len(frames) == 2 else None
+        if len(frames) != 1 and beside is None:
             return None
-        f = frames[0]
+        f = beside[0] if beside else frames[0]
 
         def ask(what: str, rule: str, classes: list[str], more: dict[str, str]) -> tuple[str, str]:
             hint = next((h for name, h in hints.items() if f'"{name}"' in what), "")
@@ -470,7 +490,10 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
                 log(f"Reading the rule “{rule[:80]}”…")
                 answered[key] = list(rules.decide(what, rule, classes, f, more, ends, gateway, engagement_id, hint))
             return answered[key][0], answered[key][1]
-        return rules.draft(sheet, f, ends, said, ask, meaning)
+        out = rules.draft(sheet, f, ends, said, ask, meaning)
+        if beside:
+            out.lines[0] = beside[1]
+        return out
 
     so_far = drafted({})
     for again in range(2):

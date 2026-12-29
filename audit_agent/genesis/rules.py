@@ -64,7 +64,7 @@ def expression(rule: str, kinds: dict[str, str]) -> str:
     """A rule that is plain arithmetic on columns of the table ("A - B", "A less B"), or two texts put together, as pandas; else empty."""
     if found := share(rule, kinds):
         return found
-    rest = rule
+    rest = re.sub(r"\s+in days\s*$", "", rule, flags=re.I)
     names: list[str] = []
     for name in sorted(kinds, key=len, reverse=True):
         if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", rest):
@@ -77,13 +77,21 @@ def expression(rule: str, kinds: dict[str, str]) -> str:
             order = [names[int(n)] for n in re.findall("\x00(\\d+)\x01", rest)]
             return " + ' - ' + ".join(f"df[{n!r}].fillna('').astype(str)" for n in order)
         return ""
-    if any(kinds[n] != "number" for n in names):
-        return ""
     for words, sign in _SAID:
         rest = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", sign, rest, flags=re.I)
-    if not re.fullmatch(r"[\d\s+*/().-]*", re.sub("\x00\\d+\x01", " 1 ", rest)) or len(names) > 1 and not re.search(r"[+*/-]", rest):
+    rest = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:%|per ?cent\b|percentage\b)(\s*of\b(?: the\b)?)?", lambda m: f"({m.group(1)} / 100)" + (" *" if m.group(2) else ""), rest, flags=re.I)      # "10% of Rent"
+    rest = re.sub(r"(?<=[\x01)\d])\s+x\s+(?=[\x00(\d])", " * ", rest)
+    rest, spans = _spans(rest, names, kinds)             # "End Date - Start Date" is a number of days
+    if any(kinds[names[int(n)]] != "number" for n in re.findall("\x00(\\d+)\x01", rest)):
         return ""
-    code = re.sub("\x00(\\d+)\x01", lambda m: f"df[{names[int(m.group(1))]!r}]", rest).strip()
+    rest = re.sub(r"(?<!\w)(?:the )?abs(?:olute)?(?: value)?(?: of)?\s*(?=[(\x00])", "\x03", rest, flags=re.I)
+    rest = re.sub("\x03(\x00\\d+\x01)", "\x03(\\1)", rest)
+    for word, sign in (("max", "\x04"), ("min", "\x05")):
+        rest = re.sub(rf"(?<!\w){word}(?:imum)?\s*(?=\([^()]*(?:\([^()]*\)[^()]*)*,)", sign, rest, flags=re.I)
+    if not re.fullmatch("[\\d\\s+*/().\x03\x04\x05,-]*", re.sub("\x00\\d+\x01|\x02\\d+\x01", " 1 ", rest)) or "," in rest and not re.search("[\x04\x05]", rest) or len(names) > 1 and not re.search("[+*/\x02-]", rest):
+        return ""
+    code = re.sub("\x00(\\d+)\x01", lambda m: f"df[{names[int(m.group(1))]!r}]", rest)
+    code = re.sub("\x02(\\d+)\x01", lambda m: spans[int(m.group(1))], code).replace("\x03", "abs").replace("\x04", "np.maximum").replace("\x05", "np.minimum").strip()
     try:
         ast.parse(code, mode="eval")
     except SyntaxError:
@@ -91,11 +99,35 @@ def expression(rule: str, kinds: dict[str, str]) -> str:
     return code
 
 
+def _spans(rest: str, names: list[str], kinds: dict[str, str]) -> tuple[str, list[str]]:
+    """"End Date - period_end" inside a rule as a number of days: (the rule with a mark for each, the code behind the marks)."""
+    spans: list[str] = []
+    day = "\x00\\d+\x01|(?:the )?(?:period|year)[_ ]end|" + DATE
+
+    def code(side: str) -> str:
+        m = re.fullmatch("\x00(\\d+)\x01", side.strip())
+        if m is None and (known := _day_in(side)) is not None:
+            return f"pd.Timestamp({f'{known:%Y-%m-%d}'!r})"
+        if m is None:
+            return "period_end"
+        return f"df[{names[int(m.group(1))]!r}]" if kinds[names[int(m.group(1))]] == "date" else ""
+
+    def put(later: str, earlier: str, whole: str) -> str:
+        one, two = code(later), code(earlier)
+        if not one or not two or one == two:
+            return whole
+        spans.append(f"({one} - {two}).dt.days")
+        return f"\x02{len(spans) - 1}\x01"
+    rest = re.sub(rf"(?:number of )?days (?:from|between) ({day}) (?:to|and|until|till) ({day})", lambda m: put(m.group(2), m.group(1), m.group()), rest, flags=re.I)
+    return re.sub(rf"({day})\s*-\s*({day})(?: in days)?", lambda m: put(m.group(1), m.group(2), m.group()), rest, flags=re.I), spans
+
+
 # --------------------------------------------------------------------------------------------------- a condition written out
 _OPS = (("less than or equal to", "<="), ("more than or equal to", ">="), ("greater than or equal to", ">="), ("is lower than", "<"), ("is less than", "<"), ("is more than", ">"), ("is greater than", ">"), ("is higher than", ">"),
         ("lower than", "<"), ("less than", "<"), ("more than", ">"), ("greater than", ">"), ("higher than", ">"), ("at least", ">="), ("at most", "<="), ("up to", "<="), ("is below", "<"), ("is above", ">"), ("below", "<"), ("above", ">"),
         ("exceeds", ">"), ("is before", "<"), ("is after", ">"), ("before", "<"), ("after", ">"), ("≤", "<="), ("≥", ">="), ("is not", "!="), ("is equal to", "=="), ("equals", "=="), ("<>", "!="))
 _DAY = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})|(\d{4})-(\d{1,2})-(\d{1,2})")
+DATE = _DAY.pattern.replace("(", "(?:")                   # the same as a part of a longer pattern
 
 
 def _day_in(text: str) -> pd.Timestamp | None:
@@ -194,6 +226,45 @@ def _named_rows(rule: str, kinds: dict[str, str], f: Frame) -> str:
     return f"{'~' if m else ''}df[{found[0][0]!r}].astype(str).str.strip().str.casefold().isin({found[0][1]!r})" if len(found) == 1 else ""
 
 
+_IF = re.compile(r"(?:if|when|where) (?P<if>.+?),? then (?P<yes>.+?),? (?:else|otherwise) (?P<no>.+)|(?P<yes2>.+?),? (?:if|when|where) (?P<if2>.+?),? (?:else|otherwise) (?P<no2>.+)", re.I)
+
+
+def either(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str) -> tuple[str, str]:
+    """"if Value = Quantity * Rate then 'Agrees' else 'Differs'", "Amount if Paid On is blank, otherwise 0" as (pandas, what it gives:
+    text or number); empty when it is not one condition with two answers."""
+    m = _IF.fullmatch(rule.strip().rstrip("."))
+    if m is None or len(re.findall(r"\b(?:if|when|else|otherwise)\b", rule, re.I)) != 2:
+        return "", ""
+    test = tested(m["if"] or m["if2"], kinds, f, ends, said)
+    answers = [(m["yes"] or m["yes2"]).strip(), (m["no"] or m["no2"]).strip()]
+    if not test:
+        return "", ""
+    codes = [a if re.fullmatch(r"-?\d+(?:\.\d+)?", a) else expression(a, kinds) for a in answers]
+    if all(codes) and not any("astype" in c for c in codes):
+        return f"np.where({test}, {codes[0]}, {codes[1]})", "number"
+    words = [a.strip("'\"“”") for a in answers]
+    if all(re.fullmatch(r"['\"“].*['\"”]", a) or re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)?", a) and not c for a, c in zip(answers, codes)):
+        return f"np.where({test}, {words[0]!r}, {words[1]!r})", "text"
+    return "", ""
+
+
+# "Approved By is blank", "Deposited On is not filled in", "Approver = ''": (column, not, filled)
+_BLANK = re.compile(r"(?:the )?(.+?)\s*(?:\bis|\bare|\bhas been|=+)\s*(\bnot\b)?\s*(?:blank|empty|missing|null|none|nan|''|\"\"|(filled(?: in)?|given|present))", re.I)
+
+
+def rows_met(only: str, f: Frame, ends: Any, said: str) -> list[int] | None:
+    """The positions of the rows a condition holds for; None when it cannot be told without the model."""
+    import numpy as np  # noqa: F401  # the condition is written with it
+    code = tested(only, dict(f.kinds), f, ends, said) if only else ""      # columns of the finished table are not there yet
+    if not code:
+        return None
+    try:
+        mask = eval(code, {"__builtins__": {"abs": abs, "str": str}}, {"df": f.df, "pd": pd, "np": np, "period_end": ends})  # noqa: S307  # written by tested() from the headings of the table
+        return [n for n, wanted in enumerate(mask.tolist()) if wanted is True]
+    except Exception:  # a column that is not in the table yet
+        return None
+
+
 def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, days: str = "") -> str:
     """A condition written out with columns of the table ("Selling Price < Cost Rate", "Due Date < 31-03-2025 and Balance > 0"), as
     pandas; else empty. ``days``: what the bare word "days" stands for."""
@@ -202,8 +273,10 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
     between = re.fullmatch(r"(.+?) (?:is )?between (\S+) and (\S+)", rule, re.I)
     if between:
         rule = f"{between.group(1)} >= {between.group(2)} and {between.group(1)} <= {between.group(3)}"
+    if re.search(r"\bthen\b.*['\"]|['\"].*\bif\b", rule):      # "if A > 0 then 'Income' else 'Expenses'" gives classes, no yes or no
+        return ""
     rule = _in_figures(rule)
-    if named := _named_rows(rule, kinds, f):
+    if not _BLANK.search(rule) and (named := _named_rows(rule, kinds, f)):
         return f"({named})"
     either = re.split(r"\s+or\s+", rule)
     if len(either) > 1:                                  # "Change % > 20 or Change % < -20"
@@ -213,6 +286,13 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
         return f"(df.duplicated({again!r}, keep=False) & df[{again!r}].notna().all(axis=1))"
     codes, last = [], ""
     for part in re.split(r"\s+(?:and|&)\s+", rule):
+        if blank := _BLANK.fullmatch(part.strip()):
+            column = next((c for c in kinds if idkey(c) == idkey(blank.group(1))), "")
+            if not column:
+                return ""
+            empty = f"df[{column!r}].isna()" if kinds[column] in ("date", "number") else f"(df[{column!r}].fillna('').astype(str).str.strip() == '')"
+            codes.append(f"(~{empty})" if blank.group(2) and not blank.group(3) or blank.group(3) and not blank.group(2) else f"({empty})")
+            continue
         if named := _named_rows(part, kinds, f):
             codes.append(f"({named})")
             continue
@@ -232,8 +312,11 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
             codes.append(f"({count} {sign} {float(figure.group(1)):g})")
         elif column and kinds[column] == "date":
             day = _day_in(right)
+            other = next((c for c in kinds if kinds[c] == "date" and c != column and idkey(c) == idkey(right)), "")
             if re.fullmatch(r"(?:the )?(?:period|year)[_ ]end", right, re.I) and ends is not None:
                 codes.append(f"(df[{column!r}] {sign} period_end)")
+            elif other:
+                codes.append(f"(df[{column!r}] {sign} df[{other!r}])")
             elif day is not None and _known_day(day, ends, said):
                 codes.append(f"(df[{column!r}] {sign} pd.Timestamp({f'{day:%Y-%m-%d}'!r}))")
             else:
@@ -252,7 +335,10 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
             two = f"{float(figure.group(1).replace(',', '').replace(' ', '')):g}" if figure else expression(right, kinds)
             if not one or not two:
                 return ""
-            codes.append(f"({one} {sign} {two})")
+            if sign in ("==", "!=") and (not figure or re.search(r"[-+*/]", re.sub(r"\[.*?\]", "", one))):      # 3 * 33.33 is 99.99, whatever is left behind the tenth decimal
+                codes.append(f"((({one}) - ({two})).round(2) {sign} 0)")
+            else:
+                codes.append(f"({one} {sign} {two})")
     return " & ".join(codes)
 
 
@@ -307,7 +393,7 @@ def _keys(sheet: Sheet, f: Frame) -> tuple[list[Column], list[Column]] | None:
     dated = [c for c in sheet.columns if c.how == "work out" and _calendar(c.rule, c.name, kinds)[0] and not _TAKEN.match(c.rule)]
     words = [c for c in sheet.columns if c.how == "copy" and kinds.get(c.source) != "number"]
     each = idkey(sheet.each_row)
-    named = [c for c in words if idkey(c.source) and (idkey(c.source) in each or idkey(c.name) in each or len(each) > 3 and each.removeprefix("each") in idkey(c.source))]
+    named = [c for c in words if idkey(c.source) and (idkey(c.source) in each or idkey(c.name) in each or len(each) > 3 and kinds.get(c.source) != "date" and each.removeprefix("each") in idkey(c.source))]
     if dated:
         return [*named, *dated] if named or re.search(r"month|quarter|year", sheet.each_row, re.I) else dated, [c for c in words if c not in named]
     figures = {**kinds, **{c.name: "number" for c in sheet.columns if c.how != "leave blank"}}
@@ -318,6 +404,11 @@ def _keys(sheet: Sheet, f: Frame) -> tuple[list[Column], list[Column]] | None:
     repeated = f.df[[k.source for k in keys]].duplicated().any()
     if not repeated or not adds and not named:
         return None
+    if not adds and any(f.df.groupby([k.source for k in keys], dropna=False)[c.source].nunique(dropna=False).max() > 1 for c in words if c not in keys):
+        return None                                      # dates and numbers of single entries stand beside the name: a list of the entries
+    for c in [c for c in words if c not in keys and 1 < f.df[c.source].nunique() <= min(12, len(f.df) // 3)]:
+        if f.df.groupby([k.source for k in keys], dropna=False)[c.source].nunique().max() > 1:
+            keys = [k for k in words if k in keys or k is c]                       # the branch beside the customer: a row for each customer of each branch
     return keys, [c for c in words if c not in keys]
 
 
@@ -352,6 +443,12 @@ def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str,
         code = expression(c.rule, kinds) or _days(c.rule.strip(), kinds)
         if not code and "+" in c.rule:                   # "sum of A + B for the invoice" where every row is one invoice
             code = expression(re.sub(r"^\s*(?:the )?(?:sum|total) of (?:the )?", "", _EACH.sub("", c.rule.strip().rstrip(".")), flags=re.I), kinds)
+        two, gives = ("", "") if code else either(c.rule, kinds, f, ends, said)
+        if two:
+            out.lines.append(f"df[{c.name!r}] = {two}")
+            out.plain += [c.name] if gives == "text" else []
+            kinds[c.name] = gives
+            continue
         test = "" if code else tested(c.rule, kinds, f, ends, said)
         date_of, part = _calendar(c.rule, c.name, kinds) if not code and not test else ("", "")
         if code:
@@ -438,6 +535,11 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
     hidden: dict[str, str] = {}
     n = 0
 
+    def adds(x: Column) -> str:
+        """The column of the file a column of the table is the plain sum of."""
+        m = re.fullmatch(r"(?:the )?(?:sum|total) of (?:the )?(.+)", _EACH.sub("", x.rule.strip().rstrip(".")), re.I) if x.how == "work out" else None
+        return x.source or (next((k for k in figures if idkey(k) == idkey(m.group(1))), "") if m else "")
+
     def measure(rule: str, name: str) -> bool:
         nonlocal days, n
         bare = re.sub(r"\s+(?:where|for which)\s+(.+?)\s*(?:=|==|is)\s*(?:the |that |this )?(?:same )?\W*\1\W*$", "", rule.strip().rstrip("."), flags=re.I)      # "where Customer = Customer" says nothing
@@ -507,7 +609,7 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
             if re.search(r"\ball\b|\ball rows\b", rule[m.end():m.end() + 12], re.I):
                 continue                                 # the total of the whole table, not of the group
             figure = next(k for k in figures if k.casefold() == m.group(1).casefold())
-            same = next((k for k in done if k == figure or next((x.source for x in sheet.columns if x.name == k), "") == figure), "") or hidden.get(figure, "")
+            same = next((k for k in done if k == figure or next((adds(x) for x in sheet.columns if x.name == k), "") == figure), "") or hidden.get(figure, "")
             if not same:
                 same = hidden[figure] = f"_t{len(hidden) + 1}"
                 measure(f"sum of {figure}", same)
@@ -517,7 +619,7 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         for mark, name in stand.items():                 # "Balance per ledger" is no "Balance"
             rule = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", mark, rule)
         for column in [x for x in figures if figures[x] == "number" and x not in known and re.search(rf"(?<!\w){re.escape(x)}(?!\w)", rule)]:
-            same = next((k for k in done if next((x.source for x in sheet.columns if x.name == k), "") == column), "")
+            same = next((k for k in done if next((adds(x) for x in sheet.columns if x.name == k), "") == column), "")
             if not same:
                 same = hidden[column] = f"_t{len(hidden) + 1}"
                 measure(f"sum of {column}", same)
@@ -526,10 +628,13 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         for mark, name in stand.items():
             rule = rule.replace(mark, name)
         code = expression(rule, known).replace("df[", "out[")
+        two, gives = ("", "") if code else either(rule, known, f, ends, said)
+        if two:
+            code = two.replace("df[", "out[")
         test = "" if code else tested(rule, known, f, ends, said).replace("df[", "out[")
         if code or test:
             after.append(f"out[{c.name!r}] = " + (code or f"np.where({test}, 'Yes', 'No')"))
-            done[c.name] = "number" if code else "text"
+            done[c.name] = gives or ("number" if code else "text")
             out.plain += [] if code else [c.name]
         else:
             out.left.append(c)

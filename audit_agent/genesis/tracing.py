@@ -9,10 +9,12 @@ agree. A column no way is found to is named as such, and the reply does not call
 
 from __future__ import annotations
 
+import ast
 import itertools
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Iterable, Sequence
 
 import numpy as np
@@ -32,6 +34,8 @@ class Trace:
     paper_total: float | None = None
     used_total: float | None = None      # the rows of the file that were taken in
     file_total: float | None = None      # every row of the file
+    frame: Any = None                    # another table of the files than the main one, and its rows behind the paper
+    rows: Any = None
 
 
 @dataclass
@@ -276,10 +280,15 @@ def trace(made: Any) -> None:
             made.traces[name] = Trace("blank", "left blank: to be filled in")
             continue
         if not is_figure(values):
-            made.traces[name] = _text_trace(name, values, c, f, rows, made)
+            made.traces[name] = _words_from_another(values, c, f, made) or _text_trace(name, values, c, f, rows, made)
             continue
         goal = numbers(values)
-        made.traces[name] = got = _figure_trace(name, goal, c, f, rows, terms, constants, made)
+        got = _figure_trace(name, goal, c, f, rows, terms, constants, made)
+        if got.kind == "not found":                      # a figure of the second table, or the plan's own rule worked out once more
+            got = _from_another(name, goal, c, f, terms, constants, made) or _by_rule(goal, c.rule, f, rows, terms, made.period_end) or got
+        elif got.kind == "worked out" and (not np.any(np.nan_to_num(goal)) or got.template) and (not got.template or any(idkey(t.label) not in idkey(c.rule) and _cell(t) in got.template for t in terms)):       # a way that is right by chance of the figures
+            got = _by_rule(goal, c.rule, f, rows, terms, made.period_end) or got
+        made.traces[name] = got
         whole_file = made.used is not None and name in made.used and len(rows.taken) == len(f.df)      # worked out for every row before the table was cut
         mine = Term(name, goal, True, got.file_total if got.file_total is not None and got.kind in ("copy", "sum") else float(np.nansum(numbers(made.used[name]))) if whole_file else float("nan"))
         terms.append(mine)
@@ -294,6 +303,122 @@ def trace(made: Any) -> None:
         lost = [n for n in rows.taken if n not in shown]
         if lost:
             made.faults.append(f"{len(lost)} of the rows taken in are in no row of the table (row {', '.join(str(int(f.df['_row'].iloc[n])) for n in lost[:6])})")
+
+
+def _words_from_another(values: list[Any], c: Any, main: Frame, made: Any) -> Trace | None:
+    """Words taken over from the second table, each held against the row there that bears the same name."""
+    if c.how != "copy" or c.source in main.kinds:
+        return None
+    mine = _folded(pd.Series(values))
+    for g in made.frames:
+        if g is main or c.source not in g.kinds:
+            continue
+        theirs = _folded(g.df[c.source])
+        for column in [k for k in made.table if k in {x.name for x in made.sheet.columns}]:
+            names = _folded(made.table[column])
+            for key in [k for k, kind in g.kinds.items() if kind in ("text", "id") and k != c.source]:
+                there = dict(zip(_folded(g.df[key]), theirs))
+                if len(there) == len(g.df) and any(n in there for n in names) and all(there.get(n, "") == v for n, v in zip(names, mine)):
+                    return Trace("text", f"{c.source} as in {g.source}, by {key}")
+    return None
+
+
+def _from_another(name: str, goal: np.ndarray, c: Any, main: Frame, own: list[Term], constants: Sequence[float], made: Any) -> Trace | None:
+    """The figure as it stands in, or adds up from, another table of the files, found by the name both tables hold."""
+    for g in made.frames:
+        if g is main:
+            continue
+        for column in [k for k in made.table if not str(k).startswith("_") and not is_figure(list(made.table[k]))]:
+            mine = _folded(made.table[column])
+            if len(set(mine)) < len(mine):
+                continue
+            for key in [k for k, kind in g.kinds.items() if kind in ("text", "id", "date")]:
+                there: dict[str, list[int]] = {}
+                for at, v in enumerate(_folded(g.df[key])):
+                    there.setdefault(v, []).append(at)
+                of = [there.get(v, []) if v else [] for v in mine]
+                if sum(map(bool, of)) < 0.5 * len(of):
+                    continue
+                rows = Rows(of, sorted({n for x in of for n in x}), [(column, key)], all(len(x) == 1 for x in of))
+                terms = [Term(k, np.array([math.fsum(v for v in numbers(g.df[k])[x] if v == v) for x in of]), False, float(np.nansum(numbers(g.df[k])))) for k, kind in g.kinds.items() if kind == "number"]
+                got = _figure_trace(name, goal, c, g, rows, [*own, *terms], constants, made)
+                if got.kind != "not found":
+                    got.text, got.frame, got.rows = f"{got.text}, from {g.source} by {key}", g, rows
+                    return got
+    return None
+
+
+_CALLS = {"abs": np.abs, "max": np.maximum, "min": np.minimum}
+_IN_WORDS = (("divided by", "/"), ("multiplied by", "*"), ("minus", "-"), ("less", "-"), ("plus", "+"), ("times", "*"), ("×", "*"), ("÷", "/"), ("−", "-"), ("–", "-"))
+
+
+def _by_rule(goal: np.ndarray, rule: str, f: Frame, rows: Rows, terms: list[Term], ends: Any) -> Trace | None:
+    """The rule of the plan worked out figure by figure from the client's cells, apart from the program that made the table."""
+    if not rule or not rows.of:
+        return None
+
+    def dates(at: list[int]) -> dict[str, np.ndarray]:
+        out = {k: np.array([d.toordinal() if hasattr(d, "toordinal") and d == d else np.nan for d in f.df[k].iloc[at]], dtype=float) for k, kind in f.kinds.items() if kind == "date"}
+        return out | ({n: np.full(len(at), float(ends.toordinal())) for n in ("period_end", "period end")} if ends is not None else {})
+    held: dict[str, np.ndarray] = {}
+    for t in terms:                                      # a column of the paper before one of the file with the same name
+        if t.label not in held or t.own:
+            held[t.label] = np.nan_to_num(t.values)
+    if rows.single:
+        held = dates([of[0] for of in rows.of]) | held
+    put = _worked_out(rule, held)
+    said = "worked out again row by row from the file"
+    if (put is None or not agree(goal, put, 0.006)) and not rows.single and re.match(r"(?:the )?(?:sum|total) of ", rule, re.I):
+        entries = {k: np.nan_to_num(numbers(f.df[k])) for k, kind in f.kinds.items() if kind == "number"} | dates(list(range(len(f.df))))
+        each = _worked_out(rule, entries)                # "sum of Quantity * Rate": for every entry first, then put together
+        put = None if each is None else np.array([math.fsum(x for x in each[of] if x == x) for of in rows.of])
+        said = "worked out again for every entry of the file and added up"
+    return Trace("worked out", f"{rule.strip()}, {said}") if put is not None and put.shape == goal.shape and agree(goal, put, 0.006) else None
+
+
+def _worked_out(rule: str, held: dict[str, np.ndarray]) -> np.ndarray | None:
+    """A rule such as "(Opening + Closing) / 2 * 8%" with the figures behind its names; None when it is not plain arithmetic."""
+    marks: list[str] = []
+    held = dict(held)
+    for day in set(re.findall(r"\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b", rule)) - set(held):      # a day given in words of the rule
+        d, m, y = map(int, re.split(r"[-/.]", day))
+        if 1 <= m <= 12 and 1 <= d <= 28 + (m != 2) * 2 + (m in (1, 3, 5, 7, 8, 10, 12)):
+            held[day] = np.array(float(date(y, m, d).toordinal()))
+    text = re.sub(r"\s+in days\b|\b(?:the )?(?:sum|total) of (?:the )?(?=[^\d\W])", " ", rule)
+    text = re.sub(r"\s+(?:for|per|of|in) (?:the|each|every) \w+$", "", text.strip().rstrip("."), flags=re.I)
+    for name in sorted(held, key=len, reverse=True):
+        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I):
+            text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", f" v_{len(marks)}_ ", text, flags=re.I)
+            marks.append(name)
+    for words, sign in _IN_WORDS:
+        text = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", sign, text, flags=re.I)
+    text = re.sub(r"\babsolute(?: value)?(?: of)?\s*(v_\d+_)", r"abs(\1)", text, flags=re.I)
+    text = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:%|per ?cent\b)(\s*of\b)?", lambda m: f"({m.group(1)}/100)" + ("*" if m.group(2) else ""), text, flags=re.I)
+
+    def work(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return work(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.Name) and re.fullmatch(r"v_\d+_", node.id):
+            return held[marks[int(node.id[2:-1])]]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -work(node.operand)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _CALLS and not node.keywords:
+            return _CALLS[node.func.id](*(work(a) for a in node.args))
+        if isinstance(node, ast.BinOp) and type(node.op) in (ast.Add, ast.Sub, ast.Mult, ast.Div):
+            a, b = work(node.left), work(node.right)
+            if isinstance(node.op, ast.Div):
+                return a / np.where(np.asarray(b) == 0, np.nan, b)
+            return a + b if isinstance(node.op, ast.Add) else a - b if isinstance(node.op, ast.Sub) else a * b
+        raise ValueError(type(node).__name__)
+    if not marks:
+        return None
+    try:
+        with np.errstate(all="ignore"):
+            return np.asarray(work(ast.parse(text.strip(), mode="eval")), dtype=float)
+    except (SyntaxError, ValueError, TypeError):
+        return None
 
 
 def _named(rule: str, terms: list[Term]) -> list[Term]:

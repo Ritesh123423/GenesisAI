@@ -184,6 +184,7 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         missing.append("the formatting: there is no workbook to format")
     missing += [f"{line}: I do not know how to do this" for line in plan.dropped]
     missing += [f"“{words}”: {checker.why_not(plan, words)}" for words in plan.uncovered]
+    missing += [f"{line}. Please look at this: the workbook may not do it" for line in plan.doubts]
     if prepared.looked[0]:
         texts.append("**Formatting done:** " + "; ".join(prepared.looked[0]) + ".")
     if plan.question:

@@ -7,7 +7,8 @@ The files are made up by `benchmark/unseen_files.py`, which also works out the r
 
 ## The score of the first try
 
-**8 right, 10 partly right, 12 wrong.** Three replies said Completed although something was missing (12, 20, 23).
+**7 right, 11 partly right, 12 wrong.** Four replies said Completed although something was missing or spoiled (1, 12, 20, 23).
+Request 1 was first noted as right; a closer look at the workbook showed that its figures are white on white, so it was put down to partly.
 
 - right: every figure and every row, the formatting as asked, and a status that is true
 - partly: the figures are right, but a part is missing or the status is not true
@@ -15,7 +16,7 @@ The files are made up by `benchmark/unseen_files.py`, which also works out the r
 
 | No. | File | Request | First try | What came out |
 |---|---|---|---|---|
-| 1 | rent_register.xlsx | landlord wise kitna rent diya aur kitna TDS kata, ek sheet me nikalo. heading navy blue, uske text white me | right | 4 landlords, both totals agree, navy header with white text |
+| 1 | rent_register.xlsx | landlord wise kitna rent diya aur kitna TDS kata, ek sheet me nikalo. heading navy blue, uske text white me | partly | 4 landlords and both totals right, navy header with white text, but the figures below are white too and cannot be read; the reply says Completed |
 | 2 | ↳ | TDS 10 percent katna tha. expected TDS aur short deduction ke do column aur jod do | wrong | no table after 4 tries; said so, workbook left as it was |
 | 3 | rent_register.xlsx | Which leases run out before 30 September 2026? List the property with its end date and put borders around every cell. | right | the 4 leases, borders on every cell |
 | 4 | purchase_bills.csv | supplier wise net amount, GST aur abhi kitna dena baaki hai, jiska sabse zyada baaki ho wo pehle aaye | right | 6 suppliers in the right order, balance due right |

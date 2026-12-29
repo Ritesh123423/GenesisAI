@@ -285,8 +285,9 @@ def ties(made: Made) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if f is None:
         return out
-    left = len(f.df) - len(rows.taken)
     for name, t in made.traces.items():
+        f, rows = t.frame if t.frame is not None else made.main, t.rows if t.rows is not None else made.rows
+        left = len(f.df) - len(rows.taken)
         moved = [n for column, n in made.typed if column == name]
         if moved and t.paper_total is not None and made.table is not None:      # the user's figure stands in the place of what the file gives
             now = float(np.nansum(numbers(made.table[name])))
