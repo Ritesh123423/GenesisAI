@@ -817,5 +817,79 @@
 }
 },
 "failed_tests": []
+},
+{
+"date": "2026-12-29",
+"time": "2026-12-29T11:53:23+00:00",
+"run": "52513087563",
+"url": "https://github.com/Ritesh123423/GenesisAI/actions/runs/52513087563",
+"event": "workflow_dispatch",
+"commit": "a7a8c2fa6ccb4cbfa47b836f7c1d9881249fa0a0",
+"checks": {
+"tests": {
+"status": "Failed",
+"counts": {
+"passed": 849,
+"failed": 1,
+"blocked": 6,
+"files": 47
+}
+},
+"lint": {
+"status": "Warning",
+"counts": {
+"found": 461,
+"known": 463,
+"serious": 0
+}
+},
+"types": {
+"status": "Warning",
+"counts": {
+"found": 601,
+"known": 601,
+"serious": 0
+}
+},
+"dependencies": {
+"status": "Warning",
+"counts": {
+"found": 1,
+"fixable": 0,
+"packages": 29,
+"unchecked": 0
+}
+},
+"secrets": {
+"status": "Passed",
+"counts": {
+"found": 0,
+"commits": 36
+}
+},
+"client-data": {
+"status": "Passed",
+"counts": {
+"files": 0,
+"private_commits": 0,
+"commits": 36
+}
+},
+"practice": {
+"status": "Blocked",
+"counts": {}
+},
+"live-server": {
+"status": "Blocked",
+"counts": {}
+},
+"ai-review": {
+"status": "Blocked",
+"counts": {}
+}
+},
+"failed_tests": [
+"tests/test_workpaper_delivery.py::WriterSpeedAndProgressTests::test_a_slow_writer_keeps_the_stream_alive_and_a_failure_still_surfaces"
+]
 }
 ]
