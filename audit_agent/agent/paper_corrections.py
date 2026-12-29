@@ -117,7 +117,7 @@ def _certain(prompt: str, known: Known, found: list[Any], planned: bool) -> bool
         return True
     if planned and any(isinstance(w, Look) and (w.do == "add column" or w.do == "hide" and w.part == "column") or isinstance(w, Setting) or isinstance(w, Wording) and w.what == "period" for w in found):
         return False
-    taken = corrections.take(prompt, known.words)
+    taken = corrections.take(corrections.without_numbered_names(prompt, known), known.words)
     figures = [w for w in found if isinstance(w, Figure)]
     if figures:
         given = [x for w in figures for x in (w.new, w.old) if x is not None]

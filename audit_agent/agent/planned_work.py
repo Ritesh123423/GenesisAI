@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import amend, checker, paper, planner, runner, sandbox
+from audit_agent.genesis import amend, cash_class, checker, paper, planner, runner, sandbox
 from audit_agent.genesis.gateway import Gateway, GatewayError
-from audit_agent.workpapers import asked
+from audit_agent.workpapers import asked, corrections
 
 IN_WORDS = {"explain", "read_documents"}   # answered in words; no workbook is made
 _COMPANY = re.compile(r"\b(?:ltd|limited|llp|pvt|private|inc|co|company|traders|enterprises|industries|trust|society|sons|bros|corporation)\b\.?", re.I)
@@ -135,6 +135,7 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         stream.publish("tool_result", {"step": 1, "ok": True, "tool": "plan_request", "preview": {"question": plan.question}})
         if answered:       # one question is enough; the other engines try the request as it stands
             return False
+        plan.question = plan.question.strip() or "I could not tell what to do with that. What should I make or change, and in which of your files or workbooks?"
         prepared.session["pending_request"] = {"request": request, "question": plan.question}
         prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
         prepared.work.exempt = True
@@ -284,6 +285,8 @@ def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], e
     title = plan.sheets[0].name if len(plan.sheets) == 1 else plan.wants or plan.sheets[0].name
     state = amend.remembered(plan, made, book, request=request, evidence=prepared.turn_evidence_ids, ends=ends, client=client, period=period)
     files = service._publish_workpaper(prepared, request, book, stream, title[:60], f"genesis.runner ({plan.model})", state)
+    if files and files[0]["status"] == "READY" and (open_ := cash_class.question(made)) is not None:
+        prepared.session["pending_correction"] = {"artifact": files[0]["artifact_id"], "wish": corrections.to_data(open_), "rest": []}
     if not files or files[0]["status"] != "READY":
         missing.append(f"the workbook: {files[0]['error'] if files else 'it could not be saved'}")
     return paper.reply(book), files, missing

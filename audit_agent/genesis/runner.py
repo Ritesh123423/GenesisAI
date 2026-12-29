@@ -22,7 +22,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import rules, sandbox, tracing, wording
+from audit_agent.genesis import cash_class, rules, sandbox, tracing, wording
 from audit_agent.genesis.evidence import Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 from audit_agent.genesis.planner import Plan, Sheet
@@ -138,6 +138,7 @@ class Made:
     seconds: float = 0.0
     answered: dict[str, Any] = field(default_factory=dict)    # what the model said a word or a rule means, so that it is read the same way again
     typed: dict[tuple[str, int], Any] = field(default_factory=dict)     # (column, row of the table) -> a figure the user gave for that place
+    settled: set[tuple[str, int]] = field(default_factory=set)          # classes a standard settles until the user says otherwise (cash_class.py)
 
 
 class Stopped(Exception):
@@ -341,6 +342,7 @@ def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: 
     if typed:
         wrong.append(f"The figure {', '.join(typed)} is typed into the program and stands neither in the request nor in the files. Take it from the tables, or leave the column blank and say so in notes.")
     tracing.trace(made)
+    cash_class.put_right(made)
     wrong += made.faults
     made.faults = list(wrong)
     return made, wrong
@@ -386,7 +388,9 @@ def read_again(plan: Plan, made: Made, gateway: Gateway, engagement_id: str = ""
         texts = [k for k, kind in f.kinds.items() if kind == "text" and f.df[k].nunique() <= _CLASSES]
         for n, of in enumerate(made.rows.of):
             seen.setdefault((held[n], *(str(f.df[t].iloc[of[0]]) for t in texts)), n)
-        chosen = sorted([*seen.values(), *(n for n in range(len(held)) if n not in set(seen.values()))][:MOST_READ])
+        chosen = sorted([n for n in [*seen.values(), *(n for n in range(len(held)) if n not in set(seen.values()))] if (c.name, n) not in made.settled][:MOST_READ])
+        if not chosen:
+            continue
         shown = [k for k in f.kinds if k in c.rule or f.kinds[k] in ("text", "date") or len(f.kinds) <= 8][:9]
         lines = []
         for n in chosen:

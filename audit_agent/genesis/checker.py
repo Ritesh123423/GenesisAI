@@ -14,6 +14,7 @@ What does not hold becomes a fault, a fault makes the reply Partial, and it stan
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from difflib import get_close_matches
@@ -22,12 +23,13 @@ from typing import Any
 
 import pandas as pd
 from openpyxl import load_workbook
+from openpyxl.formula.translate import Translator
 from openpyxl.utils import get_column_letter, range_boundaries
 
-from audit_agent.genesis import amounts, wording
+from audit_agent.genesis import amounts, cash_class, wording
 from audit_agent.genesis.evidence import Evidence
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError
-from audit_agent.genesis.xlformula import Evaluator, XLError
+from audit_agent.genesis.xlformula import Evaluator, XLError, referenced_cells
 
 _TOTAL = re.compile(r"^\W*(?:grand\s+|sub[\s-]*)?total\b|^\W*(?:कुल|योग)(?!\w)", re.I)
 _COUNTED = re.compile(r"\b(?:no\.?|number|count|lines?|entries|rows?|days?|years?|qty|nos)\b|%|\brate\b|\bratio\b", re.I)
@@ -173,6 +175,7 @@ def against_files(path: str | Path, sources: Sources) -> Proof:
         return proof
     sums = Evaluator(book)
     proof.charts = sum(_drawn(chart, sums) for ws in book.worksheets for chart in ws._charts)
+    proof.wrong += cash_class.in_workbook(book, sums, _OWN)
     for ws in book:
         if _OWN.match(ws.title):
             continue
@@ -193,6 +196,9 @@ def against_files(path: str | Path, sources: Sources) -> Proof:
                     proof.wrong.append(f"the formula in {ws.title}!{cell.coordinate} gives an error ({worked.code})")
                     continue
                 value = _number(worked)
+                if live and total and worked is None and (head := _heading(ws, cell.row, cell.column)[0]) and not _COUNTED.search(head):
+                    proof.wrong.append(f"{head}: the formula total in {ws.title}!{cell.coordinate} could not be worked out here, so it is not confirmed")
+                    continue
                 if value is None or abs(value) < 100 and value == int(value):
                     continue
                 proof.figures += 1
@@ -204,8 +210,10 @@ def against_files(path: str | Path, sources: Sources) -> Proof:
                     continue
                 name = f"{words.value.strip()[:60]}, {label}" if len(words.value.split()) > 1 else label
                 place = sources.total(value)
-                if place or live or _adds_up(ws, sums, cell, top, value):
+                if place or (_is_the_sum(ws, sums, cell, top, value) or _formula_holds(ws, sums, cell, top) if live else _adds_up(ws, sums, cell, top, value)):
                     proof.ties.append(Tie(ws.title, name, value, place, cell.coordinate))
+                elif live:
+                    proof.wrong.append(f"{name}: the formula total in {ws.title}!{cell.coordinate} does not equal the lines above it")
                 else:
                     proof.wrong.append(f"{name}: the total {value:,.2f} in {ws.title}!{cell.coordinate} neither stands in your files nor is the sum of the lines above it")
     return proof
@@ -222,15 +230,85 @@ def _drawn(chart: Any, sums: Evaluator) -> bool:
     return False
 
 
+def _lines_above(ws: Any, sums: Evaluator, column: int, top: int, below: int) -> tuple[dict[int, float], set[int]]:
+    """The figures of a column between its heading and a total, and which of them are totals themselves."""
+    lines = {r: v for r in range(top + 1, below) if (v := _number(sums.safe(ws.title, f"{get_column_letter(column)}{r}"))) is not None}
+    totals = {r for r in lines if any(isinstance(c.value, str) and _TOTAL.match(c.value) for c in ws[r][:4])
+              or any(sheet == ws.title and c1 <= column <= c2 and not r1 <= r <= r2 for sheet, c1, r1, c2, r2 in referenced_cells(ws.cell(r, column).value, ws.title))}
+    return lines, totals
+
+
+def _starts(totals: set[int], top: int) -> list[int]:
+    """Where the lines of a total can begin: under the heading, after the last total, or after an earlier one when it joins two or more
+    that follow it (equity and liabilities, under the total of the assets)."""
+    return [top, *([max(totals)] if totals else []), *(k for k in totals if sum(t > k for t in totals) > 1)]
+
+
+def _is_the_sum(ws: Any, sums: Evaluator, cell: Any, top: int, value: float) -> bool:
+    """The sum of the lines above, each once: what is a total already does not count beside its own lines."""
+    lines, totals = _lines_above(ws, sums, cell.column, top, cell.row)
+    for start in _starts(totals, top):
+        for above in ([v for r, v in lines.items() if r > start and r not in totals], [v for r, v in lines.items() if r > start and r in totals]):
+            near = 0.011 * max(1, len(above))
+            if above and (abs(sum(above) - value) <= near or abs(sum(map(abs, above)) - abs(value)) <= near):
+                return True
+    return False
+
+
 def _adds_up(ws: Any, sums: Evaluator, cell: Any, top: int, value: float) -> bool:
     """A typed total is the sum of the lines above it, or follows from the figures beside it (a difference)."""
-    letter = get_column_letter(cell.column)
-    above = [v for r in range(top + 1, cell.row) if (v := _number(sums.safe(ws.title, f"{letter}{r}"))) is not None]
-    near = 0.011 * max(1, len(above))
-    if above and (abs(sum(above) - value) <= near or abs(sum(map(abs, above)) - abs(value)) <= near):
+    if _is_the_sum(ws, sums, cell, top, value):
         return True
     beside = [v for c in range(1, ws.max_column + 1) if c != cell.column and (v := _number(sums.safe(ws.title, f"{get_column_letter(c)}{cell.row}"))) is not None]
     return any(abs(abs(a - b) - abs(value)) <= 0.011 or abs(a + b - value) <= 0.011 for n, a in enumerate(beside) for b in beside[n + 1:]) or abs(sum(beside) - value) <= 0.011 * max(1, len(beside))
+
+
+_ADDS_ONLY = re.compile(r"[A-Z]{2,}(?=\()")
+_ADDING = {"SUM", "SUBTOTAL", "SUMIF", "SUMIFS", "ROUND", "ABS", "N", "IFERROR"}
+
+
+def _formula_holds(ws: Any, sums: Evaluator, cell: Any, top: int) -> bool:
+    """A formula whose result is not the plain sum of the lines above can still be the right total: it takes in every line since the last
+    total once (sub-totals, "opening + drawn - repaid" down a column), or it does to the totals beside it what each line does to its own
+    figures ("closing = opening + drawn - repaid", a percentage of two totals)."""
+    text, letter = str(cell.value), get_column_letter(cell.column)
+    used = referenced_cells(text, ws.title)
+    if not used:
+        return False
+    held, totals = _lines_above(ws, sums, cell.column, top, cell.row)
+    lines = [r for r, v in held.items() if v]
+    if all(sheet != ws.title for sheet, *_ in used):               # taken over from another sheet
+        return not lines
+    if not any(sheet == ws.title and c1 <= cell.column <= c2 and r1 != cell.row for sheet, c1, r1, c2, r2 in used) and any(sheet == ws.title and r1 == r2 == cell.row for sheet, _, r1, _, r2 in used):
+        def as_in(r: int) -> float | None:
+            try:
+                return _number(sums.formula(Translator(text, cell.coordinate).translate_formula(f"{letter}{r}"), ws.title))
+            except Exception:                                      # noqa: BLE001 - a line the rule cannot be read for does not follow it
+                return None
+        return all((got := as_in(r)) is not None and abs(got - held[r]) <= 0.011 for r in lines)
+    if "*" in text or "/" in text or set(_ADDS_ONLY.findall(text.upper())) - _ADDING or any(sheet != ws.title or not c1 <= cell.column <= c2 for sheet, c1, _, c2, _ in used if "IF" not in text.upper()):
+        return False
+
+    def taken(formula: str, seen: tuple[int, ...] = ()) -> Counter[int]:
+        """The lines a formula takes in, through the sub-totals it names."""
+        out: Counter[int] = Counter()
+        for sheet, c1, r1, c2, r2 in referenced_cells(formula, ws.title):
+            for r in range(max(r1, 1), min(r2, ws.max_row) + 1) if sheet == ws.title and c1 <= cell.column <= c2 else ():
+                inner = ws.cell(r, cell.column).value
+                if r in subtotals and r not in seen:
+                    if not ("SUBTOTAL" in formula.upper() and "SUBTOTAL" in str(inner).upper()):       # Excel passes over one inside another
+                        out += taken(str(inner), (*seen, r))
+                elif r in lines:
+                    out[r] += 1
+        return out
+    subtotals = {r for r in lines if isinstance(v := ws.cell(r, cell.column).value, str) and v.startswith("=")
+                 and any(sheet == ws.title and c1 <= cell.column <= c2 for sheet, c1, _, c2, _ in referenced_cells(v, ws.title))}
+    once = taken(text)
+    for start in _starts(totals, top):
+        for wanted in ([r for r in lines if r > start and r not in totals], [r for r in lines if r > start and r in totals and r not in subtotals]):       # every line, or every typed sub-total
+            if wanted and all(once[r] == 1 for r in wanted) and set(once) == set(wanted):
+                return True
+    return False
 
 
 # ----------------------------------------------------------------------------------------- everything the user asked for

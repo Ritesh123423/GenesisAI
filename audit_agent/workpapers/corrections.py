@@ -104,6 +104,23 @@ class Known:
     sheets: list[str] = field(default_factory=list)
     words: set[str] = field(default_factory=set)
     files: list[str] = field(default_factory=list)
+    numbered: set[tuple[str, str]] = field(default_factory=set)       # ("as", "7"): a number that is part of a name in the workbook
+
+
+def numbered_names(texts: Iterable[Any]) -> set[tuple[str, str]]:
+    """Numbers that belong to the name before them in the headings of a workbook: "Ind AS 7 class", "Note 12", "Section 194C"."""
+    return {(m.group(1).casefold(), m.group(2)) for t in texts if isinstance(t, str) and len(t) <= 80 and not t.startswith("=") for m in _NUMBERED.finditer(t)}
+
+
+_NUMBERED = re.compile(r"([^\W\d_]{2,})\s+(\d{1,4})(?![\d,.]*\d|\s*%)")
+
+
+def without_numbered_names(message: str, known: Known) -> str:
+    """The message without the numbers that only belong to a name of the workbook, so that none is taken for a figure or a row."""
+    return _NUMBERED.sub(lambda m: m.group(1) if (m.group(1).casefold(), m.group(2)) in known.numbered and m.group(1).casefold() not in _PLACES else m.group(), message)
+
+
+_PLACES = {"row", "rows", "line", "lines", "column", "cell", "sheet", "no", "sr", "number", "to", "by", "of", "is", "be", "size", "font"}
 
 
 # ------------------------------------------------------------------------------------------ plain words
@@ -892,6 +909,7 @@ def read(message: str, known: Known) -> list[Wish]:
         for one in more:
             one.words = message.strip()
         return [*renamed, *more]
+    said, message = message, without_numbered_names(message, known)
     taken = take(message, known.words)
     if not taken.text:
         return []
@@ -924,9 +942,9 @@ def read(message: str, known: Known) -> list[Wish]:
     for one in out:
         if isinstance(one, Figure):
             one.file = named_file
-        one.words = message.strip()
+        one.words = said.strip()
         if isinstance(one, Unclear) and one.held is not None:
-            one.held.words = message.strip()
+            one.held.words = said.strip()
     return out
 
 
@@ -986,6 +1004,8 @@ def complete(asked: Unclear, message: str, known: Known) -> list[Wish] | None:
     """The wish a question was about, with the answer to it. An empty list when the user drops it; None when the message is no answer."""
     held = replace(asked.held) if asked.held is not None else None
     n = chosen(message, asked.options)
+    if n is None and asked.choices and len(asked.options) == 2:      # "yes, it is part of our cash management": the answer, and why
+        n = chosen(re.split(r"[,.;:]|\s+(?:because|since|kyunki|as)\s+", message.strip(), maxsplit=1)[0], asked.options)
     if n is not None and asked.choices:
         if asked.choices[n] is None:
             return []

@@ -69,9 +69,9 @@ def wants_to_know(request: str) -> bool:
 
 
 def missing(work: Work) -> list[str]:
-    """What the message asks for that was not done, in words."""
+    """What the message asks for that was not done, in words, and what a check found wrong. A fault counts whatever the turn was."""
     if work.exempt:
-        return []
+        return list(work.faults)
     out = []
     if not wants_to_know(work.request):
         for topic in asked.parts(work.request):

@@ -126,3 +126,13 @@ Known weak points that remain: two workings by one model can share a misreading,
 - Formulas using functions outside the evaluator's set (for example VLOOKUP, INDEX, OFFSET) are kept. The reviewer cannot re-compute them, so they are listed as open; Excel recalculates them on opening.
 - New rows are added to a listing only when at least half of last year's items, and at least two, match this year's data. Otherwise nothing is added and the reason is noted.
 - Merged-cell layouts are re-merged after an insertion. Charts and pivot tables are not adjusted.
+
+## Master brief 2
+
+The planner pattern count (`ci/planner_patterns.py`: calls of `re`, alternatives inside the patterns, words in lists, in `planner.py` and `rules.py`) may only go down; a test holds it at 362 / 1,413 / 1,305.
+
+| Phase | Capability | Status | Evidence |
+|---|---|---|---|
+| 1a | A formula total counts only when it stands in the files, takes in every line since the last total once, or does to the totals beside it what each line does to its own figures. A formula that cannot be worked out is reported | Done | `genesis/checker.py`; `tests/test_honest_checker.py`; 298 workbooks made earlier give no false alarm |
+| 1b | A cash credit, overdraft, loan or negative balance never stands under cash and cash equivalents without the user's word: it goes under borrowings and the user is asked (Ind AS 7); "yes" moves it. Every finished workbook is looked at, whatever made it | Done | `genesis/cash_class.py`; tests; asked live with the real 7B model on a made-up `.xlsb` |
+| 1c | A fault found by the checker, or a part that is missing, makes any reply Partial, also a greeting or a help turn | Done | `agent/completion.py`; tests |

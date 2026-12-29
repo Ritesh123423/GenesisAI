@@ -16,7 +16,7 @@ from typing import Any
 
 from audit_agent.genesis.evidence import _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, Outline
-from audit_agent.genesis.planner import DOES, PARTS, _bare, _form, _look, _text, left_out
+from audit_agent.genesis.planner import DOES, PARTS, _LITTLE, _bare, _form, _look, _text, left_out
 from audit_agent.workpapers import corrections, looks
 from audit_agent.workpapers.corrections import Change, Figure, Look, Undo, Wording
 
@@ -114,6 +114,7 @@ def _figure_in(text: str) -> tuple[float | None, corrections.Amount | None]:
 def held(data: dict[str, Any], message: str, book: Any, heads: dict[str, list[str]]) -> Said:
     """The answer of the model as far as the message and the workbook bear it out."""
     out = Said(str(data.get("about") or HERE))
+    moved = _to_class(message, " ".join(str(w.get("means") or "") for w in data.get("wishes") or []), book) if len(data.get("wishes") or []) == 1 and data["wishes"][0].get("kind") in ("name", "table", "cell", "other") else None
     said = set(_bare(message))
     typed = {round(a.value, 2) for a in corrections.take(message).amounts}
     words = {idkey(n): n for names in heads.values() for n in names} | {idkey(s): s for s in book.sheetnames}
@@ -134,8 +135,12 @@ def held(data: dict[str, Any], message: str, book: Any, heads: dict[str, list[st
             real = words.get(idkey(old)) or next((words[k] for k in get_close_matches(idkey(old), words, 1, 0.8)), "")
             if real and new and _typed(new, said) and idkey(new) != idkey(real):
                 wish = Look("sheet", "rename", new, [real], words=message.strip()) if real in book.sheetnames else Wording(message.strip(), "text", new, real)
+            elif moved is not None:                                    # "its class should be …": the old word is what the cell says now
+                wish = moved
         elif kind == "undo":
             wish = Undo(message.strip())
+        elif moved is not None:
+            wish = moved
         elif kind == "table":
             wish = Change(message.strip(), str(one["means"]).strip() or str(one["words"]), str(one["words"]).strip())
         if wish is not None:
@@ -150,6 +155,32 @@ def held(data: dict[str, Any], message: str, book: Any, heads: dict[str, list[st
         return out
     out.lost = left_out(message, [], " ".join(spoken))
     return out
+
+
+_MOVES = re.compile(r"\b(?:mov\w*|put|class\w*|reclass\w*|chang\w*|treat\w*|shift\w*|set|should|keep|show\w*|plac\w*)\b", re.I)
+
+
+def _to_class(message: str, means: str, book: Any) -> Figure | None:
+    """"Move X to Y", where Y is what a column of the table says for other rows and X names one row: that one cell gets another word."""
+    if not _MOVES.search(f"{means} {message}"):
+        return None
+    said, found = set(_bare(message)), []
+    for ws in book:
+        if ws.title in _SKIP or ws.sheet_state != "visible" or not (tables := looks.roles(ws)["tables"]):
+            continue
+        top, left, right, last = tables[0][:4]
+        rows = {r: {c: str(v) for c in range(left, right + 1) if isinstance(v := ws.cell(r, c).value, str) and not v.startswith("=")} for r in range(top + 1, last + 1)}
+        for c in range(left, right + 1):
+            held = {r: t[c] for r, t in rows.items() if c in t}
+            classes = [v for v in dict.fromkeys(held.values()) if any(w.isalpha() and len(w) > 2 for w in _bare(v)) and set(_bare(v)) <= said]
+            if not 1 < len(set(held.values())) <= 8 or len(classes) != 1:
+                continue
+            words = {r: {w for k, v in t.items() if k != c for w in _bare(v) if len(w) > 2 and w not in _LITTLE} for r, t in rows.items()}
+            named = [r for r in held if any(sum(w in x for x in words.values()) == 1 for w in words[r] & said - set(_bare(classes[0])))]
+            if len(named) == 1 and held[named[0]] != classes[0]:
+                clues = [w for w in words[named[0]] & said if sum(w in x for x in words.values()) == 1]
+                found.append(Figure(message.strip(), None, sheets=[ws.title], clues=clues, heading=str(ws.cell(top, c).value or "").strip(), text=classes[0]))
+    return found[0] if len(found) == 1 else None
 
 
 def _cell(one: dict[str, Any], message: str, said: set[str], typed: set[float], heads: dict[str, list[str]]) -> Figure | None:

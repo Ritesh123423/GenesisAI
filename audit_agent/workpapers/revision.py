@@ -189,7 +189,7 @@ class Revision:
     @property
     def known(self) -> Known:
         texts = [c.value for ws in self.book for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
-        return Known(list(self.book.sheetnames), corrections.words_of(texts), [p["name"] for p in self.papers])
+        return Known(list(self.book.sheetnames), corrections.words_of(texts), [p["name"] for p in self.papers], corrections.numbered_names(texts))
 
     # -------------------------------------------------------------------------------- running the checks
 
