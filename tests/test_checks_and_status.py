@@ -281,6 +281,19 @@ class Invoices(unittest.TestCase):
         p, = documents.invoice_checks("a.pdf", page(INVOICE.replace("Fifty Only", "Five Only")), self.ALL)
         self.assertTrue(any("in words" in f for f in p.findings))
 
+    def test_a_colon_the_reader_of_scans_took_for_something_else(self):
+        def read(*lines, scanned=True):
+            document = page("\n".join(["TAX INVOICE", "Shree Balaji Enterprises", *lines, "Total 100.00"]))
+            document["sections"].append({"text": lines[0], "source_location": {"kind": "ocr_line" if scanned else "page", "page": 1}})
+            got = documents.read_invoice(document)
+            return got.get("number"), f"{got['date']:%d-%m-%Y}" if got.get("date") else None
+        for odd in ("1", "I", "l", "|", "!", ";"):
+            self.assertEqual(read(f"Invoice No. {odd} SBE/25-26/0417", f"Coimbatore 641021 Date {odd} 14-02-2026"), ("SBE/25-26/0417", "14-02-2026"), odd)
+        self.assertEqual(read("Invoice No : 1", "Date : 14-02-2026"), ("1", "14-02-2026"))
+        self.assertEqual(read("Invoice No 1 Date 14-02-2026", "Due Date 1 16-03-2026"), ("1", "14-02-2026"))      # 1 is the number here
+        self.assertEqual(read("Invoice No. 7", "Date 1 4-02-2026"), ("7", None), "a day torn apart is not guessed")
+        self.assertEqual(read("Invoice No. 1 SBE/25", "Date 1 14-02-2026", scanned=False), ("1", None), "text that was typed stands as it is")
+
     def test_an_agreement_is_not_an_invoice(self):
         self.assertFalse(documents.is_invoice(page(AGREEMENT)))
 

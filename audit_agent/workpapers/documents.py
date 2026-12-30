@@ -420,6 +420,10 @@ def _lines(document: dict[str, Any]) -> list[str]:
     return [x for x in out if x]
 
 
+def _scanned(document: dict[str, Any]) -> bool:
+    return any((s.get("source_location") or {}).get("kind") == "ocr_line" for s in document.get("sections") or [])
+
+
 def is_invoice(document: dict[str, Any]) -> bool:
     text = " ".join(_lines(document))[:6000]
     return bool(re.search(r"\b(?:tax\s+)?invoice\b|\bbill\s+(?:no|of\s+supply)|\bcash\s+memo\b", text, re.I)) and bool(re.search(r"\btotal\b|\bamount\b", text, re.I)) \
@@ -434,6 +438,9 @@ def _last_amount(line: str) -> float | None:
 def read_invoice(document: dict[str, Any]) -> dict[str, Any]:
     """The parts of one invoice as printed: supplier, number, date, items, taxes, total."""
     lines = _lines(document)
+    # The reader of scans takes a colon for a thin letter or a 1 at times: "Date 1 14-02-2026". Only where it stands alone in the
+    # colon's place, and what follows can be nothing but a whole date or a number with letters in it.
+    misread = r"\s+[1Il|!;]\s+" if _scanned(document) else r"(?!)"
     out: dict[str, Any] = {"items": [], "taxes": [], "others": [], "untested": []}
     to = next((i for i, x in enumerate(lines) if re.match(r"^\W*(?:bill(?:ed)?\s+to|buyer|consignee|ship(?:ped)?\s+to|customer|sold\s+to|to\b|m/s)", x, re.I)), len(lines))
     for line in lines[:max(to, 1)]:  # the supplier's name stands above its address and above the buyer
@@ -453,11 +460,11 @@ def read_invoice(document: dict[str, Any]) -> dict[str, Any]:
             out["supplier"], out["header_name"] = signed, out.get("supplier")
     for line in lines:
         if "number" not in out:
-            m = re.search(r"\b(?:invoice|inv|bill)\s*(?:no|number|num|#)(?![a-z])[\s.:=#-]*([A-Za-z0-9][\w/-]*\d[\w/-]*|\d+)", line, re.I)
+            m = re.search(rf"\b(?:invoice|inv|bill)\s*(?:no|number|num|#)(?![a-z])(?:\.*{misread}(?=[\w/-]*[A-Za-z])(?=[\w/-]*\d)|[\s.:=#-]*)" r"([A-Za-z0-9][\w/-]*\d[\w/-]*|\d+)", line, re.I)
             if m:
                 out["number"] = m.group(1)
         if "date" not in out:
-            for m in re.finditer(r"\b(due\s+|order\s+|po\s+|p\.o\.\s*|challan\s+|supply\s+|ack\s+)?(?:invoice\s+|bill\s+|inv\.?\s+)?dated?\b[\s.:=-]*" + _DATE_IN.pattern, line, re.I):
+            for m in re.finditer(r"\b(due\s+|order\s+|po\s+|p\.o\.\s*|challan\s+|supply\s+|ack\s+)?(?:invoice\s+|bill\s+|inv\.?\s+)?dated?\b" rf"(?:{misread}(?=\d\d)|[\s.:=-]*)" + _DATE_IN.pattern, line, re.I):
                 if not m.group(1) and _date(m.group(2)):
                     out["date"] = _date(m.group(2))
                     break
@@ -508,7 +515,7 @@ def read_invoice(document: dict[str, Any]) -> dict[str, Any]:
 def invoice_checks(name: str, document: dict[str, Any], wanted: list[str]) -> list[Procedure]:
     """The parts of an invoice that were asked for, and its arithmetic worked out again."""
     x = read_invoice(document)
-    scanned = any((s.get("source_location") or {}).get("kind") == "ocr_line" for s in document.get("sections") or [])
+    scanned = _scanned(document)
     rows, findings, covers, unable, says = [], [], [], {}, []
     for piece, label, value in (("supplier", "Supplier", x.get("supplier")), ("document_number", "Invoice number", x.get("number")),
                                 ("document_date", "Invoice date", f"{x['date']:%d-%m-%Y}" if x.get("date") else None),
