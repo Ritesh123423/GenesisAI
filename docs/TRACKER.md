@@ -125,7 +125,7 @@ Known limits: two words in common show that a statement is about the subject of 
 | The texts of the sealed requests left the repository. `benchmark/SEALED.md` keeps number, file and SHA-256; `benchmark/sealed.py` asks nothing when a text is missing, added or changed | `benchmark/sealed_requests.local.md` (ignored by git, on this Mac only) |
 
 Tests: `tests/test_tds_directors_and_interest.py` (new), `tests/test_tds.py`, `tests/test_audit_knowledge.py`, `tests/test_sealed_requests.py`. Changed openly: section 194A is no longer "not tested"; the source of the rates is an official one and not a chart; "TDS on salaries" is now a known piece of work and still missing when only PF was done; a firm's note about its own limit is "done with warnings", because it names no law.
-Planner patterns: 362, alternatives 1,413, listed words 1,305, as before. The words for directors and interest stand in `tds_rates.json`, and one topic and eight words were added to `asked.py`; that count does not cover them.
+Planner patterns: 362, alternatives 1,413, listed words 1,305, as before. The words for directors and interest stand in `tds_rates.json`, and one topic and ten words were added to `asked.py`; that count does not cover them.
 
 GitHub: run of `58d0c96` red (no Mac came, Linux stood in: 921 passed, 1 failed, 109 blocked; the one was a test of our own that needs the Mac sandbox and did not say so, now marked). Run of `127eef1` green on a Mac: 1,033 passed, 0 failed, 7 blocked.
 
