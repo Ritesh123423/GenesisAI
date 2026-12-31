@@ -97,6 +97,20 @@ The hold-out set is now used up for blind measuring, because its results have be
 
 Known weak points that remain: two workings by one model can share a misreading, so "confirmed by a second working" is strong evidence and not proof; a chain of dependent rules is planned as separate yes/no tests instead of one calculation per record; a rule that only defines something is tested as if it could be broken; three tables that must be worked through together; long assignments can hit the 15-minute limit in Low Power Mode.
 
+## Answers about standards are backed by content (31 Dec 2026)
+
+| What | Where |
+|---|---|
+| `sourced()` also tells whether content stands behind the answer: at least one statement with its number in brackets that fits the text of the note. The title of a standard is no proof, nor is a clause that is only named. An answer that cites, but has only titles behind it, is COMPLETED_WITH_WARNINGS with the code `title_only_source` | `genesis/knowledge/__init__.py`, `agent/engagement_assistant.py` |
+| A statement with a number must share two telling words with the note. If not, the number is taken out there and the note is listed under "Cited but not supported". An item of one word is read with the line above its list | the same |
+| Every run of numbers is read, however it is written ("[1, 7]", "[1][7]", "[1-3]", "[sources 9]", "(source 1)"), and only the numbers of real sources stay. Code and amounts such as [2,500] are left alone | the same |
+| CARO 2020, clauses 3(i) to 3(xxi), with all sub-clauses, percentages, amounts and time limits, in our own words from the Order of 25 Feb 2020 (Ministry of Corporate Affairs). The copy read is the one before printing in the Gazette, where the number is still blank: S.O. 849(E) is as the user gave it | new `genesis/knowledge/caro_2020.json` |
+
+Tests: `tests/test_audit_knowledge.py`. Two older expectations were changed openly: an answer that cites only the title of SA 570 is no longer plainly COMPLETED, and the made-up answer about the firm's own note now speaks of that note, because an unrelated one loses its number.
+Asked of the real model in new wordings: CARO 3(vii), (iii), (xi), (xx) and title deeds were answered from the clause and COMPLETED; SA 505 came back with `title_only_source`.
+
+Known limits: two words in common show that a statement is about the subject of the note, not that it is right. "What must the auditor say about a default on a bank loan under CARO?" is taken for a loan review, so it gets no sources (it says Partial). "caro ke clause 3(ii) me ... kya report karna hai" was answered with a list of the program's own tools; it now carries a warning, but the answer is of no use.
+
 ## Latest check results (28 Dec 2026)
 
 | Check | Result |

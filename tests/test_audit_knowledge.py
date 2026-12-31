@@ -37,6 +37,21 @@ class Catalogue(unittest.TestCase):
             self.assertIn(e["body"], knowledge.CATALOGUE["audit"]["issuers"])
 
 
+    def test_every_clause_of_caro_has_its_content_and_its_source(self):
+        clauses = {n.called[0]: n for n in knowledge._audit() if n.called[0].startswith("caro ")}
+        self.assertEqual({c for c, note in clauses.items() if note.text}, {f"caro {n}" for n in range(1, 22)})
+        for n in range(1, 22):
+            note = clauses[f"caro {n}"]
+            self.assertEqual((note.authority, note.source), ("method", "MCA notification S.O. 849(E), 25 Feb 2020"), n)
+            self.assertTrue(20 < len(note.text.split()) and len(note.text) <= 900, n)          # the model is shown 900 letters of a note
+        for n, letters in {1: "abcde", 2: "ab", 3: "abcdef", 7: "ab", 9: "abcdef", 10: "ab", 11: "abc", 12: "abc", 14: "ab", 16: "abcd", 20: "ab"}.items():
+            self.assertEqual("".join(x for x in "abcdefg" if f"({x})" in clauses[f"caro {n}"].text), letters, n)
+        for n, facts in {1: ("10%", "registered valuer", "1988"), 2: ("10%", "five crore", "quarterly"), 3: ("ninety days", "2(76)"), 4: ("185", "186"), 5: ("73 to 76",), 6: ("148(1)",), 7: ("six months", "forum"), 8: ("1961",),
+                         10: ("42", "62"), 11: ("143(12)", "ADT-4"), 12: ("1:20", "ten per cent"), 13: ("177", "188"), 15: ("192",), 16: ("45-IA",), 19: ("one year",), 20: ("six months", "135(5)", "135(6)")}.items():
+            for fact in facts:
+                self.assertIn(fact, clauses[f"caro {n}"].text, n)
+
+
 class Search(unittest.TestCase):
     def test_a_subject_finds_its_standard(self):
         for question, want in (("going concern", "SA 570"), ("What is going concern?", "SA 570"), ("going concern kya hota hai", "SA 570"), ("materiality kaise nikalte hain", "SA 320"),
@@ -128,33 +143,87 @@ class ForAnAudit(unittest.TestCase):
 class UnderTheAnswer(unittest.TestCase):
     found = knowledge.passages("going concern")
 
+    dues = knowledge.passages("What must be reported under CARO 3(vii)?")
+    refusal = "**Cited but not supported**"
+
     def test_a_cited_source_is_written_out(self):
         for answer in ("The auditor looks twelve months ahead [1].", "SA 570 deals with it.", "It is so [Source 1]."):
-            text, cited = knowledge.sourced(answer, self.found)
-            self.assertTrue(cited, answer)
+            text, cited, backed = knowledge.sourced(answer, self.found)
+            self.assertEqual((cited, backed), (True, False), answer)       # of a standard the library has only the title
             self.assertIn("[1] SA 570 (Revised): Going Concern", text)
             self.assertNotIn(knowledge.NO_SOURCE, text)
 
     def test_an_answer_without_one_says_so(self):
         for answer in ("Paris.", "Paris [1]."):
-            text, cited = knowledge.sourced(answer, [])
-            self.assertEqual((cited, "[1]" in text), (False, False))
+            text, cited, backed = knowledge.sourced(answer, [])
+            self.assertEqual((cited, backed, "[1]" in text), (False, False, False))
             self.assertIn(knowledge.NO_SOURCE, text)
         self.assertEqual(knowledge.sourced("No source was found. It is Paris.", [])[0].count(knowledge.NO_SOURCE), 1)
 
     def test_a_source_the_model_passed_over_is_named_by_the_program(self):
         for answer in ("It is about the future.", "It is so [7]."):
-            text, cited = knowledge.sourced(answer, self.found)
+            text, cited, _ = knowledge.sourced(answer, self.found)
             self.assertFalse(cited, answer)
             self.assertIn("the answer itself cites none of them", text)
             self.assertIn("SA 570 (Revised): Going Concern", text)
             self.assertNotIn("[7]", text)
 
     def test_a_standard_named_from_memory_is_shown_with_its_real_title(self):
-        text, cited = knowledge.sourced("Fraud is dealt with in SA 230 and SA 299.", [])
+        text, cited, _ = knowledge.sourced("Fraud is dealt with in SA 230 and SA 299.", [])
         self.assertFalse(cited)
         self.assertIn("SA 230: Audit Documentation", text)
         self.assertRegex(text, r"Not in the program's list.*SA 299")
+
+    def test_the_content_of_a_note_backs_an_answer_and_a_title_does_not(self):
+        for answer, want in (("Undisputed statutory dues must be deposited regularly [1].", (True, True)), ("Arrears of undisputed dues are reported. [1] It is a duty.", (True, True)),
+                             ("Clause (vii) of CARO asks whether statutory dues were deposited.", (True, False)), ("See clause (vii) of CARO.", (True, False)),          # named, but no statement carries its number
+                             ("The auditor reports [1]:\n\n- arrears of statutory dues\n- the forum of a dispute", (True, True)), ("It is more than Rs. 5 crore of dues in dispute at a forum [1].", (True, True)),
+                             ("Ask the client.\n\nSources:\n[1] CARO 2020, paragraph 3, clause (vii): Statutory dues", (True, False)),          # the model's own list says nothing
+                             ("Ask the client.\n\n1. [1] CARO 2020, paragraph 3, clause (vii): Statutory dues", (True, False))):
+            text, *flags = knowledge.sourced(answer, self.dues)
+            self.assertEqual(tuple(flags), want, answer)
+            self.assertNotIn(self.refusal, text)
+            self.assertIn("**Sources**\n- [1] CARO 2020, paragraph 3, clause (vii)", text)
+
+    def test_an_item_of_one_word_is_read_with_the_line_above_its_list(self):
+        text, _, backed = knowledge.sourced("The statutory dues are:\n- GST [1]\n- PF [1]\n- Penguins [1]\n\nGST [1].", self.dues)
+        self.assertTrue(backed)
+        self.assertTrue(text.startswith("The statutory dues are:\n- GST [1]\n- PF [1]\n- Penguins\n\nGST.\n"), text[:90])
+
+    def test_a_statement_the_note_says_nothing_about_loses_its_number(self):
+        text, cited, backed = knowledge.sourced("The capital of France is Paris [1].", self.dues)
+        self.assertEqual((cited, backed), (False, False))
+        self.assertTrue(text.startswith("The capital of France is Paris.\n"), text)
+        self.assertIn("- CARO 2020, paragraph 3, clause (vii)", text.split(self.refusal)[1])
+        self.assertNotIn("clause (vii)", text.split(self.refusal)[0])
+        text, cited, backed = knowledge.sourced("Arrears of undisputed dues are reported [1]. The capital of France is Paris [1, 2].", self.dues)     # only there, and only that one
+        self.assertEqual((cited, backed), (True, True))
+        self.assertTrue(text.startswith("Arrears of undisputed dues are reported [1]. The capital of France is Paris [2].\n"), text)
+        self.assertIn("- [1] CARO 2020, paragraph 3, clause (vii)", text.split(self.refusal)[0])
+        self.assertIn("clause (vii)", text.split(self.refusal)[1])
+
+    def test_one_word_in_common_or_small_words_are_not_enough(self):
+        for answer in ("The dues of the club are nice [1].", "It is what they have to do and which was there [1].", "Clause (vii) of CARO is about penguins [1]."):
+            text, cited, backed = knowledge.sourced(answer, self.dues)
+            self.assertEqual((cited, backed, self.refusal in text), (False, False, True), answer)
+
+    def test_a_number_that_stands_for_no_source_goes_however_it_is_written(self):
+        for written, want in (("[1, 7]", "[1]"), ("[7, 1]", "[1]"), ("[1; 7]", "[1]"), ("[1 and 7]", "[1]"), ("[1-3]", "[1]"), ("[1][7]", "[1]"), ("[1], [7]", "[1]"), ("[source 1]", "[1]"), ("[Sources: 1, 7]", "[1]"), ("(source 1)", "[1]"),
+                              ("[ 1 ]", "[1]"), ("[1, 1]", "[1]"), ("[sources 9]", ""), ("[7]", ""), ("[0]", ""), ("[7, 8]", ""), ("[7][8]", ""), ("(sources 7 and 8)", ""), ("[source]", ""), ("[]", "")):
+            text, cited, _ = knowledge.sourced(f"It is so {written}. Read on.", self.found)
+            self.assertTrue(text.startswith(f"It is so {want}. Read on.\n" if want else "It is so. Read on.\n"), (written, text[:60]))
+            self.assertEqual(cited, bool(want), written)
+        self.assertEqual(len(self.found), 1)
+        self.assertTrue(knowledge.sourced("It is so [1, 7, 2].", [*self.found, *self.found])[0].startswith("It is so [1, 2]."))
+
+    def test_a_section_the_note_itself_speaks_of_is_not_doubted(self):
+        text = knowledge.sourced("The amount unspent under section 135 goes to the special account [1].", knowledge.passages("clause (xx) of CARO"))[0]
+        self.assertNotIn("Not in the program's list", text)
+        self.assertIn("SECTION 999", knowledge.sourced("The amount unspent under section 999 goes to the special account [1].", knowledge.passages("clause (xx) of CARO"))[0])
+
+    def test_what_is_no_source_number_stays(self):
+        for answer in ("Write `rows[0]` for the first.", "```\nprint(rows[7])\n```", "The limit is [2,500] rupees.", "- [ ] ask the bank", "It is due in (7) days."):
+            self.assertTrue(knowledge.sourced(answer, self.found)[0].startswith(answer), answer)
 
 
 class InTheChat(Paths, base.PhaseAServer):
@@ -179,7 +248,7 @@ class InTheChat(Paths, base.PhaseAServer):
         final = self.turn_of("What does the auditor do about going concern?")
         self.assertIn("[1] SA 570 (Revised): Going Concern", self.here[-1]["messages"][0]["content"])
         self.assertIn("**Sources**", final["content"])
-        self.assertEqual(final["status"], "COMPLETED")
+        self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", ["title_only_source"]))       # the title of SA 570 is no proof of what it says
         again = self.turn_of("What is materiality?", final["session_id"])          # the next question has sources of its own
         self.assertIn("[1] SA 320", self.here[-1]["messages"][0]["content"])
         self.assertNotIn("SA 570", self.here[-1]["messages"][0]["content"])
@@ -189,6 +258,18 @@ class InTheChat(Paths, base.PhaseAServer):
         self.says = "It is about the future."
         final = self.turn_of("What does the auditor do about going concern?")
         self.assertIn("SA 570 (Revised): Going Concern", final["content"])
+        self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", ["no_source"]))
+
+    def test_a_question_about_a_clause_of_caro_is_answered_from_its_content(self):
+        self.says = "Arrears of undisputed statutory dues outstanding for more than six months are reported, and disputed dues with the forum [1]."
+        for prompt in ("What must be reported under CARO 3(vii)?", "caro 2020 clause 7 me kya report karna hai"):
+            final = self.turn_of(prompt)
+            self.assertIn("more than six months from the date they became payable", self.here[-1]["messages"][0]["content"], prompt)
+            self.assertIn("- [1] CARO 2020, paragraph 3, clause (vii): Statutory dues (MCA notification S.O. 849(E), 25 Feb 2020)", final["content"], prompt)
+            self.assertEqual((final["status"], final["warnings"]), ("COMPLETED", []), prompt)
+        self.says = "The capital of France is Paris [1]."
+        final = self.turn_of("What must be reported under CARO 3(vii)?")
+        self.assertIn("**Cited but not supported**", final["content"])
         self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", ["no_source"]))
 
     def test_a_question_that_could_be_about_a_file_is_answered_when_there_is_none(self):
@@ -212,6 +293,7 @@ class InTheChat(Paths, base.PhaseAServer):
         store.create(title="Petty cash limit", content="Our firm asks about petty cash balances above five thousand.", status="APPROVED")
         policy = gateway.Policy({"outside": True}, {"outside": True})
         policy.save(self.home / "model_policy.json")
+        self.says = "The firm asks about petty cash balances above five thousand [1]."
         final = self.turn_of("What petty cash limit does the firm ask about?")
         self.assertIn("Our firm asks about petty cash", self.here[-1]["messages"][-1]["content"])
         self.assertEqual(self.outside.got, [])

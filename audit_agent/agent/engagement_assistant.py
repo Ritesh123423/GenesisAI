@@ -2040,9 +2040,9 @@ class EngagementAssistantService:
                 for said in prepared.agent.messages:
                     if sources and said.get("content") == user_message:
                         said["content"] = self._bare_question(prepared, prompt)
-            supported = True
+            supported = content_backed = True
             if sources is not None:
-                answer, supported = knowledge.sourced(answer, sources)
+                answer, supported, content_backed = knowledge.sourced(answer, sources)
             by = prepared.agent.client.answered_by
             if by not in ("", "ollama"):
                 answer += f"\n\n_Answered by {by}, the external provider you switched on. Your question was sent to it with names and identity numbers left out, and no file._"
@@ -2073,11 +2073,14 @@ class EngagementAssistantService:
             warnings += [{"code": "document_not_reviewed", "message": f"{row['filename']} was not reviewed.",
                           "evidence_id": row["evidence_id"]} for row in omitted]
             if not supported:
-                warnings.append({"code": "no_source", "evidence_id": None, "message": "The answer does not cite the sources the library holds on this subject." if sources
+                warnings.append({"code": "no_source", "evidence_id": None, "message": "No statement of the answer is supported by the sources the library holds on this subject." if sources
                                  else f"{knowledge.NO_SOURCE} in the program's library for this answer."})
+            elif not content_backed:
+                warnings.append({"code": "title_only_source", "evidence_id": None, "message": "The answer is backed only by the number and title of what it cites. "
+                                 "What it says about the content is the model's general knowledge, so read the standard itself."})
             final_payload = {
                 "content": _scrub(answer, prepared.workspace.parent), "session_id": prepared.session_id,
-                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported else "COMPLETED_WITH_WARNINGS",
+                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported and content_backed else "COMPLETED_WITH_WARNINGS",
                 "evidence_references": references,
                 "context_truncated": shortened or any(row.get("context_truncated") for row in prepared.inventory),
                 "coverage": {"complete": not coverage_rows, "documents": coverage_rows},

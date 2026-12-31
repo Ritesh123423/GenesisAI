@@ -4,9 +4,10 @@
 APPROVED records are used, engagement-scoped ones only in their own engagement. A note may carry a jurisdiction, a
 framework and the dates it is in force; notes that do not apply to the assignment are left out, not merely ranked lower.
 
-``standards_catalogue.json`` holds the numbers and titles of standards and of the law, never their text. ``references`` finds
-the ones that govern a subject; ``passages`` gathers what an answer to a question without files may cite, and ``sourced``
-writes under the answer which of it was really cited.
+``standards_catalogue.json`` holds the numbers and titles of standards and of the law, never their text; ``caro_2020.json`` says in
+our own words what each clause of that Order asks for. ``references`` finds the ones that govern a subject; ``passages`` gathers
+what an answer to a question without files may cite, and ``sourced`` writes under the answer which of it was really cited, takes
+out a number whose note says nothing of the kind, and tells whether the content of a note stands behind the answer or only a title.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from audit_agent.agent.knowledge import telling
+from audit_agent.agent.knowledge import STOPWORDS, telling
 from audit_agent.agent.rag import bm25
 
 CATALOGUE: dict[str, Any] = json.loads((Path(__file__).parent.parent / "standards_catalogue.json").read_text(encoding="utf-8"))
@@ -183,8 +184,10 @@ def _accounting() -> tuple[Note, ...]:
 
 @lru_cache(maxsize=1)
 def _audit() -> tuple[Note, ...]:
-    book = CATALOGUE["audit"]
-    return tuple(Note(f"{e['reference']}: {e['title']}", "", "standard", f"{book['issuers'][e['body']]}; number and title only", f"{e['body']} {e['title']} {e['words']}",
+    book, order = CATALOGUE["audit"], json.loads((Path(__file__).parent / "caro_2020.json").read_text(encoding="utf-8"))
+    says = {f"caro {number}": text for number, text in order["clauses"].items()}
+    return tuple(Note(f"{e['reference']}: {e['title']}", says.get(e["called"], ""), "method" if e["called"] in says else "standard",
+                      order["source"] if e["called"] in says else f"{book['issuers'][e['body']]}; number and title only", f"{e['body']} {e['title']} {e['words']}",
                       book["jurisdiction"], called=(e["called"],)) for e in book["entries"])
 
 
@@ -203,9 +206,9 @@ def _about(question: str, notes: list[Note], limit: int) -> list[Note]:
     """The notes that are really about the question, best first. One word in common ("population", "capital") counts only when it is nearly
     the whole question; two or three words count sooner, and later in a long text than in a title. (Limits set on 18 audit questions and 18 about anything else.)"""
     asked = _roots(" ".join(telling(question)))
-    docs = [_roots(f"{n.topics} {n.topics}" if n.authority == "standard" and not n.text else f"{n.title} {n.title} {n.topics} {n.text}") for n in notes]
+    docs = [_roots(f"{n.topics} {n.topics}" if n.called else f"{n.title} {n.title} {n.topics} {n.text}") for n in notes]      # what has a number is found by its subject
     scores = bm25(" ".join(asked), [" ".join(d) for d in docs])
-    good = [(s, n) for s, n, d in zip(scores, notes, docs) if s >= {0: 1, 1: 0.35, 2: 0.3 if n.text else 0.22}.get(len(set(asked) & set(d)), 0.2 if n.text else 0.14)]
+    good = [(s, n) for s, n, d in zip(scores, notes, docs) if s >= {0: 1, 1: 0.35, 2: 0.22 if n.called else 0.3}.get(len(set(asked) & set(d)), 0.14 if n.called else 0.2)]
     good.sort(key=lambda x: -x[0])
     return [n for s, n in good[:limit] if s >= 0.55 * good[0][0]]
 
@@ -243,32 +246,117 @@ def firm_notes(found: list[Note]) -> str:
     return "\n".join(f"[{i}] {n.title} (note approved by the firm): {n.text[:900]}" for i, n in enumerate(found, 1) if n.authority == "approved")
 
 
-def sourced(answer: str, found: list[Note]) -> tuple[str, bool]:
-    """The answer with its sources written under it, and whether it cites one of them. Whatever the model claims, a number that stands
-    for no source is taken out, and a standard it names from memory is shown with its real title, so a wrong one is seen."""
-    marks = {int(n) for run in re.findall(r"\[(?:sources?\s*)?(\d+(?:\s*[,;&]\s*\d+)*)\]", answer, re.I) for n in re.findall(r"\d+", run)}
-    answer = re.sub(r"\s*\[(?:source\s*)?(\d+)\]", lambda m: m.group(0) if 1 <= int(m.group(1)) <= len(found) else "", answer, flags=re.I).rstrip()
-    names = named(answer)
-    cited = [i for i, n in enumerate(found, 1) if i in marks or set(n.called) & set(names)]
-    lines = [f"[{i}] {found[i - 1].title}" + (f" ({found[i - 1].source})" if found[i - 1].source else "") for i in cited]
+_CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)                      # in code a number in brackets is a place in a list
+_NUMBERS = r"\d+(?:\s*(?:,|;|&|/|-|–|\band\b|\bor\b|\bto\b)\s*(?:sources?\s*)?\d+)*"
+_BRACKET = rf"(?:\[(?!\d{{1,3}}(?:,\d{{3}})+\])\s*(?:sources?\s*:?\s*)?{_NUMBERS}\s*\]|\(\s*sources?\s*:?\s*{_NUMBERS}\s*\)|\[\s*sources?\s*\]|\[\])"
+_BRACKETS = re.compile(rf"([ \t]*){_BRACKET}(?:\s*(?:,|;|&|\band\b)?\s*{_BRACKET})*", re.I)       # "[1][7]" and "[1], [7]" are one run
+_CITED = r"\[\d+(?:, \d+)*\]"                            # how a run is written once it has been read
+_ENDS = re.compile(rf"[.!?।][\"”’)*]*(?:\s*{_CITED})*(?=\s+[^a-z\s]|\s*$)")      # "ahead. [1] The next" belongs together, "ahead. [1] says" does not
+_SHORTENED = frozenset("rs no nos sec secs cl para viz vs dr mr mrs ms co ltd pvt inr approx fig ref art reg a b c d e f g h i j k l m n o p q r s t u v w x y z".split())
+_ITEM = re.compile(r"\s*(?:[-*•–]|\(?[\da-z]{1,4}[.)])\s")
+
+
+def _terms(text: str) -> set[str]:
+    """The words that say something, without the small ones: "dues" and "due" are one."""
+    return {_stem(w) for w in re.findall(r"[^\W_]{2,}", re.sub(_CITED, " ", text).casefold()) if w not in STOPWORDS}
+
+
+def _numbered(answer: str, last: int) -> str:
+    """Every run of source numbers written in one way, "[1, 2]", with only the numbers that stand for a source; a run with none is taken out."""
+    def run(m: re.Match[str]) -> str:
+        numbers: list[int] = []
+        for a, b in re.findall(r"(\d+)(?:\s*(?:-|–|\bto\b)\s*(?:sources?\s*)?(\d+))?", m.group(), re.I):
+            numbers += range(max(int(a), 1), min(int(b), last) + 1) if b else [int(a)]
+        kept = [str(n) for n in dict.fromkeys(numbers) if 1 <= n <= last]
+        return f"{m.group(1)}[{', '.join(kept)}]" if kept else ""
+    return "".join(part if i % 2 else _BRACKETS.sub(run, part) for i, part in enumerate(_CODE.split(answer))).strip()
+
+
+def _statements(answer: str) -> list[tuple[int, int, str, str]]:
+    """Where each statement starts and ends, its text (a line that ends with a colon says what its list says), and of an item the line above its list."""
+    out: list[tuple[int, int, str, str]] = []
+    at, lines, above = 0, answer.splitlines(keepends=True), ""
+    for i, line in enumerate(lines):
+        start = 0
+        if line.strip() and not _ITEM.match(line):
+            above = ""
+        for m in [*_ENDS.finditer(line), None]:
+            if m is not None and line[m.end():].strip() and (_ITEM.fullmatch(line[start:m.start() + 1] + " ")
+                                                             or re.findall(r"[^\W\d_]+$|$", line[:m.start()])[0].casefold() in _SHORTENED):
+                continue                                   # "1. The dues", "Rs. 5 crore", "S.O. 849"
+            end = m.end() if m else len(line)
+            if line[start:end].strip():
+                out.append((at + start, at + end, line[start:end], above))
+            start = end
+        if out and re.sub(rf"{_CITED}|[*_\s]", "", line).endswith(":"):
+            under, above = [], line
+            for later in lines[i + 1:]:
+                if later.strip() and not _ITEM.match(later):
+                    break
+                under.append(later)
+            out[-1] = (*out[-1][:2], out[-1][2] + "".join(under), "")
+        at += len(line)
+    return out
+
+
+def _says_so(text: str, above: str, note: set[str]) -> bool:
+    """Whether a note has at least two words in common with a statement. An item of one word ("- GST [1]") is read with the line above its list."""
+    own = _terms(text)
+    return len(own & note) >= 2 or len(own) == 1 and own <= note and len(_terms(above) & note | own) >= 2
+
+
+def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
+    """The answer with its sources written under it, whether it cites one of them, and whether the content of one stands behind it: a statement
+    with its number that has at least two words in common with the note. Neither the title of a standard nor its mere name does. Whatever the
+    model claims, a number that stands for no source is taken out, so is one whose note says nothing of the kind, and a standard named from
+    memory is shown with its real title."""
+    answer = _numbered(answer, len(found))
+    names, marked, backing = named(answer), set(), set()
+    wrong: dict[int, set[int]] = {}                      # by the place of a run: the numbers that do not belong there
+    has = {i: _terms(n.text) for i, n in enumerate(found, 1) if n.text.strip()}
+    code = [m.span() for m in _CODE.finditer(answer)]
+    for start, end, text, above in _statements(answer):
+        marks = [m for m in re.finditer(_CITED, answer[start:end]) if not any(a <= start + m.start() < b for a, b in code)]
+        listed = re.match(rf"(?:{_ITEM.pattern})?\s*{_CITED}", text)        # a line of the model's own list of sources says nothing
+        only_title = {i for i in has if listed and _terms(text) <= _terms(f"{found[i - 1].title} {found[i - 1].source}")}
+        for m in marks:
+            for i in map(int, re.findall(r"\d+", m.group())):
+                if i not in has or i in only_title:
+                    marked.add(i)
+                elif _says_so(text, above, has[i]):
+                    backing.add(i)
+                else:
+                    wrong.setdefault(start + m.start(), set()).add(i)
+
+    def right(m: re.Match[str]) -> str:
+        kept = [n for n in re.findall(r"\d+", m.group(2)) if int(n) not in wrong.get(m.start(2), ())]
+        return f"{m.group(1)}[{', '.join(kept)}]" if kept else ""
+    answer = re.sub(rf"([ \t]*)({_CITED})", lambda m: right(m) if m.start(2) in wrong else m.group(), answer)
+    refused = {i for numbers in wrong.values() for i in numbers}
+    cited = [i for i, n in enumerate(found, 1) if i in backing or i not in refused and (i in marked or set(n.called) & set(names))]
+    line = {i: f"[{i}] {n.title}" + (f" ({n.source})" if n.source else "") for i, n in enumerate(found, 1)}
     known = {ref: n for n in (*_audit(), *_accounting()) for ref in n.called}
-    covered = {ref for i in cited for ref in found[i - 1].called}
+    covered = {ref for i in {*cited, *refused} for ref in found[i - 1].called}
     others = [known[ref].title for ref in names if ref in known and ref not in covered]
-    unknown = [ref.upper() if " as" not in ref else "Ind AS" + ref[6:] for ref in names if ref not in known]
-    out = answer
+    in_a_note = {ref for n in found for ref in named(n.text)}                     # clause (xx) of CARO itself speaks of section 135
+    unknown = [ref.upper() if " as" not in ref else "Ind AS" + ref[6:] for ref in names if ref not in known and ref not in in_a_note]
+    out = answer.strip()
     if cited:
-        out += "\n\n**Sources**\n" + "\n".join(f"- {line}" for line in lines)
+        out += "\n\n**Sources**\n" + "\n".join(f"- {line[i]}" for i in cited)
         if any(found[i - 1].authority == "standard" for i in cited):
             out += "\n\nThe library holds only the number and title of a standard. What is said about its content is the model's general knowledge, so read the standard itself."
     elif found:                                          # the library has something to say, even when the model does not
-        out += "\n\n**Sources the library holds on this subject** (the answer itself cites none of them)\n" + \
-            "\n".join(f"- {n.title}" + (f" ({n.source})" if n.source else "") for n in found) + \
-            "\n\nThe answer is the model's general knowledge, so check it against them before you rely on it."
+        if rest := [n for i, n in enumerate(found, 1) if i not in refused]:
+            out += "\n\n**Sources the library holds on this subject** (the answer itself cites none of them)\n" + "\n".join(f"- {n.title}" + (f" ({n.source})" if n.source else "") for n in rest)
+        out += "\n\nThe answer is the model's general knowledge, so check it against " + ("them" if rest else "the source") + " before you rely on it."
     else:
         out += ("" if NO_SOURCE.casefold() in answer.casefold() else f"\n\n**{NO_SOURCE}** in the program's library for this answer.") + \
             "\n\nThis is the model's general knowledge, so check it before you rely on it."
+    if refused:
+        out += "\n\n**Cited but not supported** (a statement cited this note, but the note says nothing of the kind, so its number was taken out there)\n" + \
+            "\n".join(f"- {line[i].split('] ', 1)[1]}" for i in sorted(refused))
     if others:
         out += "\n\nAlso named, with the real title so you can see whether it fits: " + "; ".join(dict.fromkeys(others)) + "."
     if unknown:
         out += f"\n\nNot in the program's list of standards, so check that it exists: {', '.join(unknown)}."
-    return out, bool(cited)
+    return out, bool(cited), bool(backing)
