@@ -226,6 +226,34 @@ class UnderTheAnswer(unittest.TestCase):
             self.assertTrue(knowledge.sourced(answer, self.found)[0].startswith(answer), answer)
 
 
+class APrimarySource(unittest.TestCase):
+    """A note that names no Act, standard, rule or notification is somebody's word, and no proof of what the law says."""
+
+    def test_what_names_the_law_is_primary_and_what_does_not_is_not(self):
+        for source, text, authority, primary in (
+                ("Ind AS 37; AS 29 under Indian GAAP", "x", "method", True), ("Income-tax Act 1961, section 194A(3)", "x", "approved", True), ("CBDT notification No. 61/2019", "x", "approved", True),
+                ("MCA notification S.O. 849(E), 25 Feb 2020", "x", "method", True), ("", "Under section 40A(3) of the Income-tax Act a cash payment above the limit is disallowed.", "approved", True),
+                ("https://www.incometaxindia.gov.in/w/section-194a (section 194A)", "x", "approved", True), ("", "Our firm asks about petty cash balances above five thousand.", "approved", False),
+                ("", "Rule 3 of our manual: ask twice.", "approved", False), ("", "Orders above 50,000 need two signatures.", "approved", False), ("https://taxblog.example.com/section-194a-rates-2025", "x", "approved", False),
+                ("https://incometaxindia.gov.in.example.com/section-194A", "x", "approved", False), ("Rate chart of a colleague", "x", "approved", False), ("", "Rates by slab, section 194A for example", "method", False)):
+            self.assertEqual(knowledge.Note("T", text, authority=authority, source=source).primary, primary, (source, text))
+
+    def test_every_clause_of_caro_is(self):
+        notes = [n for n in knowledge._audit() if n.text]
+        self.assertGreaterEqual(len(notes), 21)
+        self.assertEqual([n.title for n in notes if not n.primary], [])
+
+    def test_the_notes_behind_an_answer_are_the_ones_whose_content_says_it(self):
+        found = [knowledge.Note("Petty cash", "The firm asks about petty cash balances above five thousand.", authority="approved"),
+                 knowledge.Note("Dues", "Arrears of undisputed statutory dues outstanding for more than six months are reported.", source="CARO 2020, clause (vii)")]
+        self.assertEqual([n.title for n in knowledge.behind("Petty cash balances above five thousand are asked about [1]. The capital of France is Paris [2].", found)], ["Petty cash"])
+        said, supported, backed = knowledge.sourced("Petty cash balances above five thousand are asked about [1].", found)
+        self.assertEqual((supported, backed), (True, True))
+        self.assertIn("No primary source (an Act, a standard, a rule or a notification) is named for “Petty cash”", said)
+        said, *_ = knowledge.sourced("Arrears of undisputed statutory dues for more than six months are reported [2].", found)
+        self.assertNotIn("No primary source", said)
+
+
 class InTheChat(Paths, base.PhaseAServer):
     allowed = False
 
@@ -298,6 +326,7 @@ class InTheChat(Paths, base.PhaseAServer):
         self.assertIn("Our firm asks about petty cash", self.here[-1]["messages"][-1]["content"])
         self.assertEqual(self.outside.got, [])
         self.assertIn("[1] Petty cash limit", final["content"])
+        self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", ["no_primary_source"]))
         self.turn_of("What does the auditor do about going concern?", final["session_id"])
         self.assertNotIn("Our firm asks", json.dumps(self.outside.got))
 

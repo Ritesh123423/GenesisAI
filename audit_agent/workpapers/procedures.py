@@ -117,6 +117,7 @@ class Procedure:
     covers: tuple = ()             # the pieces of work (asked.TOPICS) this really carries out
     unable: dict[str, str] = field(default_factory=dict)    # pieces it could not carry out on this listing, and why
     basis: str = ""                # the rule, law or method the figures rest on
+    limits: list[str] = field(default_factory=list)   # what of that rule or law is not confirmed: shown on the paper as a limitation
     only_if_asked: bool = False    # a check of its own subject, left out of a working paper that does not ask for it
     clear: str = ""                # what to say when it found nothing wrong
     answer: str = ""               # a result that is not a matter to follow up ("the debits and credits agree")
@@ -125,6 +126,12 @@ class Procedure:
 
     def __post_init__(self) -> None:
         self.covers = tuple(self.covers) or _COVERS.get(self.kind, ())
+
+    @property
+    def about(self) -> str:
+        """The words that name what this was performed on: its listing, and what the rows of the result stand for."""
+        at = self.columns.index("What for") if "What for" in self.columns else None
+        return " ".join([self.title, self.source, *dict.fromkeys(str(r[at]) for r in self.rows if at is not None and len(r) > at)])
 
     def __repr__(self) -> str:
         return f"Procedure({self.kind}: {self.title}; {len(self.rows)} rows; {len(self.findings)} findings)"

@@ -1,7 +1,8 @@
 """TDS deducted against the rate and the limit of the law, party by party, without the model.
 
 All parties are made up. The expected figures were worked out by hand from the rows written here and the rates of the sections (194C 1% and 2%,
-194H 2%, 194I 2% and 10%, 194J 2% and 10%, 194Q 0.1% on the part above fifty lakh), not with the program."""
+194H 2%, 194I 2% and 10%, 194J 2% and 10%, 194Q 0.1% on the part above fifty lakh), not with the program. Payments to directors, interest,
+the sources of the law and what follows from a shortfall are in test_tds_directors_and_interest.py."""
 
 import io
 import json
@@ -187,8 +188,8 @@ class ReadingTheFile(unittest.TestCase):
         heads = ["Date", "Name of deductee", "PAN", "Section", "Nature", "Amount paid/credited", "Rate of TDS (%)", "TDS deducted"]
         found, lines = check([[D(2025, 5, 5), "Mehta", COMPANY, "194C", "Audit fees", 80000, 2, 1600], [D(2025, 5, 6), "Rao", PERSON, "194J", "Fees", 80000, 2, 1600], [D(2025, 5, 7), "Shah", "ABCPS9999K", "194 J (b)", "Fees", 80000, 10, 8000],
                               [D(2025, 5, 8), "Bank of Pune", COMPANY, "194A", "Interest", 90000, 10, 9000], [D(2025, 5, 9), "Joshi", PERSON, "194IB", "Rent of flat", 90000, 2, 1800]], heads=heads)
-        self.assertEqual({k: v["section"] for k, v in lines.items()}, {"Mehta": "194C", "Rao": "194J", "Shah": "194J(b)"})
-        self.assertIn("section 194A 90,000.00", found.basis)
+        self.assertEqual({k: v["section"] for k, v in lines.items()}, {"Mehta": "194C", "Rao": "194J", "Shah": "194J(b)", "Bank of Pune": "194A"})
+        self.assertRegex(lines["Bank of Pune"]["result"], "^No tax due, deducted all the same; no tax is deducted on interest paid to a bank")
         self.assertIn("section 194IB 90,000.00", found.basis)
         self.assertTrue(any(re.match(r"Section to check, Mehta: section 194C is used, while “Audit fees” points to 194J\(b\) \(10%\); TDS would then be 8,000.00 against 1,600.00", f) for f in found.findings), found.findings)
         self.assertTrue(any(f.startswith("To confirm, Rao (194J") and "10% for professional services or 2% for technical services" in f for f in found.findings), found.findings)
@@ -262,13 +263,11 @@ class TheLaw(unittest.TestCase):
     def test_every_figure_of_the_law_is_in_the_data_file_with_its_source(self):
         held = json.loads(tds.RATES.read_text(encoding="utf-8"))
         kinds = {h["key"] for h in held["heads"]}
-        self.assertEqual({h["section"][:4] for h in held["heads"]}, {"194C", "194H", "194I", "194J", "194Q"})
+        self.assertEqual({h["section"][:4] for h in held["heads"]}, {"192", "194A", "194C", "194H", "194I", "194J", "194Q"})
         for period in held["periods"]:
-            source = held["sources"][period["source"]]
-            self.assertTrue(source["title"] and source["by"] and source["url"].startswith("https://") and source["read_on"], period["year"])
             self.assertEqual(set(period["heads"]), kinds, period["year"])
         code = re.sub(r'""".*?"""|#.*', "", Path(tds.__file__).read_text(encoding="utf-8"), flags=re.S)
-        for figure in ("30000", "50000", "100000", "240000", "5000000", "15000", "20000", "194C", "194H", "194I", "194J", "0.1,", "206AA"):
+        for figure in ("30000", "50000", "100000", "240000", "5000000", "15000", "20000", "194A", "194C", "194H", "194I", "194J", "0.1,", "206AA", "40(a)", "201(1A)", "3CD", "3(vii)"):
             self.assertNotIn(figure, code, "a rate, limit or section of the law is written in the code")
 
 
@@ -296,8 +295,9 @@ class InAFullReview(unittest.TestCase):
     def test_a_sheet_of_its_own(self):
         found = self.review(expenses=[["Asha Traders Pvt Ltd"], ["Expenses for the year ended 31 March 2026"], HEADS, *self.ROWS])
         sheet = self.said(found, "TDS")
-        for words in ("Mehta Consultants", "Short: 6,400.00", "Nita Shah", "Missing", "Below the limit", "Electricity 7,000.00", "blog.tdsman.com"):
+        for words in ("Mehta Consultants", "Short: 6,400.00", "Nita Shah", "Missing", "Below the limit", "Electricity 7,000.00", "Finance Act 2025 (No. 7 of 2025)", "https://www.incometaxindia.gov.in/w/section-194j-29", "Limitation: The official pages"):
             self.assertIn(words, sheet)
+        self.assertNotIn("blog", sheet)
         self.assertIn("TDS", self.said(found, "Index"))
         self.assertIn("Mehta Consultants", full_review.reply(found))
         self.assertFalse([g for g in found.gaps if g.what == "TDS"])

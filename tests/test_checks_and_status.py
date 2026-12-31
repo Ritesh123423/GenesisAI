@@ -185,7 +185,12 @@ class WhatIsAsked(unittest.TestCase):
         self.assertNotIn("bank_reconciliation", asked.keys("Look at the bank statement, do not do a reconciliation"))
 
     def test_work_outside_the_known_pieces_is_noticed(self):
-        self.assertTrue(asked.unrecognised("Check the PF and also check the TDS on salaries"))
+        self.assertTrue(asked.unrecognised("Check the PF and also check the gratuity on salaries"))
+        request = "Check the PF and also check the TDS on salaries"            # TDS is a known piece since it has a check of its own: still missing while only PF was done
+        self.assertEqual(asked.keys(request), ["pf", "tds"])
+        work = completion.Work(request=request)
+        work.did(["pf"], "PF")
+        self.assertEqual(completion.missing(work), ["tax deducted at source (TDS)"])
         self.assertTrue(asked.unrecognised("Does it tally? Then compute the debtor days"))
         self.assertFalse(asked.unrecognised("Check the PF and ESI and list the employees where it is wrong", "employee salary register"))
 

@@ -179,6 +179,8 @@ class Book:
         self.text(p.title, bold=True)
         if getattr(p, "basis", ""):
             self.text(f"Basis: {p.basis}")
+        for text in getattr(p, "limits", ()):
+            self.text(f"Limitation: {text}")
         rows = [[None if isinstance(v, float) and v != v else v for v in r] for r in p.rows]
         first, last = self.table(p.columns, rows, money_columns=p.money_columns,
                                  widths=[60] + [18] * (len(p.columns) - 1))

@@ -205,6 +205,8 @@ def _procedure(page: _Page, p: Procedure, sources: Sources, placed: Placed) -> N
         page.line(f"Not done: {why}.", colour="9C2A10")
     if p.basis:
         page.line(f"How it was worked out: {p.basis}", colour="5B6470")
+    for text in p.limits:
+        page.line(f"Limitation: {text}", colour="9C2A10")
     width = len(p.columns)
     if p.rows:
         flag = p.columns.index("Flag") if "Flag" in p.columns else None

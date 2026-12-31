@@ -26,6 +26,10 @@ from audit_agent.agent.rag import bm25
 
 CATALOGUE: dict[str, Any] = json.loads((Path(__file__).parent.parent / "standards_catalogue.json").read_text(encoding="utf-8"))
 NO_SOURCE = "No source was found"
+_WEB = re.compile(r"(?:https?://|www\.)\S+", re.I)
+_OFFICIAL = re.compile(r"^(?:https?://)?(?:[\w-]+\.)*(?:gov\.in|nic\.in|gov\.np|icai\.org|ifrs\.org|rbi\.org\.in)(?:[/:]|$)", re.I)
+_PROVISION = re.compile(r"\b(?:sections?|sec\.?|u/s|rules?|regulations?|articles?)\s*(?:no\.?\s*)?\d|\b(?:notifications?|circulars?)\s*(?:no\.?\s*)?[\w.\s/()-]{0,20}?\d", re.I)
+_LAWMAKER = re.compile(r"\bAct\b|\bRules\b|\bRegulations\b|\bCode\b|\b(?:CBDT|CBIC|MCA|SEBI|RBI|ICAI|NFRA)\b|(?i:\bsections?\s*\d{2,3}[A-Z]{1,2}\b)")      # "rule 3 of our manual" is none
 
 
 @dataclass
@@ -45,6 +49,13 @@ class Note:
     rules: dict[str, str] = field(default_factory=dict)
     cautions: list[dict[str, str]] = field(default_factory=list)
     called: tuple[str, ...] = ()       # of a standard: its numbers, as ``named`` writes them
+
+    @property
+    def primary(self) -> bool:
+        """Whether the note says which Act, standard, rule, notification or circular it comes from. Without it, or with a page of somebody's
+        on the web, it is somebody's word: useful, but no proof."""
+        said = _WEB.sub(lambda m: m.group() if _OFFICIAL.search(m.group()) else " ", f"{self.source} | {self.text if self.authority == 'approved' else ''}")
+        return bool(named(said) or _PROVISION.search(said) and _LAWMAKER.search(said))
 
     def shown(self) -> str:
         return f"- {self.title}{f' ({self.source})' if self.source else ''}: {self.text}"
@@ -305,14 +316,12 @@ def _says_so(text: str, above: str, note: set[str]) -> bool:
     return len(own & note) >= 2 or len(own) == 1 and own <= note and len(_terms(above) & note | own) >= 2
 
 
-def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
-    """The answer with its sources written under it, whether it cites one of them, and whether the content of one stands behind it: a statement
-    with its number that has at least two words in common with the note. Neither the title of a standard nor its mere name does. Whatever the
-    model claims, a number that stands for no source is taken out, so is one whose note says nothing of the kind, and a standard named from
-    memory is shown with its real title."""
+def _weighed(answer: str, found: list[Note]) -> tuple[str, set[int], set[int], dict[int, set[int]]]:
+    """The answer with its numbers written in one way, the sources it merely cites, those whose content stands behind a statement, and by the
+    place of a run the numbers that do not belong there."""
     answer = _numbered(answer, len(found))
-    names, marked, backing = named(answer), set(), set()
-    wrong: dict[int, set[int]] = {}                      # by the place of a run: the numbers that do not belong there
+    marked, backing = set(), set()
+    wrong: dict[int, set[int]] = {}
     has = {i: _terms(n.text) for i, n in enumerate(found, 1) if n.text.strip()}
     code = [m.span() for m in _CODE.finditer(answer)]
     for start, end, text, above in _statements(answer):
@@ -327,6 +336,21 @@ def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
                     backing.add(i)
                 else:
                     wrong.setdefault(start + m.start(), set()).add(i)
+    return answer, marked, backing, wrong
+
+
+def behind(answer: str, found: list[Note]) -> list[Note]:
+    """The notes whose content stands behind a statement of the answer. Only one with a primary source makes the answer completed work."""
+    return [found[i - 1] for i in sorted(_weighed(answer, found)[2])]
+
+
+def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
+    """The answer with its sources written under it, whether it cites one of them, and whether the content of one stands behind it: a statement
+    with its number that has at least two words in common with the note. Neither the title of a standard nor its mere name does. Whatever the
+    model claims, a number that stands for no source is taken out, so is one whose note says nothing of the kind, and a standard named from
+    memory is shown with its real title."""
+    answer, marked, backing, wrong = _weighed(answer, found)
+    names = named(answer)
 
     def right(m: re.Match[str]) -> str:
         kept = [n for n in re.findall(r"\d+", m.group(2)) if int(n) not in wrong.get(m.start(2), ())]
@@ -345,6 +369,8 @@ def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
         out += "\n\n**Sources**\n" + "\n".join(f"- {line[i]}" for i in cited)
         if any(found[i - 1].authority == "standard" for i in cited):
             out += "\n\nThe library holds only the number and title of a standard. What is said about its content is the model's general knowledge, so read the standard itself."
+        if bare := [found[i - 1].title for i in cited if i in backing and not found[i - 1].primary]:
+            out += f"\n\nNo primary source (an Act, a standard, a rule or a notification) is named for {', '.join(f'“{t}”' for t in bare)}, so compare it with one before you rely on it."
     elif found:                                          # the library has something to say, even when the model does not
         if rest := [n for i, n in enumerate(found, 1) if i not in refused]:
             out += "\n\n**Sources the library holds on this subject** (the answer itself cites none of them)\n" + "\n".join(f"- {n.title}" + (f" ({n.source})" if n.source else "") for n in rest)

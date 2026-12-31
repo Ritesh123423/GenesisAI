@@ -157,7 +157,7 @@ def _printed(found: list[Any]) -> str:
     def value(v: Any) -> Any:
         return round(float(v), 4) if _figure(v) else None if isinstance(v, float) else str(v) if v is not None else None
     return repr([(p.title, p.columns, [[*map(value, r), getattr(r, "src", "")] for r in p.rows], [[*map(value, r)] for r in p.exceptions], [str(f) for f in p.findings],
-                  p.answer, p.clear, p.basis, sorted((k, str(w)) for k, w in p.unable.items())) for p in found])
+                  p.answer, p.clear, p.basis, p.limits, sorted((k, str(w)) for k, w in p.unable.items())) for p in found])
 
 
 def sheet_of(key: str) -> str:
@@ -795,13 +795,13 @@ class Revision:
                 matters += len(fresh_ones) + len(lost_ones)
                 for text in fresh_ones:
                     self._line(words, "New matter to follow up", self._now_called(sheet_of(key)), None, text)
-                    told.append(f"new matter: {full_review._short(text, 200)}")
+                    told.append(f"new matter: {full_review._short(text)}")
                 for text in lost_ones:
                     self._line(words, "No longer a matter to follow up", self._now_called(sheet_of(key)), text, None)
-                    told.append(f"no longer a matter: {full_review._short(text, 200)}")
+                    told.append(f"no longer a matter: {full_review._short(text)}")
                 for a, b in reworded:
                     self._line(words, "Matter with new figures", self._now_called(sheet_of(key)), a, b)
-                    told.append(f"now reads: {full_review._short(b, 200)}")
+                    told.append(f"now reads: {full_review._short(b)}")
             if key in before.groups:
                 count = f"{cells} figure{'s' if cells != 1 else ''} worked out again" if cells else "the same result apart from the corrected figure" if not told else ""
                 said.append(f"- {self._now_called(sheet_of(key))}: " + "; ".join(x for x in (count, *told[:4], f"and {len(told) - 4} more" if len(told) > 4 else "") if x))

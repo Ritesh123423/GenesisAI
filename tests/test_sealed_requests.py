@@ -1,12 +1,16 @@
-"""The sealed requests stay sealed: no request, and no longer piece of one, stands in the application, and the answers come from the files alone."""
+"""The sealed requests stay sealed: no request, and no longer piece of one, stands in the repository, the runner does not ask a text that was
+changed, and the answers come from the files alone. What needs the texts is Blocked where they are not (they are on one computer only)."""
 
+import hashlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 
@@ -15,25 +19,81 @@ sys.path[:0] = [str(ROOT / "benchmark"), str(ROOT)]
 import sealed  # noqa: E402
 import sealed_files  # noqa: E402
 
-PIECE = 7        # so many words in a row from one request are no chance
+PIECE = 7        # so many words in a row from one request are no chance in the application
+ELSEWHERE = 9    # and so many in any other file: the headings of a made-up register can stand in the same order in two places
 
 
 def _words(text):
     return re.findall(r"[^\W_]+[\u0900-\u097f]*", text.casefold())
 
 
+def _kept_by_git():
+    """The files git keeps or would keep."""
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, check=True).stdout.decode()
+    return [ROOT / name for name in out.split("\0") if name and (ROOT / name).is_file()]
+
+
+class TheSeals(unittest.TestCase):
+    """With requests made up for this test."""
+    TEXTS = {1: "count the red boxes", 2: "and the blue ones | too", 3: "लाल डिब्बे गिनो"}
+
+    def write(self, texts=None, sealed_as=None):
+        folder = Path(tempfile.mkdtemp())
+        page, local = folder / "SEALED.md", folder / "texts.md"
+        page.write_text("| No. | File | SHA-256 of the request |\n|---|---|---|\n" + "".join(f"| {n} | boxes.xlsx | {hashlib.sha256(q.encode()).hexdigest()} |\n" for n, q in (sealed_as or self.TEXTS).items()), encoding="utf-8")
+        if texts is not None:
+            local.write_text("| No. | Request |\n|---|---|\n" + "".join(f"| {n} | {q} |\n" for n, q in texts), encoding="utf-8")
+        return page, local
+
+    def test_the_texts_come_back_when_they_are_the_sealed_ones(self):
+        self.assertEqual(sealed.requests(*self.write(self.TEXTS.items())), [(n, "boxes.xlsx", q) for n, q in self.TEXTS.items()])
+
+    def test_a_changed_missing_or_added_request_is_refused(self):
+        rows = list(self.TEXTS.items())
+        for texts, why in ((None, "not on this computer"), ([(1, "count the red boxes."), *rows[1:]], "request 1 is not"), ([(1, "Count the red boxes"), rows[1], (3, "x")], "request 1, 3 is not"), (rows[:2], "does not hold the 3 requests"),
+                           ([*rows, (4, "one more")], "does not hold the 3 requests"), ([*rows, rows[0]], "each once"), ([(1, rows[1][1]), (2, rows[0][1]), rows[2]], "request 1, 2 is not")):
+            with self.assertRaisesRegex(sealed.SealBroken, why):
+                sealed.requests(*self.write(texts))
+        page, local = self.write(rows)
+        page.write_text("nothing", encoding="utf-8")
+        with self.assertRaises(sealed.SealBroken):
+            sealed.requests(page, local)
+
+    def test_the_runner_stops_before_it_does_anything(self):
+        page, local = self.write([(1, "something else"), *list(self.TEXTS.items())[1:]])
+        out = Path(tempfile.mkdtemp()) / "out"
+        code = f"import sys; sys.path[:0]=[{str(ROOT / 'benchmark')!r}]; import sealed; sealed.requests.__defaults__ = tuple(map(sealed.Path, {[str(page), str(local)]!r})); sys.argv = ['sealed.py', '--only', '2', '--out', {str(out)!r}]; sealed.main()"
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Not run: the text of request 1 is not the one that was sealed.", done.stderr)
+        self.assertFalse(out.exists())
+
+    def test_the_repository_holds_numbers_files_and_hashes_only(self):
+        self.assertEqual([n for n, _, _ in sealed.seals()], list(range(1, 26)))
+        rows = [line for line in sealed.SEALS.read_text(encoding="utf-8").splitlines() if re.match(r"\| \d", line)]
+        self.assertEqual(len(rows), 25)
+        for row in rows:
+            self.assertRegex(row, r"^\| \d+ \| (?:[a-z0-9_]+\.(?:xlsx|csv)|↳) \| [0-9a-f]{64} \|$")
+        name = str(sealed.TEXTS.relative_to(ROOT))
+        self.assertIn(f"/{name}", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+        self.assertNotIn(sealed.TEXTS, _kept_by_git())
+
+
 class Sealed(unittest.TestCase):
-    def test_no_request_and_no_longer_piece_of_one_stands_in_the_application(self):
+    @pytest.mark.needs("file:benchmark/sealed_requests.local.md")
+    def test_no_request_and_no_longer_piece_of_one_stands_in_the_repository(self):
         asked = sealed.requests()
         self.assertEqual([n for n, _, _ in asked], list(range(1, 26)))
         held = {str(p.relative_to(ROOT)): " " + " ".join(_words(p.read_text(encoding="utf-8", errors="ignore"))) + " "
-                for p in (ROOT / "audit_agent").rglob("*") if p.is_file() and p.suffix in (".py", ".md", ".json", ".js", ".html", ".css", ".txt", ".yml", ".yaml", ".sql", ".csv")}
+                for p in _kept_by_git() if "vendor" not in p.parts and p.suffix in (".py", ".md", ".json", ".js", ".html", ".css", ".txt", ".yml", ".yaml", ".sql", ".csv")}
         self.assertGreater(len(held), 50)
         found = []
         for number, _, request in asked:
             words = _words(request)
-            pieces = [" ".join(words[n:n + PIECE]) for n in range(max(1, len(words) - PIECE + 1))]
-            found += [(number, piece, name) for name, text in held.items() for piece in pieces if f" {piece} " in text]
+            for name, text in held.items():
+                size = PIECE if name.startswith("audit_agent/") else ELSEWHERE
+                pieces = [" ".join(words[n:n + size]) for n in range(max(1, len(words) - size + 1))]
+                found += [(number, piece, name) for piece in pieces if f" {piece} " in text]
         self.assertEqual(found, [])
 
     def test_no_name_of_the_files_stands_in_the_application(self):
@@ -44,7 +104,7 @@ class Sealed(unittest.TestCase):
     def test_every_request_has_a_file_and_an_answer(self):
         folder = Path(tempfile.mkdtemp())
         sealed_files.make(folder)
-        self.assertEqual({f for _, f, _ in sealed.requests() if f != "↳"}, {p.name for p in folder.iterdir()})
+        self.assertEqual({f for _, f, _ in sealed.seals() if f != "↳"}, {p.name for p in folder.iterdir()})
         right = sealed_files.right()
         self.assertEqual(set(right), set(range(1, 26)))
         for number, want in right.items():

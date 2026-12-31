@@ -22,7 +22,7 @@ from .readers import Inputs
 GENERAL = {"totals", "cut_off", "missing_numbers", "negative_balances"}
 INVOICE = {"supplier", "document_number", "document_date", "document_total", "invoice_arithmetic"}
 RATIOS = {f"ratio:{name}" for name in asked.RATIOS}
-PIECES = GENERAL | INVOICE | RATIOS | {"contents", "tally", "wrong_side", "depreciation", "pf", "esi", "prof_tax", "net_pay", "paid_twice", "cash_limit",
+PIECES = GENERAL | INVOICE | RATIOS | {"contents", "tally", "wrong_side", "depreciation", "pf", "esi", "prof_tax", "tds", "net_pay", "paid_twice", "cash_limit",
                     "credit_available", "credit_blocked", "tax_rate"}
 _PAPER = re.compile(r"\bwork(?:ing)?\s*-?\s*pap\w*\b|\bwp\b|\bschedule\b(?!\s*(?:ii|2))|\blead\s+sheet\b", re.I)
 
@@ -50,7 +50,7 @@ def complete(request: str, planned: list[Procedure], names: list[str] | tuple[st
     settled = {k for p in planned for k in (*p.covers, *p.unable)}
     if not wanted or not wanted <= settled or _PAPER.search(request) and wanted <= GENERAL:
         return False
-    return not asked.unrecognised(request, " ".join([*names, *(f"{p.title} {p.source}" for p in planned)]))
+    return not asked.unrecognised(request, " ".join([*names, *(p.about for p in planned)]))
 
 
 _KINDS = {"payslip": "payroll", "gst_return": "GST return", "unknown": "", "unidentified": "", "tabular_data": "", "spreadsheet": ""}
@@ -179,5 +179,6 @@ def reply(planned: list[Procedure], most: int = 40) -> str:
             lines.append(p.clear or "Nothing wrong was found.")
         if p.basis:
             lines.append(f"\n_How it was worked out: {p.basis}_")
+        lines += [f"\n_Limitation: {text}_" for text in p.limits]
         parts.append("\n".join(lines))
     return "\n\n".join(parts)

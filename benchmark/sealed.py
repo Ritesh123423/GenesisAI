@@ -1,13 +1,15 @@
-"""Ask the requests of SEALED.md of the application with the real local model, once each, and score the answers.
+"""Ask the sealed requests of the application with the real local model, once each, and score the answers.
 
     .venv/bin/python benchmark/sealed.py [--only 3,7] [--out DIR]
 
-Nothing in the application may be changed because of what comes out here; see SEALED.md.
+The texts stand in sealed_requests.local.md, on this computer only. SEALED.md holds the SHA-256 of each, and nothing is asked when one of them is
+missing or was changed. Nothing in the application may be changed because of what comes out here; see SEALED.md.
 """
 from __future__ import annotations
 
 import argparse
 import colorsys
+import hashlib
 import json
 import os
 import re
@@ -23,13 +25,36 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import sealed_files  # noqa: E402
 
+SEALS, TEXTS = HERE / "SEALED.md", HERE / "sealed_requests.local.md"
 SKIP = ("Checks", "Revision log")
 HUES = {"green": (70, 170), "blue": (185, 265)}
 
 
-def requests() -> list[tuple[int, str, str]]:
-    found = re.findall(r"^\| (\d+) \| ([^|]+) \| ([^|]+) \|$", (HERE / "SEALED.md").read_text(encoding="utf-8"), re.M)
-    return [(int(n), f.strip(), q.strip()) for n, f, q in found]
+class SealBroken(Exception):
+    """The texts are not the ones that were sealed, so a score would mean nothing."""
+
+
+def seals(page: Path = SEALS) -> list[tuple[int, str, str]]:
+    """What the repository holds: number, file and SHA-256 of each request."""
+    found = re.findall(r"^\| (\d+) \| ([^|]+) \| ([0-9a-f]{64}) \|$", page.read_text(encoding="utf-8"), re.M)
+    if not found:
+        raise SealBroken(f"{page.name} holds no SHA-256 of any request")
+    return [(int(n), f.strip(), sha) for n, f, sha in found]
+
+
+def requests(page: Path = SEALS, local: Path = TEXTS) -> list[tuple[int, str, str]]:
+    """Number, file and text of every request. All of them must be the sealed ones, also when only some are to be asked."""
+    if not local.is_file():
+        raise SealBroken(f"the texts of the requests are not on this computer ({local})")
+    sealed, held = seals(page), re.findall(r"^\| (\d+) \| (.+) \|$", local.read_text(encoding="utf-8"), re.M)
+    texts = {int(n): q.strip() for n, q in held}
+    numbers = [n for n, _, _ in sealed]
+    if sorted(int(n) for n, _ in held) != sorted(numbers) or len(set(numbers)) != len(numbers):
+        raise SealBroken(f"{local.name} does not hold the {len(numbers)} requests of {page.name}, each once")
+    changed = [n for n, _, sha in sealed if hashlib.sha256(texts[n].encode()).hexdigest() != sha]
+    if changed:
+        raise SealBroken(f"the text of request {', '.join(map(str, changed))} is not the one that was sealed")
+    return [(n, f, texts[n]) for n, f, _ in sealed]
 
 
 def _text(v: Any) -> str:
@@ -106,11 +131,15 @@ def judge(book: Any, reply: str, want: dict[str, Any]) -> tuple[str, str]:
 
 
 def main() -> None:
-    import run
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default=str(HERE / "results" / "sealed"))
     a = ap.parse_args()
+    try:
+        asked = requests()
+    except SealBroken as why:
+        raise SystemExit(f"Not run: {why}.") from None
+    import run
     only = {int(n) for n in a.only.split(",") if n}
     out, files, right = Path(a.out), HERE / "generated" / "sealed", sealed_files.right()
     out.mkdir(parents=True, exist_ok=True)
@@ -118,7 +147,7 @@ def main() -> None:
     app = run.App()
     ids: dict[str, str] = {}
     session, score, false, began = None, {"fully right": 0, "partly right": 0, "wrong": 0}, [], time.time()
-    for number, file, request in requests():
+    for number, file, request in asked:
         if only and number not in only:
             continue
         start, last = time.time(), {}

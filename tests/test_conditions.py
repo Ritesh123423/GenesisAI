@@ -103,11 +103,8 @@ class TheDaysLimitTheRows(OnMadeUpFiles):
         self.assertIn("3 rows", " ".join(whole.remarks))
 
     def test_an_event_the_file_has_no_date_for_is_not_answered_with_another_date(self):
-        _, whole, frames = self.planned("passes approved after 31.03.2026")
+        _, whole, _ = self.planned("passes approved after 31.03.2026")
         self.assertEqual(whole.sheets[0].only, "")
-        lost = when.kept(self.made(whole, frames), whole, END, frames)
-        self.assertEqual(len(lost), 1)
-        self.assertIn("“after 31.03.2026” was not applied", lost[0])
 
     def test_a_follow_up_changes_the_days(self):
         self.assertEqual(when.follow(["passes after 31.03.2026"], "only till 30 April 2026", END), ["passes after 31.03.2026", "only till 30 April 2026"])
@@ -125,6 +122,12 @@ class TheFinishedRowsAreHeldAgainstTheDays(OnMadeUpFiles):
         bad = self.made(whole, frames)
         self.assertEqual(len(bad.table), 5)
         self.assertIn("the condition “after 31.03.2026” was not applied", " ".join(checker.refused(bad, whole, END, frames, [])))
+
+    def test_a_day_of_an_event_the_file_has_no_date_for_is_named_as_lost(self):
+        _, whole, frames = self.planned("passes approved after 31.03.2026")
+        lost = when.kept(self.made(whole, frames), whole, END, frames)
+        self.assertEqual(len(lost), 1)
+        self.assertIn("“after 31.03.2026” was not applied", lost[0])
 
     def test_a_day_that_is_marked_and_not_filtered_is_kept(self):
         _, whole, frames = self.planned("mark each pass that is after 31.03.2026", columns=[Column("Gate Pass", "copy", "Gate Pass"), Column("After year end", "work out", "", "Yes if Out On > 31-03-2026 otherwise No")])

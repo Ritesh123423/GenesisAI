@@ -75,3 +75,6 @@ node_modules/
 # Benchmark: made-up files and raw results; only the scripts and the report are kept
 /benchmark/generated/
 /benchmark/results/
+
+# The texts of the sealed requests stay on this computer; the repository holds their SHA-256
+/benchmark/sealed_requests.local.md

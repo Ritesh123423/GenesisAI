@@ -1559,12 +1559,16 @@ class EngagementAssistantService:
 
     @staticmethod
     def _declare(prepared: PreparedTurn, outcome: Any) -> None:
-        """What the procedures of an outcome really carried out, and what they could not."""
-        prepared.work.known += " " + " ".join([*(row["filename"] for row in prepared.inventory), *(f"{p.title} {p.source}" for p in outcome.procedures)])
+        """What the procedures of an outcome really carried out, and what they could not. A piece that was carried out in part is not finished."""
+        from audit_agent.workpapers.procedures import Absent
+
+        prepared.work.known += " " + " ".join([*(row["filename"] for row in prepared.inventory), *(p.about for p in outcome.procedures)])
         for p in outcome.procedures:
             prepared.work.did(p.covers, p.title)
         for p in outcome.procedures:
             prepared.work.could_not(p.unable, everywhere=p.kind == "invoice")
+            if p.kind != "invoice":
+                prepared.work.faults += [f"{completion.asked.label(piece)}: {why}" for piece, why in p.unable.items() if piece in p.covers and not isinstance(why, Absent)]
 
     def _left_out_of_archives(self, prepared: PreparedTurn, rows: list[dict[str, Any]]) -> list[dict[str, str]]:
         """What the zips and emails these files came in also held, but which cannot be used."""
@@ -2040,8 +2044,9 @@ class EngagementAssistantService:
                 for said in prepared.agent.messages:
                     if sources and said.get("content") == user_message:
                         said["content"] = self._bare_question(prepared, prompt)
-            supported = content_backed = True
+            supported = content_backed = primary = True
             if sources is not None:
+                primary = any(n.primary for n in knowledge.behind(answer, sources))
                 answer, supported, content_backed = knowledge.sourced(answer, sources)
             by = prepared.agent.client.answered_by
             if by not in ("", "ollama"):
@@ -2078,9 +2083,12 @@ class EngagementAssistantService:
             elif not content_backed:
                 warnings.append({"code": "title_only_source", "evidence_id": None, "message": "The answer is backed only by the number and title of what it cites. "
                                  "What it says about the content is the model's general knowledge, so read the standard itself."})
+            elif not primary:
+                warnings.append({"code": "no_primary_source", "evidence_id": None, "message": "The note behind the answer names no Act, standard, rule or notification it comes from, "
+                                 "so compare it with one before you rely on it."})
             final_payload = {
                 "content": _scrub(answer, prepared.workspace.parent), "session_id": prepared.session_id,
-                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported and content_backed else "COMPLETED_WITH_WARNINGS",
+                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported and content_backed and primary else "COMPLETED_WITH_WARNINGS",
                 "evidence_references": references,
                 "context_truncated": shortened or any(row.get("context_truncated") for row in prepared.inventory),
                 "coverage": {"complete": not coverage_rows, "documents": coverage_rows},

@@ -37,7 +37,7 @@ CATALOGUE = (
     ("bank", "Bank reconciliation", "Books matched with the bank statement entry by entry, and the difference explained", "a bank statement and the ledger or bank book of that account"),
     ("payments", "Bills paid twice", "The same bill paid more than once", "a list of payments"),
     ("cash", "Cash payments", "Cash paid to one person in a day over the limit of section 40A(3)", "a ledger or cash book with cash payments"),
-    ("tds", "TDS", "Tax deducted from each party against the rate and limit of sections 194C, 194H, 194I, 194J and 194Q", "a list of payments or expenses, or a ledger, with the party, the amount and the TDS deducted"),
+    ("tds", "TDS", "Tax deducted from each party against the rate and limit of sections 194A, 194C, 194H, 194I, 194J (directors under 194J(1)(ba)) and 194Q", "a list of payments or expenses, or a ledger, with the party, the amount and the TDS deducted"),
     ("payroll", "Payroll", "PF, ESI, professional tax and net pay worked out again", "a salary register"),
     ("depreciation", "Depreciation", "The year's depreciation worked out again", "a fixed asset register"),
     ("gst", "GST credit", "Input tax credit available and not available; tax against the rate", "a GSTR-2B or a purchase register with tax columns"),
@@ -1054,6 +1054,6 @@ def matters_of(review: Review, key: str, most: int = 3) -> list[str]:
     return lines + ([f"- … and {len(matters) - most} more in the workbook."] if len(matters) > most else [])
 
 
-def _short(text: str, most: int = 260) -> str:
+def _short(text: str, most: int = 600) -> str:
     text = str(text)
     return text if len(text) <= most else text[:most].rsplit(" ", 1)[0] + " …"
