@@ -2,6 +2,8 @@
 
 import json
 import re
+import textwrap
+import subprocess
 import stat
 import sys
 from pathlib import Path
@@ -86,6 +88,40 @@ def test_the_tests_move_to_linux_only_when_no_mac_is_free():
     assert not any("continue-on-error" in job.split("    steps:\n")[0] for job in jobs.values()) and "continue-on-error" not in jobs["report"], "nothing is let off"
     assert mac.split("    steps:\n")[1].replace("result-tests", "") == linux.split("    steps:\n")[1].replace("linux-tests", ""), "the two jobs must do the same"
     assert "needs: [plan, tests-mac, tests-linux," in jobs["report"] and "--spare linux-results" in jobs["report"]
+
+
+FAKE_GH = """#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in
+  "workflow run "*) exit $STARTS ;;
+  "run download "*) [ "$RESULT" = yes ] || exit 1; mkdir -p check-results; echo '{}' > check-results/tests.json ;;
+  *"mac-tests.yml/runs"*) echo 77 ;;
+  *"/jobs "*) echo "$STATE" ;;
+  *".conclusion"*) echo "$ENDED" ;;
+  *".status"*) echo completed ;;
+esac
+"""
+
+
+@pytest.mark.needs(f"file:{WORKFLOW}")
+@pytest.mark.parametrize("why, state, ended, result, starts, free, stopped", [
+    ("no Mac came", "queued", "", "no", 0, "no", True),
+    ("GitHub took the Mac away", "in_progress", "cancelled", "no", 0, "no", False),
+    ("the tests ran", "in_progress", "success", "yes", 0, "yes", False),
+    ("the Mac broke down before the tests", "completed", "failure", "no", 0, "yes", False),      # no result: the report turns the run red
+    ("the workflow could not be started", "", "", "no", 1, "no", False),
+])
+def test_what_the_daily_run_does_about_the_mac(tmp_path, why, state, ended, result, starts, free, stopped):
+    step = (ROOT / WORKFLOW).read_text().split("      - id: mac\n")[1].split("        run: |\n")[1].split("      - uses:")[0]
+    for name, text in (("gh", FAKE_GH), ("sleep", "#!/bin/sh\n")):
+        (tmp_path / name).write_text(text)
+        (tmp_path / name).chmod(0o755)
+    out, log = tmp_path / "output", tmp_path / "log"
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_OUTPUT": str(out), "LOG": str(log), "STATE": state, "ENDED": ended, "RESULT": result, "STARTS": str(starts), "GITHUB_REPOSITORY": "a/b", "GITHUB_RUN_ID": "5",
+           "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REF_NAME": "main", "GITHUB_SHA": "c0"}
+    done = subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, out.read_text()) == (0, f"free={free}\n"), (why, done.stdout, done.stderr)
+    assert ("runs/77/cancel" in log.read_text()) == stopped, why
 
 
 def test_the_history_shows_what_changed_and_a_second_try_of_one_run_is_not_counted_twice(tmp_path, monkeypatch):

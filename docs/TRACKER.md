@@ -162,5 +162,29 @@ Sealed requests (`benchmark/sealed.py`, 25 requests, real model, each measured o
 | `a10ed30` | 5 | 13 | 4 | 8 | 6 (the same ones) |
 | `e4bf8b0` | 6 | 13 | 4 | 8 | 6 (the same ones) |
 | `bf61b1e` | 7, final | 13 | 4 | 8 | 6 (the same ones) |
+| `35e6402` | false Completed first (31 Dec) | 17 | 2 | 6 | 2 (requests 16, 20) |
 
 Of the six false ones on the first try, three (5, 8, 24) left out a condition on the date and listed every row, one (15) looked for an empty cell where the file says No and found nothing, one (16) builds on 15, and one (10) filled the column of increases with zeros. None of the replies noticed.
+
+## False Completed first (31 Dec 2026)
+
+Commits `8e95c6c` (app) and `35e6402` (GitHub check). The four causes, fixed for any request and any file, without the model:
+
+| Cause | What the program does now | Where |
+|---|---|---|
+| A condition on the date was left out and the reply said Completed | Before, after, between, since, till, dated, a month, a quarter and a financial year are read from the message in English, Hindi and Hinglish, with typing mistakes. The condition is put into the choice of rows, on the date column the words name ("came back before" is the return date). The finished rows are held against the days once more. When no column fits, or the days only could be the time a figure is worked out for, the reply is Partial and names the condition | new `genesis/when.py`; `genesis/planner.py`, `genesis/checker.py` |
+| "No", "Nil" or "-" was taken for an empty cell | They stay what they are, also between dates and figures, and a copied column shows them. "Not checked" takes every row that says no or says nothing, and the reply says how many rows were empty or said it in another way. "Blank" in the user's own words means empty only. "-" between figures is nil until the user says "treat - as blank" | new `genesis/blanks.py`; `genesis/evidence.py`, `data/values.py` |
+| A column was filled with zeros | A figure nobody could work out is left blank, marked "Not worked out", named in the reply, and the reply is Partial. The same for a row that lacks what the rule needs, and for a rule whose inputs no file has | `genesis/blanks.py`, `genesis/tracing.py` |
+| The checker let these pass | `checker.refused` holds every table against all three. Engines that look at whole files (ready-made checks, the data engine, the agent team) are held against the days as well | `genesis/checker.py`, `agent/planned_work.py`, `agent/engagement_assistant.py` |
+
+New tests on made-up files of a factory gate and a hospital: `tests/test_conditions.py` (27). One expectation of an older test was changed openly: interest on a bill without a due date is now blank, not 0 (`tests/test_code_runner.py`).
+Planner patterns: 362, alternatives 1,413, listed words 1,305, all as before. The words for days and for "no" stand in the two new files, which that count does not cover.
+
+GitHub: the tests on a Mac are a workflow of their own (`mac-tests.yml`) that the daily run starts and waits for. `continue-on-error` was tried first and is not enough: a cancelled job left the trial run "cancelled", not green.
+
+Found on the way, not fixed: "interest on overdue bills" also lists bills that are fully received (10 of 28 in a made-up file) and says Completed; an ageing by days asked for with "outstanding" adds up other columns than the balance (it says Partial).
+
+Sealed requests, measured once on `35e6402`: 13 to 17 fully right, 4 to 2 partly right, 8 to 6 wrong, false Completed 6 to 2. Requests 5, 8, 15 and 24 are now fully right; 10 is still wrong and says so (Partial).
+Two are false: 16, as before, and 20, which is new: it was wrong and Partial, and is now half right (one of two counts) and says Completed. Request 18 went from partly right to wrong, Partial both times. The answers were not read and nothing was changed because of the result, so the causes of 16 and 20 are not known yet.
+GitHub run 52924258596 is green with the new hand-over (a Mac was free, 'Tests on Linux' skipped). What the run does when no Mac comes, when GitHub takes it away, when it breaks down and when the workflow cannot start is tested with a stand-in for `gh` (`tests/test_daily_checks.py`), not yet seen on GitHub itself.
+
