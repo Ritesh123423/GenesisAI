@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 
 from audit_agent.genesis import wording
-from audit_agent.genesis.evidence import Frame, idkey, says_no
+from audit_agent.genesis.evidence import Frame, says_no
 
 
 # ---------------------------------------------------------------------------------------------- the words that take something out

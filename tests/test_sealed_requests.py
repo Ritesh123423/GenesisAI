@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "benchmark"), str(ROOT)]
 import sealed  # noqa: E402
 import sealed_files  # noqa: E402
+import sealed_files_2  # noqa: E402
 
 PIECE = 7        # so many words in a row from one request are no chance in the application
+NUMBERS = {1: list(range(1, 26)), 2: list(range(26, 51))}      # of each set
 ELSEWHERE = 9    # and so many in any other file: the headings of a made-up register can stand in the same order in two places
 
 
@@ -69,21 +71,31 @@ class TheSeals(unittest.TestCase):
         self.assertFalse(out.exists())
 
     def test_the_repository_holds_numbers_files_and_hashes_only(self):
-        self.assertEqual([n for n, _, _ in sealed.seals()], list(range(1, 26)))
-        rows = [line for line in sealed.SEALS.read_text(encoding="utf-8").splitlines() if re.match(r"\| \d", line)]
-        self.assertEqual(len(rows), 25)
-        for row in rows:
-            self.assertRegex(row, r"^\| \d+ \| (?:[a-z0-9_]+\.(?:xlsx|csv)|↳) \| [0-9a-f]{64} \|$")
-        name = str(sealed.TEXTS.relative_to(ROOT))
-        self.assertIn(f"/{name}", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
-        self.assertNotIn(sealed.TEXTS, _kept_by_git())
+        self.assertEqual(set(sealed.SETS), set(NUMBERS))
+        for n, (page, texts, _) in sealed.SETS.items():
+            self.assertEqual([number for number, _, _ in sealed.seals(page)], NUMBERS[n])
+            rows = [line for line in page.read_text(encoding="utf-8").splitlines() if re.match(r"\| \d", line)]
+            self.assertEqual(len(rows), 25)
+            for row in rows:
+                self.assertRegex(row, r"^\| \d+ \| (?:[a-z0-9_]+\.(?:xlsx|csv)|↳) \| [0-9a-f]{64} \|$")
+            name = str(texts.relative_to(ROOT))
+            self.assertIn(f"/{name}", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+            self.assertNotIn(texts, _kept_by_git())
 
 
 class Sealed(unittest.TestCase):
     @pytest.mark.needs("file:benchmark/sealed_requests.local.md")
     def test_no_request_and_no_longer_piece_of_one_stands_in_the_repository(self):
-        asked = sealed.requests()
-        self.assertEqual([n for n, _, _ in asked], list(range(1, 26)))
+        self.nowhere(1)
+
+    @pytest.mark.needs("file:benchmark/sealed_requests_2.local.md")
+    def test_nor_does_one_of_the_second_set(self):
+        self.nowhere(2)
+
+    def nowhere(self, which):
+        page, texts, _ = sealed.SETS[which]
+        asked = sealed.requests(page, texts)
+        self.assertEqual([n for n, _, _ in asked], NUMBERS[which])
         held = {str(p.relative_to(ROOT)): " " + " ".join(_words(p.read_text(encoding="utf-8", errors="ignore"))) + " "
                 for p in _kept_by_git() if "vendor" not in p.parts and p.suffix in (".py", ".md", ".json", ".js", ".html", ".css", ".txt", ".yml", ".yaml", ".sql", ".csv")}
         self.assertGreater(len(held), 50)
@@ -97,7 +109,8 @@ class Sealed(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_no_name_of_the_files_stands_in_the_application(self):
-        names = {*sealed_files.NAME.values(), *(p[2] for p in sealed_files.PAY), *(b[1] for b in sealed_files.BILLS), *(e[1] for e in sealed_files.LEDGER), "Zorawar"}
+        names = {*sealed_files.NAME.values(), *(p[2] for p in sealed_files.PAY), *(b[1] for b in sealed_files.BILLS), *(e[1] for e in sealed_files.LEDGER), "Zorawar",
+                 *(f[1] for f in sealed_files_2.FEES), *(v[4] for v in sealed_files_2.VOUCHERS), "Nandanvan", "Tarang"}
         text = "\n".join(p.read_text(encoding="utf-8", errors="ignore").casefold() for p in (ROOT / "audit_agent").rglob("*") if p.suffix in (".py", ".json", ".md"))
         self.assertEqual([n for n in sorted(names) if n.casefold() in text], [])
 
@@ -106,11 +119,26 @@ class Sealed(unittest.TestCase):
         sealed_files.make(folder)
         self.assertEqual({f for _, f, _ in sealed.seals() if f != "↳"}, {p.name for p in folder.iterdir()})
         right = sealed_files.right()
-        self.assertEqual(set(right), set(range(1, 26)))
-        for number, want in right.items():
+        self.assertEqual(sorted(right), NUMBERS[1])
+        for number, want in [*right.items(), *sealed_files_2.right().items()]:
             self.assertTrue(want["rows"], number)
         rows = list(load_workbook(folder / "far_2025_26.xlsx")["Register"].iter_rows(values_only=True))
         self.assertEqual(rows[-1][7], sum(v[3] for v in right[1]["rows"].values()))          # two ways to one total
+
+    def test_the_second_set_has_its_files_and_answers_too(self):
+        folder, right = Path(tempfile.mkdtemp()), sealed_files_2.right()
+        sealed_files_2.make(folder)
+        self.assertEqual({f for _, f, _ in sealed.seals(sealed.SETS[2][0]) if f != "↳"}, {p.name for p in folder.iterdir()})
+        self.assertEqual(sorted(right), NUMBERS[2])
+        fees = [r for r in load_workbook(folder / "fee_register_2025_26.xlsx").active.iter_rows(min_row=5, values_only=True)]
+        self.assertEqual([sum(r[n] for r in fees) for n in (5, 6, 7)], [sum(v[k] for v in right[28]["rows"].values()) for k in (0, 1, 2)])
+        paid = [r for r in fees if r[8]]
+        self.assertEqual([len(paid), sum(r[7] for r in paid)], [sum(v[k] for v in right[30]["rows"].values()) for k in (0, 1)])
+        spent = [r for r in load_workbook(folder / "site_vouchers_q4.xlsx").active.iter_rows(min_row=5, values_only=True)]
+        for number in (38, 50):
+            self.assertEqual([len(spent), sum(r[5] for r in spent)], [sum(v[k] for v in right[number]["rows"].values()) for k in (0, 1)], number)
+        for number in (43, 46):
+            self.assertEqual(sum(r[5] for r in spent), sum(map(sum, right[number]["rows"].values())), number)
 
 
 class TheJudge(unittest.TestCase):

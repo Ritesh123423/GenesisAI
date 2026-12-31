@@ -1,8 +1,8 @@
 """Ask the sealed requests of the application with the real local model, once each, and score the answers.
 
-    .venv/bin/python benchmark/sealed.py [--only 3,7] [--out DIR]
+    .venv/bin/python benchmark/sealed.py [--set 2] [--only 3,7] [--out DIR]
 
-The texts stand in sealed_requests.local.md, on this computer only. SEALED.md holds the SHA-256 of each, and nothing is asked when one of them is
+The texts stand in sealed_requests.local.md (sealed_requests_2.local.md), on this computer only. SEALED.md (SEALED_2.md) holds the SHA-256 of each, and nothing is asked when one of them is
 missing or was changed. Nothing in the application may be changed because of what comes out here; see SEALED.md.
 """
 from __future__ import annotations
@@ -24,8 +24,10 @@ from openpyxl import load_workbook
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import sealed_files  # noqa: E402
+import sealed_files_2  # noqa: E402
 
 SEALS, TEXTS = HERE / "SEALED.md", HERE / "sealed_requests.local.md"
+SETS: dict[int, tuple[Path, Path, Any]] = {1: (SEALS, TEXTS, sealed_files), 2: (HERE / "SEALED_2.md", HERE / "sealed_requests_2.local.md", sealed_files_2)}
 SKIP = ("Checks", "Revision log")
 HUES = {"green": (70, 170), "blue": (185, 265)}
 
@@ -132,18 +134,21 @@ def judge(book: Any, reply: str, want: dict[str, Any]) -> tuple[str, str]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--set", type=int, choices=sorted(SETS), default=1)
     ap.add_argument("--only", default="")
-    ap.add_argument("--out", default=str(HERE / "results" / "sealed"))
+    ap.add_argument("--out", default="")
     a = ap.parse_args()
+    page, local, made = SETS[a.set]
     try:
-        asked = requests()
+        asked = requests(page, local) if a.set > 1 else requests()
     except SealBroken as why:
         raise SystemExit(f"Not run: {why}.") from None
     import run
     only = {int(n) for n in a.only.split(",") if n}
-    out, files, right = Path(a.out), HERE / "generated" / "sealed", sealed_files.right()
+    name = "sealed" if a.set == 1 else f"sealed_{a.set}"
+    out, files, right = Path(a.out or HERE / "results" / name), HERE / "generated" / name, made.right()
     out.mkdir(parents=True, exist_ok=True)
-    sealed_files.make(files)
+    made.make(files)
     app = run.App()
     ids: dict[str, str] = {}
     session, score, false, began = None, {"fully right": 0, "partly right": 0, "wrong": 0}, [], time.time()
