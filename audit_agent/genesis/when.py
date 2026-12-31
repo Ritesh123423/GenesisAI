@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 
-from audit_agent.genesis import wording
+from audit_agent.genesis import removal, wording
 from audit_agent.genesis.evidence import Frame
 
 _L = wording.LETTER
@@ -179,7 +179,8 @@ _TYPED = [w for phrase in _IN_FRONT for w in phrase if len(phrase) == 1 and len(
 _TO = {(w,) for w in ("to", "till", "until", "upto", "through", "se", "से", "-", "–", "—")} | {("up", "to"), ("se", "lekar"), ("se", "leke"), ("से", "लेकर")}
 _AND = {(w,) for w in ("and", "aur", "&", "or", "ya", "और", "या", ",")}
 _BETWEEN = {"between", "btw", "beech", "bich", "bicha", "बीच"}
-_NOT = {"not", "except", "excluding", "exclude", "without", "barring", "chhodkar", "chhod", "छोड़कर", "alawa", "अलावा", "siwa", "सिवाय"}
+_NOT = {"not", "except", "excluding", "exclude", "without", "barring"}               # in front of the days
+_NOT_BEHIND = {"chhodkar", "chhod", "छोड़कर", "alawa", "अलावा", "siwa", "सिवाय"}      # behind them: "the year except March" leaves the year in
 _BREAK = set(".;:?!|\n।")
 _LIMITS = ("<", ">", "<=", ">=")
 
@@ -311,7 +312,8 @@ def read(request: str, ends: Any = None) -> list[Span]:
         since, until = {"<": (None, p.first - timedelta(days=1)), "<=": (None, p.last), "until": (None, p.last), ">": (p.last + timedelta(days=1), None), ">=": (p.first, None)}.get(sign, (p.first, p.last))
         out.append(_span(text, p.at, p.to, front, behind, (used, more), since, until, kind, p.what, (p.last if sign in (">", "<=", "until") else p.first,)))
         n += 1
-    return out
+    gone = removal.places(text, [(s.at, s.to) for s in out])       # "remove the bills dated before 1 April": everything but these days
+    return [replace(s, words=gone[n], kind="limit", outside=True) if n in gone and s.kind != "day" and not s.outside else s for n, s in enumerate(out)]
 
 
 def _beside(p: Point, q: Point) -> date:
@@ -329,13 +331,13 @@ def _span(text: str, at: int, to: int, front: list[str], behind: list[str], told
     left = front[:len(front) - told[0]] if told[0] else front
     beside = [(w, n + 1) for n, w in enumerate(reversed(left[-7:]))] + [(w, n + 1) for n, w in enumerate(behind[told[1]:told[1] + 7])]
     for n, words in ((-1, left), (1, behind[told[1]:])):  # "except March", "March chhodkar" belongs to it
-        at_ = next((k for k in (1, 2) if len(words) >= k and words[k - 1 if n > 0 else -k] in _NOT), 0) if kind in ("limit", "named") else 0
+        at_ = next((k for k in (1, 2) if len(words) >= k and words[k - 1 if n > 0 else -k] in (_NOT_BEHIND if n > 0 else _NOT)), 0) if kind in ("limit", "named") else 0
         for _ in range(at_):
             if n < 0 and (m := re.search(r"(?:[^\W_]|[\u0900-\u0963])+\W*$", text[:start])):
                 start = m.start()
             elif n > 0 and (m := re.match(r"\s*(?:[^\W_]|[\u0900-\u0963])+", text[stop:])):
                 stop += m.end()
-    outside = kind in ("limit", "named") and first is not None and last is not None and (bool(_NOT & set(left[-2:])) or bool(_NOT & set(behind[told[1]:told[1] + 2])))
+    outside = kind in ("limit", "named") and first is not None and last is not None and (bool(_NOT & set(left[-2:])) or bool(_NOT_BEHIND & set(behind[told[1]:told[1] + 2])))
     return Span(" ".join(text[start:stop].split()).strip(" ,"), first, last, kind, what, outside, start, stop, tuple(beside), said or tuple(d for d in (first, last) if d))
 
 
@@ -481,6 +483,8 @@ def follow(before: Sequence[str], message: str, ends: Any = None) -> list[str]:
         return list(before)
     if {"also", "too", "bhi", "add", "include", "plus", "भी", "well"} & set(_tokens(plain(message))):
         return [*before, message]
+    if all(s.outside for s in new):                        # "remove the March ones": from what is there
+        return [*(text for text in before if any(s.outside for s in _spans(text, ends)) or _joined([*_spans(text, ends), *new])), message]
 
     def narrows(a: Span, b: Span) -> bool:
         """Whether the new stretch ``b`` is a part of the old one, or bounds it on its open side."""
@@ -563,7 +567,7 @@ def uses(sheet: Any, frames: Sequence[Frame], said: str | Sequence[str], ends: A
 def _parts(only: str) -> list[list[str]]:
     """A condition as the ways to meet it, each a list of tests that all have to hold."""
     held = re.sub(r"(\bbetween\b[^<>=]+?) and ", "\\1 \x00 ", only)
-    return [[p.strip().replace("\x00", "and") for p in re.split(r"\s+and\s+", way) if p.strip()] for way in re.split(r"\s+or\s+", held)] if only.strip() else [[]]
+    return [[p.strip().replace("\x00", "and") for p in wording.parts(way) if p.strip()] for way in wording.parts(held, "or")] if only.strip() else [[]]
 
 
 def take_out(sheet: Any, frames: Sequence[Frame], found: Sequence[Use], ends: Any) -> None:
@@ -588,7 +592,7 @@ def _test(column: str, s: Span, f: Frame, ends: Any) -> list[list[str]]:
         return [[f"{column} in ({', '.join(repr(v) for v in values)})"]] if values else [[f"{column} = {_said_day(s.first or s.last)}"]]
     first, last = s.first, s.last
     if s.outside:
-        return [[f"{column} < {_said_day(first)}"], [f"{column} > {_said_day(last)}"]]
+        return [*([[f"{column} < {_said_day(first)}"]] if first else []), *([[f"{column} > {_said_day(last)}"]] if last else [])]
     if first and last:
         return [[f"{column} = {_said_day(first)}"]] if first == last else [[f"{column} >= {_said_day(first)}", f"{column} <= {_said_day(last)}"]]
     if first:
@@ -602,13 +606,28 @@ def _said_day(day: date | None) -> str:
 
 def _joined(spans: Sequence[Span]) -> list[Span]:
     """Stretches of days on one column: what they have in common, or, when they have nothing in common ("March and May"), each of them."""
-    if any(s.outside for s in spans) or len(spans) < 2:
+    if len(spans) < 2:
         return list(spans)
+    if any(s.outside for s in spans):                      # "in the year, except March": what is left of the year without March
+        left = _joined([s for s in spans if not s.outside]) or [replace(spans[0], first=None, last=None, outside=False)]
+        for gone in (s for s in spans if s.outside):
+            left = [piece for s in left for piece in _less(s, gone)]
+        return left
     first, last = max((s.first for s in spans if s.first), default=None), min((s.last for s in spans if s.last), default=None)
     if first is None or last is None or first <= last:
         return [replace(spans[0], first=first, last=last, said=tuple(d for s in spans for d in s.said if d in (first, last) or first and d == first - timedelta(days=1) or last and d == last + timedelta(days=1)))] if first is None or last is None else [
             replace(spans[0], first=first, last=last)]
     return list(spans)
+
+
+def _less(span: Span, gone: Span) -> list[Span]:
+    """A stretch of days without another one: what lies before it and what lies after it."""
+    out = []
+    if gone.first is not None and (span.first is None or span.first < gone.first):
+        out.append(replace(span, last=min(d for d in (span.last, gone.first - timedelta(days=1)) if d), said=()))
+    if gone.last is not None and (span.last is None or span.last > gone.last):
+        out.append(replace(span, first=max(d for d in (span.first, gone.last + timedelta(days=1)) if d), said=()))
+    return out
 
 
 def put(sheet: Any, frames: Sequence[Frame], found: Sequence[Use], ends: Any) -> list[str]:
@@ -623,7 +642,7 @@ def put(sheet: Any, frames: Sequence[Frame], found: Sequence[Use], ends: Any) ->
         inside = sum(any(s.holds(a, b) for s in spans) for a, b in held)
         said = " and ".join(f"“{u.span.words}”" for u in mine)
         if (inside < len(held)) and any(u.span.kind != "limit" or not u.sure for u in mine):
-            out.append(f"{said}: I went by “{column}” of {f.source}; {inside} of its {len(held)} rows fall in it.")
+            out.append(f"{said}: I went by “{column}” of {f.source}; {inside} of its {len(held)} rows {'are left' if any(u.span.outside for u in mine) else 'fall in it'}.")
         if 0 < (lacking := sum(a is None for a, _ in held)) and inside:
             out.append(f"{lacking} row{'s' * (lacking != 1)} of {f.source} {'have' if lacking != 1 else 'has'} no date under “{column}”, so nobody can say whether {said} holds. {'They are' if lacking != 1 else 'It is'} not in the table.")
     sheet.only = " or ".join(dict.fromkeys(" and ".join(way) for way in ways if way))

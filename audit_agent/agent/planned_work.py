@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import amend, cash_class, checker, paper, planner, runner, sandbox, when
+from audit_agent.genesis import amend, cash_class, checker, paper, planner, removal, runner, sandbox, when
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.workpapers import asked, corrections
 
@@ -94,13 +94,15 @@ _BY_ENTRY = ("paid_twice", "cash_limit", "gst")          # checks of single entr
 
 
 def days_left_out(prepared: Any) -> list[str]:
-    """The days a message limits the work to ("after 31 March") when the engine that answered looked at every row of the files and says nothing about them."""
+    """The days a message limits the work to ("after 31 March") and the rows it wants left out ("except Kiran") when the engine that answered looked at
+    every row of the files and says nothing about them."""
     work = prepared.work
-    if work.days_held or work.exempt or not work.request or completion.wants_to_know(work.request) or not any(s.kind == "limit" for s in when.read(work.request)):
+    if work.days_held or work.exempt or not work.request or completion.wants_to_know(work.request) or not (any(s.kind == "limit" for s in when.read(work.request)) or removal.phrases(work.request)):
         return []
     if all(Path(str(r["file"])).suffix.lower() in prepared.service.PROSE_EXTENSIONS for r in _attached(prepared)) or sources(prepared) is None:
         return []
-    return when.outside(prepared.evidence.frames.values(), work.request, planner.counted_to(prepared.evidence, work.request)[0], periods=True)
+    frames, ends = list(prepared.evidence.frames.values()), planner.counted_to(prepared.evidence, work.request)[0]
+    return [*when.outside(frames, work.request, ends, periods=True), *removal.outside(frames, work.request, ends)]
 
 
 def _folder(service: Any, prepared: Any, rows: list[dict[str, Any]] | None = None) -> Path:
@@ -268,6 +270,7 @@ def _procedure(service: Any, prepared: Any, name: str, request: str, plan: plann
         left = [str(x) for x in held.final.get("missing") or []] or [f"{what}: not finished, see below"]
     if name != "cut_off" and prepared.evidence is not None and held.final.get("status") != "NEEDS_INPUT":      # the cut-off test is about the days outside the period
         left += when.outside(prepared.evidence.frames.values(), request, planner.counted_to(prepared.evidence, request)[0], periods=name not in _BY_ENTRY)
+        left += removal.outside(prepared.evidence.frames.values(), request, planner.counted_to(prepared.evidence, request)[0])
     return held.final, left, notes
 
 

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import amounts, when
+from audit_agent.genesis import amounts, when, wording
 from audit_agent.genesis.evidence import WORDS, Frame, _show, idkey, words_in
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 
@@ -210,7 +210,7 @@ def day_range(where: str) -> tuple[float, float] | None:
 def broken(only: str, f: Frame, ends: Any, said: str, taken: Sequence[int], finished: Sequence[str] = ()) -> list[str]:
     """The parts of a condition that can be read and that rows taken in do not meet. A part about a column of the finished table is not about one entry."""
     out = []
-    for part in [only] if re.search(r"\s+or\s+|\bbetween\b", only) else re.split(r"\s+and\s+", only):
+    for part in [only] if re.search(r"\s+or\s+|\bbetween\b", only) else wording.parts(only):
         if not part.strip().startswith(ENTRIES) and any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", part, re.I) for name in finished):
             continue
         met = rows_met(part, f, ends, said)
@@ -287,7 +287,7 @@ def _named_rows(rule: str, kinds: dict[str, str], f: Frame) -> str:
         text = text.strip().strip("()[]").strip().casefold()
         if text.strip("'\"") in held:
             return [text.strip("'\"")]
-        got = [a or b for a, b in re.findall(r"'([^']+)'|\"([^\"]+)\"", text)]
+        got = wording.quoted(text)
         for x in [] if got else re.split(r"\s*,\s*(?:and\s+|or\s+)?|\s+(?:or|nor)\s+", text):
             x = x.strip()                                # "Kiran & Co" is one name, "Kiran and Moti" are two
             got += [x] if x in held or not x else [y.strip() for y in re.split(r"\s+(?:and|&)\s+", x)]
@@ -357,14 +357,14 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
     rule = _in_figures(rule)
     if not _BLANK.search(rule) and (named := _named_rows(rule, kinds, f)):
         return f"({named})"
-    either = re.split(r"\s+or\s+", rule)
+    either = wording.parts(rule, "or")
     if len(either) > 1:                                  # "Change % > 20 or Change % < -20"
         parts = [tested(x, kinds, f, ends, said, days) for x in either]
         return " | ".join(f"({x})" for x in parts) if all(parts) else ""
     if again := _repeated(rule, kinds):
         return f"(df.duplicated({again!r}, keep=False) & df[{again!r}].notna().all(axis=1))"
     codes, last = [], ""
-    for part in re.split(r"\s+(?:and|&)\s+", rule):
+    for part in wording.parts(rule, "&"):
         if blank := _BLANK.fullmatch(part.strip()):
             column = next((c for c in kinds if idkey(c) == idkey(blank.group(1))), "")
             if not column:
@@ -490,6 +490,9 @@ def _keys(sheet: Sheet, f: Frame) -> tuple[list[Column], list[Column]] | None:
         return [*named, *dated] if named or re.search(r"month|quarter|year", sheet.each_row, re.I) else dated, [c for c in words if c not in named]
     figures = {**kinds, **{c.name: "number" for c in sheet.columns if c.how != "leave blank"}}
     adds = any(c.how == "work out" and _TAKEN.match(c.rule.strip()) and not share(c.rule, figures) for c in sheet.columns)
+    classed = [c for c in sheet.columns if adds and c.how == "work out" and idkey(c.name) and idkey(c.name) in each and either(c.rule, kinds, f, None, c.rule)[1] == "text"]
+    if classed:                                          # "late" and "in time", one row each
+        return [*named, *classed], [c for c in words if c not in named]
     keys = named or words[:1]
     if not keys:
         return None
@@ -592,7 +595,7 @@ def _only(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], ends: Any, 
     code = tested(sheet.only, kinds, f, ends, said)
     words = " and ".join(f"same {c}" for c in _repeated(sheet.only, kinds)) + " more than once" if "duplicated(" in code else sheet.only
     if not code and not REPEATS.search(sheet.only):      # whether an entry stands twice cannot be told from one row
-        parts = [sheet.only] if re.search(r"\s+or\s+|\bbetween\b", sheet.only) else re.split(r"\s+and\s+", sheet.only)
+        parts = [sheet.only] if re.search(r"\s+or\s+|\bbetween\b", sheet.only) else wording.parts(sheet.only)
         read = [x for part in parts if (x := tested(part, kinds, f, ends, said))]
         rest = " and ".join(part for part in parts if not tested(part, kinds, f, ends, said))      # only what the program cannot read by itself is asked
         code, words = ask("Which rows are wanted?", rest, ["wanted", "not wanted"], {k: v for k, v in kinds.items() if k not in f.kinds and v == "number"})
@@ -624,6 +627,14 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         column, part = _calendar(c.rule, c.name, kinds) if c.how == "work out" else ("", "")
         if column:                                       # the rows in order of time, so that April stands before August
             out.lines += [f"df = df.sort_values({column!r}, kind='stable')", f"df[{c.name!r}] = {_period(column, part)}"]
+        elif c.how == "work out":
+            two = either(c.rule, kinds, f, ends, said)[0]
+            if not two:
+                out.left.append(c)
+                continue
+            out.lines.append(f"df[{c.name!r}] = {two}")
+            for column in _dates_in(two, kinds):
+                out.tell(f"df[{column!r}].isna()", f"Rows without {column}: #. Look at the “{c.name}” they were given.")
         by.append(c.name)
     for c in others:                                     # a word that belongs to the key, such as the GSTIN of a customer
         source = [k.source for k in keys if k.source in f.df]
@@ -647,10 +658,12 @@ def _added_up(out: Draft, sheet: Sheet, f: Frame, kinds: dict[str, str], groupin
         bare = re.sub(r"\s+(?:where|for which)\s+(.+?)\s*(?:=|==|is)\s*(?:the |that |this )?(?:same )?\W*\1\W*$", "", rule.strip().rstrip("."), flags=re.I)      # "where Customer = Customer" says nothing
         bare = _EACH.sub("", bare).strip()
         bare = re.sub(rf"^({'|'.join(_TAKE)})\s*\((.+)\)$", r"\1 of \2", bare, flags=re.I)                             # COUNT(Invoice No)
+        if _TAKE.get(bare.casefold()) == "count":        # "count", and no word of what: the rows
+            bare += " of rows"
         m = _TAKEN.fullmatch(bare)
         if not m:
             return False
-        take, rest = _TAKE[m.group(1).casefold()], m.group(2)
+        take, rest = _TAKE[m.group(1).casefold()], f" {m.group(2)}"      # "count where Status is Open" has a test and no column
         what, _, where = (part.strip() for part in re.sub(r"\s+(?:where|when|if|with|whose|for which|having)\s+", "\x00", rest, count=1, flags=re.I).partition("\x00"))
         n += 1
         test = ""
@@ -767,7 +780,7 @@ def _of_the_groups(sheet: Sheet, f: Frame) -> tuple[str, str]:
     shown = {idkey(c.name) for c in sheet.columns if c.how != "leave blank" and (c.how == "work out" or f.kinds.get(c.source) == "number")}
     names = {idkey(c.source): c.name for c in sheet.columns if c.how == "copy" and f.kinds.get(c.source) == "number"}
     groups, each = [], []
-    for part in re.split(r"\s+(?:and|&)\s+", _in_figures(sheet.only)) if sheet.only else ():
+    for part in wording.parts(_in_figures(sheet.only), "&") if sheet.only else ():
         if part.strip().startswith(ENTRIES):
             each.append(part)
             continue

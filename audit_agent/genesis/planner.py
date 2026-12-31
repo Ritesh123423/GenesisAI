@@ -22,7 +22,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import amounts, blanks, checker, knowledge, rules, when, wording
+from audit_agent.genesis import amounts, blanks, checker, groups, knowledge, removal, rules, when, wording
 from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey, says_no
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline, Reply
 from audit_agent.workpapers import corrections
@@ -131,6 +131,7 @@ class Plan:
     answers: dict[str, str] = field(default_factory=dict)    # wish -> the part of the plan that answers it, where a second look was needed
     model: str = ""
     days: list[str] = field(default_factory=list)        # the messages whose days (before, after, in March) hold for the rows, see when.py
+    removed: dict[str, dict[str, Any]] = field(default_factory=dict)      # "remove the cash payments" -> the tests of the rows that have to go, see removal.py
     seconds: float = 0.0
 
     def told(self) -> dict[str, Any]:
@@ -1308,8 +1309,9 @@ def _invented(sheet: Sheet, plan: Plan, request: str, used: Sequence[Frame]) -> 
         return []
     spoken = idkey(f"{request} {plan.wants} " + " ".join(a.means for a in plan.asks))
     words = {checker._stem(w) for w in wording.split(f"{request} " + " ".join(a.means for a in plan.asks))}
+    gone = removal.cells(plan)
     return [str(v) for u in used for c, kind in u.kinds.items() if kind == "text" and u.df[c].nunique() <= 40 for v in u.df[c].dropna().unique()
-            if len(str(v)) > 3 and not says_no(v) and not when.is_time(str(v)) and re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", sheet.only, re.I) and idkey(str(v)).rstrip("s") not in spoken
+            if len(str(v)) > 3 and str(v) not in gone and not says_no(v) and not when.is_time(str(v)) and re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", sheet.only, re.I) and idkey(str(v)).rstrip("s") not in spoken
             and not any(checker._stem(w) in group and group & words for w in wording.split(str(v)) for group in checker._ALIKE)]
 
 
@@ -1445,10 +1447,11 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
                                 options={"temperature": 0, "num_predict": 1400, "num_ctx": 8192}))
 
     settled: list[Plan] = []
+    reader = removal.Reader(gateway, ends, engagement_id)
 
     def answered(plan: Plan, words: str) -> bool:
         """What the rows of the tables and the day of the paper show to be done, without a model."""
-        return _met_by_rows(plan, words, shown, ends) or _rows_chosen(plan, words) or _the_day_alone(words, ends) or when.answered(plan, words, shown, ends)
+        return removal.answered(plan, words) or _met_by_rows(plan, words, shown, ends) or _rows_chosen(plan, words) or _the_day_alone(words, ends) or when.answered(plan, words, shown, ends)
 
     def finished(plan: Plan) -> Plan:
         """What follows from the plan and the files by themselves; once is enough."""
@@ -1458,9 +1461,12 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         _drawn(plan)
         if not any(len(listed(a.means)) >= 4 for a in plan.asks):          # the user has said which columns the paper has
             _put_back(plan, note, shown)
+        removal.take(plan, request, shown, ends, reader)
         for sheet in plan.sheets:
             _tables_used(sheet, shown)
             _as_one(sheet, shown)
+            removal.into(sheet, plan, shown, ends)       # before anything goes by the rows that are left
+            groups.from_all(sheet, plan, shown, ends)
             _not_done(sheet, plan, shown)
             _across(sheet, request, shown)
             _whole_series(sheet, plan, shown)
@@ -1477,6 +1483,9 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _year_said(sheet, request, shown, ends)
             blanks.no_is_a_word(sheet, plan, shown)
             when.into(sheet, plan, shown, ends)
+            removal.into(sheet, plan, shown, ends)
+            groups.from_all(sheet, plan, shown, ends)
+            groups.as_figures(sheet, shown, ends)
             _in_time_order(sheet, request, shown)
             if sheet.order and (first := _BY_TIME.search(request)):        # the order answers these words
                 plan.uncovered = [x for x in plan.uncovered if not set(_bare(x)) <= set(_bare(first.group()))]
@@ -1534,6 +1543,8 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             plan.uncovered.append(a.words)
     plan = finished(plan)
     _without_the_invented(plan, request, shown, ends)
+    for sheet in plan.sheets:
+        removal.into(sheet, plan, shown, ends)
     plan.remarks += dashes
     return plan, shown
 
@@ -1782,6 +1793,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
                                 options={"temperature": 0, "num_predict": 900, "num_ctx": 8192}))
 
     said = {checker._stem(w) for w in _bare(" ".join([message, *(a.means for a in wishes)]))}
+    reader = removal.Reader(gateway, ends, engagement_id)
 
     def settled(data: dict[str, Any]) -> tuple[Plan, list[str], list[tuple[str, str, Any, Any]]]:
         changes = [*(c for found in sure.values() for c in found), *(data.get("changes") or [])]
@@ -1807,10 +1819,20 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
             _band_total(sheet)
             _waits(sheet)
         plan.days = when.follow(old.days, message, ends)
+        plan.removed, undone = removal.follow(old.removed, message)
+        removal.take(plan, message, shown, ends, reader, later=True)
         if plan.days != old.days:                        # "only those after 31 March": read by the program, whatever the model made of it
             plan.sheets = [copy.copy(s) for s in plan.sheets]
             for sheet in plan.sheets:
                 when.into(sheet, plan, shown, ends)
+        for n, sheet in enumerate(plan.sheets):          # what is to go is read by the program too, and stays out of the sheets that are added later
+            new_one = copy.copy(sheet)
+            removal.put_back(new_one, undone)
+            removal.into(new_one, plan, shown, ends)
+            groups.from_all(new_one, plan, shown, ends)
+            if sheet not in old.sheets:
+                groups.as_figures(new_one, shown, ends)
+            plan.sheets[n] = sheet if new_one == sheet else new_one
         plan.already = [f"“{c['column']}” is already {c['rule']}" for c in changes if c.get("do") == "work out differently" and _applied(before, [c]) == before]
         there = {s.name for s in plan.sheets}
         plan.charts = [c for c in old.charts if c.sheet in there] + [Chart(message.strip(), c["chart"], c["sheet"]) for c in changes if c.get("do") == "chart" and c["sheet"] in there]
@@ -1835,7 +1857,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         except GatewayError:
             pass
     plan.uncovered = list(dict.fromkeys([*(a.words for a in lost), *(a.words for a, _ in _limits_lost(plan, message))]))
-    plan.uncovered = [x for x in plan.uncovered if not when.answered(plan, x, shown, ends)]
+    plan.uncovered = [x for x in plan.uncovered if not when.answered(plan, x, shown, ends) and not removal.answered(plan, x)]
     plan.model = reply.model
     carried = {c.name for s in plan.sheets for c in s.columns}
     plan.cautions = {**{k: v for k, v in old.cautions.items() if k in carried}, **plan.cautions}
