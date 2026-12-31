@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import amend, cash_class, checker, paper, planner, runner, sandbox
+from audit_agent.genesis import amend, cash_class, checker, paper, planner, runner, sandbox, when
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.workpapers import asked, corrections
 
@@ -88,6 +88,19 @@ def sources(prepared: Any) -> checker.Sources | None:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
     return checker.Sources(prepared.evidence)
+
+
+_BY_ENTRY = ("paid_twice", "cash_limit", "gst")          # checks of single entries: "in March" means the entries of March
+
+
+def days_left_out(prepared: Any) -> list[str]:
+    """The days a message limits the work to ("after 31 March") when the engine that answered looked at every row of the files and says nothing about them."""
+    work = prepared.work
+    if work.days_held or work.exempt or not work.request or completion.wants_to_know(work.request) or not any(s.kind == "limit" for s in when.read(work.request)):
+        return []
+    if all(Path(str(r["file"])).suffix.lower() in prepared.service.PROSE_EXTENSIONS for r in _attached(prepared)) or sources(prepared) is None:
+        return []
+    return when.outside(prepared.evidence.frames.values(), work.request, planner.counted_to(prepared.evidence, work.request)[0], periods=True)
 
 
 def _folder(service: Any, prepared: Any, rows: list[dict[str, Any]] | None = None) -> Path:
@@ -194,6 +207,7 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
     prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
     prepared.work = completion.Work(request=request, vouched="carried out from a plan, each part by the program")
     prepared.work.did_all("carried out from the plan")
+    prepared.work.days_held = True                        # each table and each check has said what it did with them
     prepared.work.faults = list(dict.fromkeys(missing))
     status = extra.pop("status", "COMPLETED")
     service._finish_assistant_turn(prepared, "\n\n".join(t for t in texts if t), status, references, stream, extra={**extra, "artifacts": files})
@@ -252,6 +266,8 @@ def _procedure(service: Any, prepared: Any, name: str, request: str, plan: plann
     left = completion.missing(work) if held.final.get("status") != "NEEDS_INPUT" else []
     if held.final.get("status") in ("PARTIAL", "UNSUPPORTED") and not left:
         left = [str(x) for x in held.final.get("missing") or []] or [f"{what}: not finished, see below"]
+    if name != "cut_off" and prepared.evidence is not None and held.final.get("status") != "NEEDS_INPUT":      # the cut-off test is about the days outside the period
+        left += when.outside(prepared.evidence.frames.values(), request, planner.counted_to(prepared.evidence, request)[0], periods=name not in _BY_ENTRY)
     return held.final, left, notes
 
 
@@ -280,7 +296,7 @@ def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], e
         stream.publish("tool_result", {"step": 2, "ok": False, "tool": "make_workpaper", "error": "; ".join(missing)[:500] or "no table could be made"})
         return "No workbook was made.", [], missing
     missing += paper.verify(book)
-    missing += [line for one in made for line in checker.kept(one, book.ties)]
+    missing += [line for one in made for line in checker.refused(one, plan, ends, shown, book.ties)]
     stream.publish("tool_result", {"step": 2, "ok": True, "tool": "make_workpaper", "preview": {"sheets": [p.sheet for _, p in book.placed], "tries": sum(m.tries for m in made), "open": len(missing)}})
     title = plan.sheets[0].name if len(plan.sheets) == 1 else plan.wants or plan.sheets[0].name
     state = amend.remembered(plan, made, book, request=request, evidence=prepared.turn_evidence_ids, ends=ends, client=client, period=period)

@@ -113,8 +113,9 @@ def _ways(a: Term, b: Term) -> Iterable[tuple[str, np.ndarray, str, float]]:
 def way_to(goal: np.ndarray, terms: list[Term], constants: Sequence[float] = ()) -> tuple[str, str, str] | None:
     """(in words, as a formula, kind) of the simplest way to a column from the ones there are, or None."""
     terms = sorted(terms, key=lambda t: (not t.named, not t.own))[:MOST_TERMS]
-    if not np.any(np.nan_to_num(goal)):
-        pairs = [(a, b) for a, b in itertools.combinations(terms, 2) if a.named and b.named] or list(itertools.combinations(terms, 2))
+    if not np.any(np.nan_to_num(goal)):                 # a nil comes out of any two figures that happen to be equal: only those the rule names count, or the only two there are
+        own = [t for t in terms if t.own]
+        pairs = [(a, b) for a, b in itertools.combinations(terms, 2) if a.named and b.named] or ([(own[0], own[1])] if len(own) == 2 else [])
     else:
         pairs = list(itertools.combinations(terms, 2))
         for t in terms:
@@ -136,6 +137,8 @@ def way_to(goal: np.ndarray, terms: list[Term], constants: Sequence[float] = ())
         for said, values, formula, loose in _ways(a, b):
             if agree(goal, values, loose):
                 return said, formula if a.own and b.own else "", "worked out"
+    if not np.any(np.nan_to_num(goal)):
+        return None
     figures = [t for t in terms if np.any(np.nan_to_num(t.values))][:12]
     for size in (3, 4, 5):
         for some in itertools.combinations(figures, size):
@@ -296,6 +299,8 @@ def trace(made: Any) -> None:
             got = _from_another(name, goal, c, f, terms, constants, made) or _by_rule(goal, c.rule, f, rows, terms, made.period_end) or got
         elif got.kind == "worked out" and (not np.any(np.nan_to_num(goal)) or any(idkey(t.label) not in idkey(c.rule) and (_cell(t) in got.template or t.label in got.text) for t in terms)):       # a way that is right by chance of the figures
             got = _by_rule(goal, c.rule, f, rows, terms, made.period_end) or got
+        elif got.kind == "nothing" and not _of_itself(c.rule, f):
+            got = _by_rule(goal, c.rule, f, rows, terms, made.period_end) or _from_another(name, goal, c, f, terms, constants, made) or got
         made.traces[name] = got
         whole_file = made.used is not None and name in made.used and len(rows.taken) == len(f.df)      # worked out for every row before the table was cut
         mine = Term(name, goal, True, got.file_total if got.file_total is not None and got.kind in ("copy", "sum") else float(np.nansum(numbers(made.used[name]))) if whole_file else float("nan"))
@@ -354,7 +359,7 @@ def _from_another(name: str, goal: np.ndarray, c: Any, main: Frame, own: list[Te
                 rows = Rows(of, sorted({n for x in of for n in x}), [(column, key)], all(len(x) == 1 for x in of))
                 terms = [Term(k, np.array([math.fsum(v for v in numbers(g.df[k])[x] if v == v) for x in of]), False, float(np.nansum(numbers(g.df[k])))) for k, kind in g.kinds.items() if kind == "number"]
                 got = _figure_trace(name, goal, c, g, rows, [*own, *terms], constants, made)
-                if got.kind != "not found":
+                if got.kind not in ("not found", "nothing"):
                     got.text, got.frame, got.rows = f"{got.text}, from {g.source} by {key}", g, rows
                     return got
     return None
@@ -442,6 +447,7 @@ def _figure_trace(name: str, goal: np.ndarray, c: Any, f: Frame, rows: Rows, ter
     by = " and ".join(k for _, k in rows.keys)
     each = f" for each {by}" if by and not rows.single else ""
     paper = float(np.nansum(goal))
+    nil = not np.any(np.nan_to_num(goal))
     if rows.of:
         order = ([c.source] if c.source in f.kinds else []) + [k for k in f.kinds if k in c.rule and k != c.source] + [k for k in f.kinds if k != c.source and k not in c.rule]
         for source in order:
@@ -463,6 +469,8 @@ def _figure_trace(name: str, goal: np.ndarray, c: Any, f: Frame, rows: Rows, ter
                 return Trace("count", f"number of rows{each}", "", "", paper, float(len(rows.taken)), float(len(f.df)))
             for source in order:
                 columns = f.df[source]
+                if nil and source != c.source and source not in c.rule:
+                    continue
                 if f.kinds[source] == "number":
                     whole = numbers(columns)
                     for said, work in (("average", np.nanmean), ("highest", np.nanmax), ("lowest", np.nanmin)):
@@ -475,15 +483,21 @@ def _figure_trace(name: str, goal: np.ndarray, c: Any, f: Frame, rows: Rows, ter
             split = _split(name, goal, f, rows, made) or _chosen(goal, c, f, rows, made)
             if split:
                 return split
-    dates = _over_time(goal, c, f, rows, made) or _days(goal, f, rows, made)
+    dates = _over_time(goal, c, f, rows, made) or (_days(goal, f, rows, made) if not nil or re.search(r"day|month|year|\bage", c.rule, re.I) else None)
     if dates:
         return dates
     way = way_to(goal, _named(c.rule, terms), constants)
     if way:
         return Trace(way[2], way[0], way[1])
-    if not np.any(np.nan_to_num(goal)):
-        return Trace("worked out", "nil in every row")
+    if nil:                                              # the program itself has written the rule out, or nobody knows where the nil comes from
+        return Trace("nothing", "") if name in made.written or _of_itself(c.rule, f) else Trace("worked out", "nil in every row")
     return Trace("not found", "")
+
+
+def _of_itself(rule: str, f: Frame) -> bool:
+    """"Basic - Basic": a column taken from itself is nil whatever the files hold."""
+    m = re.fullmatch(r"\W*(.+?)\s*(?:-|–|\bless\b|\bminus\b)\s*(.+?)\W*", rule.strip(), re.I)
+    return m is not None and idkey(m[1]) == idkey(m[2])
 
 
 def _split(name: str, goal: np.ndarray, f: Frame, rows: Rows, made: Any) -> Trace | None:

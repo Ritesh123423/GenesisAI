@@ -156,20 +156,45 @@ class Link:
 
 
 # ------------------------------------------------------------------------------------------- reading
+WORDS = "_words:"                      # before the name of a column of dates or figures: what stands there in words ("No", "Nil", "-")
+_NOTHING = frozenset("no nil none na n/a nahi nahin pending - -- --- – — नहीं शून्य".split()) | {"not yet", "not done", "not applicable", "not available", "to be done", "yet to be done", "n.a.", "n.a"}
+
+
+def says_no(value: Any) -> bool:
+    """Whether a cell says in so many words that something is not there: "No", "Nil", "-". It is filled all the same."""
+    return isinstance(value, str) and value.strip().casefold() in _NOTHING
+
+
+def words_in(f: Frame, column: str) -> list[Any]:
+    """What stands in a column in words, row by row; None where there is a date, a figure or nothing."""
+    if f.kinds.get(column) in ("text", "id"):
+        return [v if isinstance(v, str) and v.strip() else None for v in f.df[column]]
+    held = f.df.get(WORDS + column)
+    return [None] * len(f.df) if held is None else [v if isinstance(v, str) else None for v in held]
+
+
 def _frame_from_table(t: Any, name: str, hidden: bool = False) -> Frame:
     data, kinds, notes = {}, {}, []
     rows = t.records
+
+    def words(raw: list[Any], read: list[Any]) -> None:
+        """What is neither a date nor a figure stays as it was written: a cell that says "No" is not an empty one."""
+        said = [re.sub(r"\s+", " ", v).strip() if isinstance(v, str) and v.strip() and (x is None or says_no(v)) else None for v, x in zip(raw, read)]
+        if any(v is not None for v in said):
+            data[WORDS + column] = pd.Series(said, dtype="object")
     for column in t.columns:
         raw = [r[column] for r in rows]
         filled = [v for v in raw if v not in (None, "") and not (isinstance(v, str) and not v.strip())]
         dates = [_date(v) for v in raw]
         dated = sum(d is not None for d in dates)
-        if filled and dated >= 0.6 * len(filled):
+        plain = [v for v in filled if not says_no(v)]        # a register that says "No" or "-" where nothing has happened yet is still one of dates
+        if filled and dated and dated >= 0.6 * len(plain):
             data[column], kinds[column] = pd.to_datetime(pd.Series(dates, dtype="object"), errors="coerce"), "date"
+            words(raw, dates)
             odd = [str(v) for v, d in zip(raw, dates) if d is None and v not in (None, "")]
             if odd:
                 notes.append(f'"{column}" holds {len(odd)} entries that are not dates: {", ".join(odd[:4])}')
-        elif t.kinds.get(column) == "number":
+        elif t.kinds.get(column) == "number" or t.kinds.get(column) == "text" and 2 <= sum(isinstance(v, (int, float)) and not isinstance(v, bool) for v in plain) and len(plain) < len(filled) and all(num(v) is not None for v in plain):
             values = [num(v) for v in raw]
             whole = all(v is None or float(v).is_integer() for v in values)
             distinct = {v for v in values if v is not None}
@@ -177,6 +202,7 @@ def _frame_from_table(t: Any, name: str, hidden: bool = False) -> Frame:
                 data[column], kinds[column] = pd.Series([None if v is None else str(int(v)) for v in values], dtype="object"), "text"
             else:
                 data[column], kinds[column] = pd.Series([float("nan") if v is None else float(v) for v in values], dtype="float64"), "number"
+                words(raw, values)
                 odd = [str(v) for v, n in zip(raw, values) if n is None and v not in (None, "")]
                 if odd:
                     notes.append(f'"{column}" holds {len(odd)} entries that are not numbers: {", ".join(odd[:4])}')

@@ -19,7 +19,7 @@ from typing import Any
 
 from audit_agent.data import transform
 from audit_agent.data.store import DatasetStore
-from audit_agent.data.values import NUMERIC_KINDS, classify, normalise_key
+from audit_agent.data.values import NUMERIC_KINDS, classify, is_blank, normalise_key
 
 EXAMPLES = 5
 ROW_LIST = 25
@@ -53,7 +53,7 @@ def detect(store: DatasetStore, dataset: dict[str, Any], profile: dict[str, Any]
             kind, parsed = classify(value)
             inferred = by_name[names[index]]["inferred_type"]
             if kind == "empty":
-                if len(missing_rows[index]) < ROW_LIST:
+                if is_blank(value) and len(missing_rows[index]) < ROW_LIST:
                     missing_rows[index].append(number)
                 continue
             if isinstance(value, str) and (value != value.strip() or "  " in value):

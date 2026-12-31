@@ -21,7 +21,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
-from audit_agent.genesis import checker, paper, planner, rules, runner, tracing, wording
+from audit_agent.genesis import blanks, checker, paper, planner, rules, runner, tracing, when, wording
 from audit_agent.genesis.evidence import Evidence, Frame, idkey
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.genesis.planner import Ask, Plan
@@ -43,7 +43,7 @@ def remembered(plan: Plan, made: Sequence[runner.Made], book: paper.Paper, *, re
 
 def _made_of(plan: Plan, made: Sequence[runner.Made], book: paper.Paper) -> dict[str, Any]:
     return {"plan": planner.to_data(plan),
-            "made": {m.sheet.name: {"code": m.code, "decided": m.decided, "plain": m.plain, "answered": m.answered, "doubts": [f for f in m.faults if "second reading" in f]} for m in made if m.table is not None and m.code},
+            "made": {m.sheet.name: {"code": m.code, "decided": m.decided, "plain": m.plain, "answered": m.answered, "written": m.written, "doubts": [f for f in m.faults if "second reading" in f]} for m in made if m.table is not None and m.code},
             "placed": {m.sheet.name: {"sheet": p.sheet, "header": p.header, "first": p.first, "last": p.last, "total": p.total, "columns": p.columns} for m, p in book.placed}}
 
 
@@ -55,6 +55,7 @@ class Amended(revision.Revision):
         self.gateway, self.engagement_id, self.stopped = gateway or Gateway(), engagement_id, stopped
         self.evidence = Evidence(folder, quick=True)
         self.plan = planner.from_data(self.state["plan"])
+        blanks.dashes(list(self.evidence.frames.values()), self.plan.request)
         self.reply = ""
         self._made: list[runner.Made] | None = None
 
@@ -295,6 +296,13 @@ class Amended(revision.Revision):
                 self.result.said += [f"{line}, so nothing was changed there." for line in new.already]
             except GatewayError as problem:
                 self.result.open.append(f"“{words}”: the local model could not be asked ({problem})")
+        days = when.follow(plan.days, words, self.ends)
+        if days != plan.days and not rest:               # "only till 31 December": the day of the paper, and the entries up to it
+            plan = copy.deepcopy(plan)
+            plan.days, frames = days, self._corrected()
+            for sheet in plan.sheets:
+                when.into(sheet, plan, frames, self.ends)
+            changed += [c for c in planner.differences(self.plan, plan) if c not in changed]
         self.result.open += [f"“{w}”: I could not carry this out in the workbook" for w in uncovered]
         if not changed:
             return
@@ -321,7 +329,7 @@ class Amended(revision.Revision):
             done = paper.write(folder / "again.xlsx", plan, made, client=self.state["client"], period=self.state["period"])
             if not done.placed:
                 raise revision.NotPossible("; ".join(line for m in made for line in paper.open_points(m)) or "no table could be made")
-            self.result.open += [*paper.verify(done), *(line for m in made for line in paper.open_points(m)), *(line for m in made for line in checker.kept(m, done.ties)), *lost]
+            self.result.open += [*paper.verify(done), *(line for m in made for line in paper.open_points(m)), *(line for m in made for line in checker.refused(m, plan, self.ends, self._corrected(), done.ties)), *lost]
             book = load_workbook(done.path)
         finally:
             shutil.rmtree(folder, ignore_errors=True)

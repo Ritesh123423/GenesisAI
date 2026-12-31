@@ -19,6 +19,7 @@ _NUMERIC_LIKE = re.compile(
 _DATE_LIKE = re.compile(
     r"^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4})$")
 _EMPTY_TOKENS = frozenset({"", "null", "none", "nan", "n/a", "na", "#n/a", "-", "--"})
+_ANSWERS = frozenset({"n/a", "na", "-", "--"})      # no figure and no date, but somebody wrote it there: the cell is filled
 NUMERIC_KINDS = ("int", "decimal")
 
 
@@ -44,6 +45,11 @@ def _classify_text(text: str) -> tuple[str, Any]:
         if reason and "ambiguous" in reason:
             return ("date_ambiguous", None)
     return ("text", None)
+
+
+def is_blank(value: Any) -> bool:
+    """Whether nothing stands in a cell. "-" and "NA" hold no figure, so ``classify`` calls them empty, but they are answers and not gaps."""
+    return classify(value)[0] == "empty" and not (isinstance(value, str) and value.strip().casefold() in _ANSWERS)
 
 
 def classify(value: Any) -> tuple[str, Any]:

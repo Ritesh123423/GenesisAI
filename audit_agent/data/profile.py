@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from audit_agent.data.store import DatasetStore
-from audit_agent.data.values import NUMERIC_KINDS, classify, normalise_key, shape
+from audit_agent.data.values import NUMERIC_KINDS, classify, is_blank, normalise_key, shape
 
 PROFILE_VERSION = "1"
 DISTINCT_CAP = 50_000
@@ -66,10 +66,11 @@ def _hint(name: str, kind: str) -> bool:
 class _Column:
     __slots__ = ("kinds", "values", "numbers", "dates", "years", "months", "shapes", "lead", "trail", "double",
                  "case_groups", "max_len", "capped", "first_rows", "decimal_sum", "ambiguous", "leading_zero",
-                 "sensitive_hits", "sensitive_seen")
+                 "sensitive_hits", "sensitive_seen", "said")
 
     def __init__(self) -> None:
         self.kinds: Counter[str] = Counter()
+        self.said: Counter[str] = Counter()
         self.values: Counter[Any] = Counter()
         self.numbers: list[tuple[float, int]] = []
         self.dates: list[date] = []
@@ -161,6 +162,9 @@ def profile_dataset(store: DatasetStore, dataset: dict[str, Any], today: date | 
             kind, parsed = classify(value)
             c.kinds[kind] += 1
             if kind == "empty":
+                if not is_blank(value):                      # "-" or "NA": filled in, though with no figure
+                    c.said[str(value).strip()] += 1
+                    c.first_rows.setdefault(str(value).strip(), number)
                 continue
             if isinstance(value, str):
                 if value != value.lstrip() or value != value.rstrip():
@@ -218,6 +222,11 @@ def profile_dataset(store: DatasetStore, dataset: dict[str, Any], today: date | 
             inferred = "text"
         else:
             inferred = "mixed"
+        said = sum(c.said.values())
+        missing = rows - non_empty - said
+        if said and inferred in {"empty", "text", "mixed"}:  # in a column of words a dash is one of the words
+            inferred, non_empty = "text" if inferred == "empty" else inferred, non_empty + said
+            c.values.update(c.said)
         distinct = len(c.values)
         uniqueness = distinct / non_empty if non_empty else 0.0
         roles: list[dict[str, str]] = []
@@ -234,7 +243,6 @@ def profile_dataset(store: DatasetStore, dataset: dict[str, Any], today: date | 
         if inferred in {"integer", "decimal"} and not any(r["role"] in {"amount", "quantity"} for r in roles):
             roles.append({"role": "measure", "basis": "numeric values"})
 
-        missing = rows - non_empty
         entry: dict[str, Any] = {
             "index": index, "name": name, "inferred_type": inferred, "roles": roles, "count": non_empty,
             "missing": missing, "missing_pct": round(100 * missing / rows, 2) if rows else 0.0,

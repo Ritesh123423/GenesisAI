@@ -577,7 +577,7 @@ class Mind:
                     + (f"The rules it rests on, word for word:\n{rests}\n" if rests else "") +
                     f"Report it with answer(\"{name}\", number)" + (" or answer_each" if name in step.per else "") + ", and nothing else. Keep the working "
                     "with schedule(...): the lines the figure is built from, with the rate or limit used on each.\n")
-        columns = ", ".join(f'"{c}"' for c in self.tables[step.table].columns if c != "_row")
+        columns = ", ".join(f'"{c}"' for c in self.tables[step.table].columns if not c.startswith("_"))
         period = getattr(self.evidence.frames.get(step.table), "period", None)
         covers = f"{step.table} covers {period[2]} ({period[0]:%Y-%m-%d} to {period[1]:%Y-%m-%d}).\n" if period else ""
         # everyone reads the rule of the documents itself, not the planner's reading of it
@@ -1187,7 +1187,7 @@ def _explain(stderr: str, tables: dict[str, pd.DataFrame]) -> str:
     shown = f" at: {lines[where[-1] + 1].strip()}" if where and where[-1] + 1 < len(lines) else ""
     hint = ""
     if last.startswith("KeyError"):
-        hint = " Columns by table: " + "; ".join(f"{n}: {[c for c in t.columns if c != '_row']}" for n, t in tables.items())
+        hint = " Columns by table: " + "; ".join(f"{n}: {[c for c in t.columns if not str(c).startswith('_')]}" for n, t in tables.items())
         hint = hint[:700]
     elif "tz" in last or "datetime" in last.casefold():
         hint = " Dates in the tables are pandas Timestamps; compare them with pd.Timestamp(...)."

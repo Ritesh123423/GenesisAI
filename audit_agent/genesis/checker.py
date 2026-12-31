@@ -26,7 +26,7 @@ from openpyxl import load_workbook
 from openpyxl.formula.translate import Translator
 from openpyxl.utils import get_column_letter, range_boundaries
 
-from audit_agent.genesis import amounts, cash_class, wording
+from audit_agent.genesis import amounts, blanks, cash_class, when, wording
 from audit_agent.genesis.evidence import Evidence
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError
 from audit_agent.genesis.xlformula import Evaluator, XLError, referenced_cells
@@ -487,6 +487,12 @@ def _column_of(plan: Any, name: str) -> Any:
 
 
 # ------------------------------------------------------------------------------------- does the table keep to its plan?
+def refused(made: Any, plan: Any, ends: Any, frames: Sequence[Any] = (), ties: Sequence[dict[str, Any]] = ()) -> list[str]:
+    """Why a finished table may not be called Completed: a condition on days its rows do not keep, empty cells looked for where the file says
+    "No", figures nobody could work out, and what it does not do although the plan says so. No model is asked."""
+    return [*when.kept(made, plan, ends, frames), *blanks.looked_past(made, plan), *made.part, *kept(made, ties)]
+
+
 def kept(made: Any, ties: Sequence[dict[str, Any]] = ()) -> list[str]:
     """What the finished table does not do although the plan says so."""
     table, sheet = made.table, made.sheet

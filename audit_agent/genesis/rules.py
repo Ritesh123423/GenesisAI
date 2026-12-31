@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import amounts
-from audit_agent.genesis.evidence import Frame, _show, idkey
+from audit_agent.genesis import amounts, when
+from audit_agent.genesis.evidence import WORDS, Frame, _show, idkey, words_in
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 
 if TYPE_CHECKING:                                        # the planner uses this module, so it cannot be loaded from here
@@ -144,10 +144,12 @@ def _day_in(text: str) -> pd.Timestamp | None:
 
 def _known_day(day: pd.Timestamp, ends: Any, said: str) -> bool:
     """Whether a date in a condition stands in the message or the files, or is a whole number of months from the period end."""
+    if any(_day_in(m.group()) == day for m in _DAY.finditer(said)) or day.date() in when.days(said, None if ends is None else pd.Timestamp(ends).date()):
+        return True
     if ends is None:
-        return any(_day_in(m.group()) == day for m in _DAY.finditer(said))
+        return False
     end = pd.Timestamp(ends)
-    return any(_day_in(m.group()) == day for m in _DAY.finditer(said)) or any(abs((end - pd.DateOffset(months=k) + pd.offsets.MonthEnd(0) - day).days) <= 1 for k in range(-60, 121))
+    return any(abs((end - pd.DateOffset(months=k) + pd.offsets.MonthEnd(0) - day).days) <= 1 for k in range(-60, 121))
 
 
 _CLOSE = r"(?:the )?(?:(?:period|year)[_ ]end(?: date)?|end of the (?:period|year)|(?:current|today'?s?|reporting|balance sheet|as[- ]on|cut[- ]?off) date|today|now)"
@@ -275,6 +277,10 @@ def _named_rows(rule: str, kinds: dict[str, str], f: Frame) -> str:
     """Rows picked by the words that stand in them ("Customer is not A", "not in (A, B)", "exclude A", "Customer is A or B"), as pandas; else empty."""
     rule = rule.strip()
     words = {c: {str(v).strip().casefold() for v in f.df[c].dropna().unique()} for c, kind in kinds.items() if kind in ("text", "id") and c in f.df}
+    words |= {c: {v.casefold() for v in words_in(f, c) if v} for c in kinds if WORDS + c in f.df}      # "No" in a column of dates
+
+    def cells(c: str) -> str:
+        return f"df[{WORDS + c if WORDS + c in f.df else c!r}].astype(str).str.strip().str.casefold()"
 
     def listed(text: str, held: set[str]) -> list[str]:
         """The names of a list, or nothing when one of them is not a word of the column."""
@@ -289,10 +295,10 @@ def _named_rows(rule: str, kinds: dict[str, str], f: Frame) -> str:
     for c in sorted(words, key=len, reverse=True):
         m = re.fullmatch(rf"{re.escape(c)}\s*(?:is\s+|are\s+)?(not\s+in|not\s+one\s+of|not\s+equal\s+to|not|in|one\s+of|equal\s+to|equals|==|=|!=|<>|excludes|excluding)?\s*(.+)", rule, re.I)
         if m and (names := listed(m.group(2), words[c])):
-            return f"{'~' if re.match(r'not|!|<|excl', m.group(1) or '', re.I) else ''}df[{c!r}].astype(str).str.strip().str.casefold().isin({names!r})"
+            return f"{'~' if re.match(r'not|!|<|excl', m.group(1) or '', re.I) else ''}{cells(c)}.isin({names!r})"
     m = _NONE_OF.match(rule)
     found = [(c, names) for c, held in words.items() if (names := listed((m.group(1) or m.group(2)) if m else rule, held))]
-    return f"{'~' if m else ''}df[{found[0][0]!r}].astype(str).str.strip().str.casefold().isin({found[0][1]!r})" if len(found) == 1 else ""
+    return f"{'~' if m else ''}{cells(found[0][0])}.isin({found[0][1]!r})" if len(found) == 1 else ""
 
 
 _IF = re.compile(r"(?:if|when|where) (?P<if>.+?),? then (?P<yes>.+?),? (?:else|otherwise) (?P<no>.+)|(?P<yes2>.+?),? (?:if|when|where) (?P<if2>.+?),? (?:else|otherwise) (?P<no2>.+)", re.I)
@@ -363,7 +369,7 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
             column = next((c for c in kinds if idkey(c) == idkey(blank.group(1))), "")
             if not column:
                 return ""
-            empty = f"df[{column!r}].isna()" if kinds[column] in ("date", "number") else f"(df[{column!r}].fillna('').astype(str).str.strip() == '')"
+            empty = (f"(df[{column!r}].isna() & df[{WORDS + column!r}].isna())" if WORDS + column in f.df else f"df[{column!r}].isna()") if kinds[column] in ("date", "number") else f"(df[{column!r}].fillna('').astype(str).str.strip() == '')"
             codes.append(f"(~{empty})" if blank.group(2) and not blank.group(3) or blank.group(3) and not blank.group(2) else f"({empty})")
             continue
         if named := _named_rows(part, kinds, f):
@@ -435,6 +441,8 @@ _PARTS = (("month", "M", "%b-%Y"), ("quarter", "Q-MAR", "Q%q FY%F"), ("year", "Y
 
 def _calendar(rule: str, name: str, kinds: dict[str, str]) -> tuple[str, str]:
     """(the date column, the part of it) for "month of Invoice Date", "Date, month only"."""
+    if any(sign in rule for sign in "<>") or _IF.fullmatch(rule.strip().rstrip(".")):      # "After year end": yes or no for each row, not the year of it
+        return "", ""
     column = next((c for c in sorted(kinds, key=len, reverse=True) if kinds[c] == "date" and re.search(rf"(?<!\w){re.escape(c)}(?!\w)", rule, re.I)), "")
     rest = re.sub(re.escape(column), " ", rule, flags=re.I) if column else ""
     return next(((column, sign) for word, sign, _ in _PARTS if column and re.search(rf"\b{word}", f"{rest} {name}", re.I)), ("", ""))
@@ -520,7 +528,7 @@ def draft(sheet: Sheet, f: Frame, ends: Any, said: str, ask: Callable[[str, str,
         choices = {k: code for k, (_, code) in _subjects(f, {}, ends).items() if k.startswith("days from ") and k.endswith("the period end")}
         chosen = (_counted_from(list(choices), said) or meaning(OVERDUE, list(choices))) if len(choices) > 1 else next(iter(choices), "")
         if chosen in choices:
-            out.lines.append(f"df[{OVERDUE!r}] = {choices[chosen]}.clip(lower=0).fillna(0)")
+            out.lines.append(f"df[{OVERDUE!r}] = {choices[chosen]}.clip(lower=0)")          # without the date nobody knows the days: blank, not nil
             kinds[OVERDUE], out.decided[OVERDUE] = "number", f"{OVERDUE} = {chosen}, nil before that"
             for column in _dates_in(choices[chosen], kinds):
                 out.tell(f"df[{column!r}].isna()", f"Rows without {column}: #. Nothing is worked out on them for the time that has passed.")

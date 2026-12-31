@@ -178,7 +178,7 @@ def workbook(done: Any, evidence: Evidence, path: Path) -> Path:
         b.row += 1
         for table in (working["result"]["schedules"] if working else [])[:3]:
             b.text(table["title"], bold=True)
-            keep = [i for i, c in enumerate(table["columns"]) if not c.startswith("_row") and c not in ("index", "level_0")]
+            keep = [i for i, c in enumerate(table["columns"]) if not c.startswith("_") and c not in ("index", "level_0")]
             numeric = [n + 1 for n, i in enumerate(keep) if any(isinstance(r[i], float) for r in table["rows"])]
             b.table([table["columns"][i] for i in keep], [[r[i] for i in keep] for r in table["rows"]], money_columns=numeric)
             if table["count"] > len(table["rows"]):

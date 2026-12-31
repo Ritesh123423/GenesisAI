@@ -22,7 +22,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import cash_class, rules, sandbox, tracing, wording
+from audit_agent.genesis import blanks, cash_class, rules, sandbox, tracing, wording
 from audit_agent.genesis.evidence import Frame, _show, idkey
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline
 from audit_agent.genesis.planner import Plan, Sheet
@@ -138,6 +138,10 @@ class Made:
     seconds: float = 0.0
     answered: dict[str, Any] = field(default_factory=dict)    # what the model said a word or a rule means, so that it is read the same way again
     typed: dict[tuple[str, int], Any] = field(default_factory=dict)     # (column, row of the table) -> a figure the user gave for that place
+    written: list[str] = field(default_factory=list)          # columns the model wrote the program for, not the program itself from the rule
+    unworked: dict[str, str] = field(default_factory=dict)    # columns with figures nobody could work out -> why; the cells are blank, never nil
+    words: dict[tuple[str, int], str] = field(default_factory=dict)     # (column, row of the table) -> "No" or "-" that stands there among dates or figures
+    part: list[str] = field(default_factory=list)             # rows of a column that could not be worked out, in words
     settled: set[tuple[str, int]] = field(default_factory=set)          # classes a standard settles until the user says otherwise (cash_class.py)
 
 
@@ -324,7 +328,8 @@ def _closed(made: Made) -> Made:
     return made
 
 
-def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: Sequence[Path], ends: Any, given: str, condition: str = "") -> tuple[Made | None, list[str]]:
+def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: Sequence[Path], ends: Any, given: str, condition: str = "", written: Sequence[str] = (),
+           decided: dict[str, str] | None = None) -> tuple[Made | None, list[str]]:
     """One program, run and held against the plan and the client's rows: (the table, or None; what is wrong)."""
     try:
         if typed_rows(code):
@@ -341,8 +346,11 @@ def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: 
     typed = _constants(code, " ".join([plan.request, plan.wants, given, *(c.name + " " + c.rule for c in sheet.columns), sheet.only, *(t for f in frames for t in (*f.titles, *f.kinds))]))
     if typed:
         wrong.append(f"The figure {', '.join(typed)} is typed into the program and stands neither in the request nor in the files. Take it from the tables, or leave the column blank and say so in notes.")
+    made.written, made.decided = list(written), dict(decided or {})
     tracing.trace(made)
+    wrong += blanks.not_worked_out(made, " ".join([plan.request, given]))
     cash_class.put_right(made)
+    made.words = blanks.as_in_the_file(made)
     wrong += made.faults
     made.faults = list(wrong)
     return made, wrong
@@ -351,7 +359,7 @@ def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: 
 def again(plan: Plan, sheet: Sheet, held: dict[str, Any], shown: Sequence[Frame], files: Sequence[Path], ends: Any) -> Made | None:
     """A table worked out again by the program it was made with, without the model; None when that program no longer gives it."""
     frames = [f for t in sheet.tables for f in shown if f.name == t] or list(shown[:1])
-    made, _ = _tried(plan, sheet, held["code"], frames, files, ends, " ".join(held["decided"].values()), held["decided"].get("", ""))
+    made, _ = _tried(plan, sheet, held["code"], frames, files, ends, " ".join(held["decided"].values()), held["decided"].get("", ""), held.get("written") or [], held["decided"])
     if made is None:
         return None
     made.decided, made.plain, made.code, made.tries, made.answered = dict(held["decided"]), list(held["plain"]), held["code"], 1, dict(held["answered"])
@@ -537,7 +545,7 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
         if stopped():
             raise Stopped
         code = f"{so_far.code}\n{so_far.end}"
-        made, wrong = _tried(plan, sheet, code, frames, files, ends, " ".join([given, *so_far.decided.values()]), so_far.decided.get("", ""))
+        made, wrong = _tried(plan, sheet, code, frames, files, ends, " ".join([given, *so_far.decided.values()]), so_far.decided.get("", ""), (), so_far.decided)
         if made is None or wrong:
             so_far = None                       # the plan was not read as it was meant: the model writes the whole program
             break
@@ -575,7 +583,8 @@ def make_sheet(plan: Plan, sheet: Sheet, shown: Sequence[Frame], files: Sequence
             raise Stopped
         log(f'Running the program for "{sheet.name}"…')
         whole = f"{so_far.code}\n{code}\n{_KEEP if so_far.single else ''}" if so_far and not re.match(r"\s*df\s*=\s*table_1\b", code) else code
-        made, wrong = _tried(plan, sheet, whole, frames, files, ends, given)
+        mine = [c.name for c in (so_far.left if so_far and whole is not code else sheet.columns) if c.how == "work out"]
+        made, wrong = _tried(plan, sheet, whole, frames, files, ends, given, "", mine, decided)
         if made is None:
             last.error = wrong[0]
         else:

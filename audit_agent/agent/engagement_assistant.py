@@ -926,6 +926,9 @@ class EngagementAssistantService:
             prepared.work.faults += [line for proof in prepared.proofs for line in proof.wrong if line not in prepared.work.faults]
             if told and payload.get("content") and "**Held against your file" not in payload["content"]:
                 payload = {**payload, "content": f"{payload['content']}\n\n{told}"}
+            if payload.get("status") == "COMPLETED" and prepared.turn_evidence_ids:
+                from audit_agent.agent import planned_work
+                prepared.work.faults += [line for line in planned_work.days_left_out(prepared) if line not in prepared.work.faults]
             settled = completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids))
             if settled is not given:  # the conversation keeps what the user was told
                 for messages in (prepared.agent.messages, prepared.session.get("messages") or []):

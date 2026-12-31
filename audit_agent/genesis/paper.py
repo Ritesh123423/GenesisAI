@@ -185,6 +185,8 @@ def _table_sheet(book: Any, made: Made, about: Sequence[str]) -> Placed:
                     value = value.replace(f"{{{m}}}", f"{letters[m]}{r}")
             elif isinstance(value, pd.Timestamp):
                 value = value.to_pydatetime()
+            elif value is None and (name, r - place.first) in made.words:
+                value = made.words[name, r - place.first]
             elif isinstance(value, str) and value[:1] in "=+-@" and len(value) > 1:
                 cell.data_type = "s"
             cell.value = value
@@ -279,6 +281,9 @@ def _under(made: Made) -> list[str]:
     empty = [c.name for c in made.sheet.columns if c.how == "leave blank" and (made.table is None or made.table[c.name].isna().any())]
     if empty:
         out.append(f"Left blank, to be filled in: {', '.join(empty)}.")
+    planned = {c.name for c in made.sheet.columns if c.how != "leave blank"}
+    if undone := dict.fromkeys([*(c for c in made.blank if c in planned and c in made.traces and made.traces[c].kind in ("blank", "not found", "nothing")), *made.unworked]):
+        out.append("Not worked out, left blank: " + "; ".join(f"{c}" + (f" ({made.unworked[c]})" if c in made.unworked else "") for c in undone) + ".")
     return out + [f"Note: {n}" for n in made.notes]
 
 
@@ -359,7 +364,7 @@ def _checks_sheet(book: Any, notes: Sequence[str], made: Sequence[Made], found: 
             if got is None:
                 continue
             row += 1
-            seen = {"not found": "no", "text": "read, not a figure", "class": "read twice", "blank": "left blank"}.get(got.kind, "yes")
+            seen = "not worked out" if column.name in one.unworked and got.kind == "blank" else {"not found": "no", "text": "read, not a figure", "class": "read twice", "blank": "left blank"}.get(got.kind, "yes")
             for c, v in enumerate((one.sheet.name, column.name, _reached(column, got), seen), 1):
                 cell = ws.cell(row, c, v)
                 cell.border, cell.alignment = _BOX, Alignment(wrap_text=True, vertical="top")
@@ -443,7 +448,7 @@ def open_points(made: Made) -> list[str]:
         return []                                        # nothing was found, and the reply says so
     asked_empty = re.findall(r"([^()&]+?) (?:is|are) (?:blank|empty|missing|not filled)", re.sub(r"\b(?:and|or)\b", "&", made.sheet.only), re.I)      # "Approved By is blank": then it is blank in every row
     planned = [c.name for c in made.sheet.columns if c.how != "leave blank" and not any(idkey(x) in (idkey(c.name), idkey(c.source)) for x in asked_empty)]
-    out = [f"“{c}” in “{name}”: no figure for it could be found in the files" for c in made.blank if c in planned]
+    out = [f"“{c}” in “{name}” was not worked out and is left blank: " + (made.unworked.get(c) or "no figure for it could be found in the files") for c in made.blank if c in planned]
     return out + [f"“{name}”: {_plainly(fault)}" for fault in made.faults if not any(f"“{c}”" in fault or f'"{c}"' in fault for c in made.blank)]
 
 
@@ -466,7 +471,7 @@ def _preview(made: Made, most: int = 10, widest: int = 8) -> str:
         return ""
     shapes = {n: _format_of(n, made.traces.get(n), list(table[n])) for n in names}
     lines = ["| " + " | ".join(names) + " |", "|" + "|".join("---:" if shapes[n] not in ("General", "DD-MM-YYYY") else "---" for n in names) + "|"]
-    lines += ["| " + " | ".join(_cell_text(r[n], shapes[n]) for n in names) + " |" for _, r in table.head(most).iterrows()]
+    lines += ["| " + " | ".join(_cell_text(r[n], shapes[n]) or made.words.get((n, at), "") for n in names) + " |" for at, (_, r) in enumerate(table.head(most).iterrows())]
     if len(table) > most:
         lines.append(f"\n({len(table) - most} more rows are in the workbook.)")
     return "\n".join(lines)

@@ -11,6 +11,7 @@ The model works nothing out here and no figure of the client passes through the 
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import unicodedata
@@ -21,8 +22,8 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import amounts, checker, knowledge, rules, wording
-from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey
+from audit_agent.genesis import amounts, blanks, checker, knowledge, rules, when, wording
+from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey, says_no
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline, Reply
 from audit_agent.workpapers import corrections
 from audit_agent.workpapers.corrections import Look
@@ -129,6 +130,7 @@ class Plan:
     already: list[str] = field(default_factory=list)            # what a follow-up asks for and the workbook has already
     answers: dict[str, str] = field(default_factory=dict)    # wish -> the part of the plan that answers it, where a second look was needed
     model: str = ""
+    days: list[str] = field(default_factory=list)        # the messages whose days (before, after, in March) hold for the rows, see when.py
     seconds: float = 0.0
 
     def told(self) -> dict[str, Any]:
@@ -164,11 +166,6 @@ def _said(texts: Sequence[str]) -> set[str]:
     return {w for t in texts for w in re.findall(r"[a-z]{3,}", t.casefold())}
 
 
-def gaps(f: Frame, column: str) -> list[int]:
-    """The rows in which a column is empty."""
-    return [n for n, v in enumerate(f.df[column].tolist()) if v is None or v != v or isinstance(v, str) and not v.strip()] if column in f.df else []
-
-
 def ranked(evidence: Evidence, request: str) -> list[Frame]:
     """The tables worth showing, the likeliest first: named in the request, holding figures, long."""
     frames = {**evidence.frames, **shared(evidence.frames)}
@@ -188,8 +185,7 @@ def outline(evidence: Evidence, request: str, limit: int = OUTLINE_CHARS) -> tup
     shown: list[Frame] = []
 
     def kind(f: Frame, c: str) -> str:
-        empty = len(gaps(f, c))
-        return f"{f.kinds[c]}, {empty} empty" if 0 < empty < len(f.df) else f.kinds[c]
+        return f"{f.kinds[c]}{blanks.told(f, c)}"
     parts: list[str] = []
     size = 0
     for f in order:
@@ -542,7 +538,7 @@ def check(raw: dict[str, Any], request: str, shown: Sequence[Frame], earlier: st
     by_name = {f"Table {n}": f for n, f in enumerate(shown, 1)}
     if not _STRAY.search(request):
         raw = json.loads(_STRAY.sub("", re.sub(r"\s*纸", " paper", json.dumps(raw, ensure_ascii=False))))
-    plan = Plan(request, str(raw.get("wants") or "").strip())
+    plan = Plan(request, str(raw.get("wants") or "").strip(), days=[request])
     wrong: list[str] = []
     typed = set(_bare(request))
     for a in raw.get("asks") or []:
@@ -1084,14 +1080,14 @@ def _not_done(sheet: Sheet, plan: Plan, frames: Sequence[Frame]) -> None:
     f = next((f for f in frames if f.name in sheet.tables), None)
     if f is None or sheet.only or sheet.first:
         return
-    empty = [c for c in f.kinds if 0 < len(gaps(f, c)) < len(f.df)]
+    empty = [c for c in f.kinds if 0 < len(blanks.lacking(f, c)) < len(f.df)]
     for a in plan.asks:
         if not _NOT_THERE.search(f"{a.words} {a.means}") or re.search(r"\d\s*%|[<>]", a.means):
             continue
         said = {checker._stem(w) for w in _bare(a.means)} - _LITTLE
         meant = [c for c in empty if {checker._stem(w) for w in _bare(c)} - _LITTLE & said]
         if len(meant) == 1:
-            sheet.only = f"{meant[0]} is blank"
+            sheet.only = blanks.without(f, meant[0])
             return
 
 
@@ -1313,7 +1309,7 @@ def _invented(sheet: Sheet, plan: Plan, request: str, used: Sequence[Frame]) -> 
     spoken = idkey(f"{request} {plan.wants} " + " ".join(a.means for a in plan.asks))
     words = {checker._stem(w) for w in wording.split(f"{request} " + " ".join(a.means for a in plan.asks))}
     return [str(v) for u in used for c, kind in u.kinds.items() if kind == "text" and u.df[c].nunique() <= 40 for v in u.df[c].dropna().unique()
-            if len(str(v)) > 3 and re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", sheet.only, re.I) and idkey(str(v)).rstrip("s") not in spoken
+            if len(str(v)) > 3 and not says_no(v) and not when.is_time(str(v)) and re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", sheet.only, re.I) and idkey(str(v)).rstrip("s") not in spoken
             and not any(checker._stem(w) in group and group & words for w in wording.split(str(v)) for group in checker._ALIKE)]
 
 
@@ -1342,7 +1338,7 @@ def _the_day_is_no_condition(sheet: Sheet, request: str, frames: Sequence[Frame]
 def _without_the_invented(plan: Plan, request: str, frames: Sequence[Frame], ends: Any = None) -> None:
     """A condition nobody asked for that the model holds on to is left out, and the reply says so."""
     for sheet in plan.sheets:
-        if column := _the_day_is_no_condition(sheet, request, frames, ends):
+        if not when.limits(sheet, frames, plan.days, ends) and (column := _the_day_is_no_condition(sheet, request, frames, ends)):
             plan.remarks.append(f"“{sheet.name}” has every row, whatever its {column}: I took {ends:%d-%m-%Y} as the day the figures are worked out for, not as a limit on the rows.")
         names = _invented(sheet, plan, request, [f for f in frames if f.name in sheet.tables])
         if not names:
@@ -1375,13 +1371,13 @@ def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any
         if not used:
             continue
         f = used[0]
-        empty = {c: len(g) for u in used for c in u.kinds if 0 < len(g := gaps(u, c)) < len(u.df)}
+        empty = {c: (len(g), blanks.without(u, c)) for u in used for c in u.kinds if 0 < len(g := blanks.lacking(u, c)) < len(u.df)}
         said = " ".join(f"{a.words} {a.means}" for a in plan.asks if not looks_said(a.words) and not _TO_BE_FILLED.search(f"{a.words} {a.means}"))
         met = rules.rows_met(sheet.only, f, ends, request) if sheet.only and len(used) == 1 else None
-        where = ", ".join(f"{c} ({n} rows)" for c, n in empty.items())
+        where = ", ".join(f"{c} ({n} rows)" for c, (n, _) in empty.items())
         if empty and not re.search(r"blank|empty|missing|not filled|\bnull\b", " ".join([sheet.only, *(c.rule for c in sheet.columns)]), re.I) and (met == [] or not sheet.only and _NOT_THERE.search(said)):
-            out[(f'No row of the table meets "{sheet.only}". ' if met == [] else "") + f"The user asks for what is not there or not done. These columns are empty in some rows: {where}. "
-                f'For such rows the condition is only = "<column> is blank".'] = f"which rows are wanted: I could not tell which of the empty columns ({where}) decides it"
+            out[(f'No row of the table meets "{sheet.only}". ' if met == [] else "") + f"The user asks for what is not there or not done. These columns are empty or say no in some rows: {where}. "
+                f'For such rows the condition is one of these: {"; ".join(test for _, test in empty.values())}.'] = f"which rows are wanted: I could not tell which of the columns that are empty or say no in some rows ({where}) decides it"
         invented = _invented(sheet, plan, request, used)
         if invented:
             out[f'The condition "{sheet.only}" picks "{invented[0]}", which the user does not speak of. Leave out what he did not ask for.'] = ""
@@ -1434,6 +1430,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
          log: Callable[[str], None] = lambda _: None) -> tuple[Plan, list[Frame]]:
     """The plan for a request. ``without``: ready-made checks that cannot work on these files. GatewayError when no model can be asked."""
     gateway = gateway or Gateway()
+    dashes = blanks.dashes(list(evidence.frames.values()), request)
     files, shown = outline(evidence, request)
     ends, assumed = counted_to(evidence, request)
     note = layout_for(request, shown)
@@ -1451,7 +1448,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
 
     def answered(plan: Plan, words: str) -> bool:
         """What the rows of the tables and the day of the paper show to be done, without a model."""
-        return _met_by_rows(plan, words, shown, ends) or _rows_chosen(plan, words) or _the_day_alone(words, ends)
+        return _met_by_rows(plan, words, shown, ends) or _rows_chosen(plan, words) or _the_day_alone(words, ends) or when.answered(plan, words, shown, ends)
 
     def finished(plan: Plan) -> Plan:
         """What follows from the plan and the files by themselves; once is enough."""
@@ -1478,6 +1475,8 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _still_to_run(sheet, request, shown, ends)
             _still_owed(sheet, request, shown)
             _year_said(sheet, request, shown, ends)
+            blanks.no_is_a_word(sheet, plan, shown)
+            when.into(sheet, plan, shown, ends)
             _in_time_order(sheet, request, shown)
             if sheet.order and (first := _BY_TIME.search(request)):        # the order answers these words
                 plan.uncovered = [x for x in plan.uncovered if not set(_bare(x)) <= set(_bare(first.group()))]
@@ -1535,6 +1534,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             plan.uncovered.append(a.words)
     plan = finished(plan)
     _without_the_invented(plan, request, shown, ends)
+    plan.remarks += dashes
     return plan, shown
 
 
@@ -1806,6 +1806,11 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
             _spread_bands(sheet, plan, shown)
             _band_total(sheet)
             _waits(sheet)
+        plan.days = when.follow(old.days, message, ends)
+        if plan.days != old.days:                        # "only those after 31 March": read by the program, whatever the model made of it
+            plan.sheets = [copy.copy(s) for s in plan.sheets]
+            for sheet in plan.sheets:
+                when.into(sheet, plan, shown, ends)
         plan.already = [f"“{c['column']}” is already {c['rule']}" for c in changes if c.get("do") == "work out differently" and _applied(before, [c]) == before]
         there = {s.name for s in plan.sheets}
         plan.charts = [c for c in old.charts if c.sheet in there] + [Chart(message.strip(), c["chart"], c["sheet"]) for c in changes if c.get("do") == "chart" and c["sheet"] in there]
@@ -1830,6 +1835,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         except GatewayError:
             pass
     plan.uncovered = list(dict.fromkeys([*(a.words for a in lost), *(a.words for a, _ in _limits_lost(plan, message))]))
+    plan.uncovered = [x for x in plan.uncovered if not when.answered(plan, x, shown, ends)]
     plan.model = reply.model
     carried = {c.name for s in plan.sheets for c in s.columns}
     plan.cautions = {**{k: v for k, v in old.cautions.items() if k in carried}, **plan.cautions}

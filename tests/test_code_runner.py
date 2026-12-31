@@ -132,7 +132,7 @@ class WhatFollowsFromThePlanNeedsNoModel(OnFiles):
     def test_interest_runs_with_the_days_of_each_entry(self):
         rows = [["Party", "Bill Date", "Due Date", "Balance"], ["Asha", datetime(2026, 1, 1), datetime(2026, 1, 30), 36500], ["Asha", datetime(2026, 3, 1), datetime(2026, 4, 30), 73000], ["Ravi", datetime(2025, 3, 1), datetime(2025, 3, 31), 10000], ["Ravi", datetime(2025, 3, 1), None, 5000]]
         dues = Evidence(files(dues=book(Bills=rows)), quick=True)
-        for grouped, want in ((True, [36500 * .12 * 60 / 365, 10000 * .12]), (False, [36500 * .12 * 60 / 365, 0, 10000 * .12, 0])):
+        for grouped, want in ((True, [36500 * .12 * 60 / 365, 10000 * .12]), (False, [36500 * .12 * 60 / 365, 0, 10000 * .12, None])):          # not due yet: nil; no due date: nobody knows, so blank
             columns = [Column("Party", "copy", "Party"), Column("Balance", "work out" if grouped else "copy", "" if grouped else "Balance", "sum of Balance" if grouped else ""), Column("Interest", "work out", "", "12% of Balance")]
             one = Sheet("Dues", [next(iter(dues.frames))], "Party" if grouped else "", columns)
             whole = Plan("interest at 12%", asks=[], sheets=[one])
@@ -140,7 +140,7 @@ class WhatFollowsFromThePlanNeedsNoModel(OnFiles):
             self.assertIn("overdue days", one.columns[2].rule)
             self.assertIn("12% a year", whole.remarks[0])
             made, _, _ = self.made(dues, one.columns, {"means": "days from Due Date to the period end"}, each=one.each_row)
-            self.assertEqual([round(x, 2) for x in made.table["Interest"]], [round(x, 2) for x in want])
+            self.assertEqual([None if x is None or x != x else round(x, 2) for x in made.table["Interest"]], [None if x is None else round(x, 2) for x in want])
             self.assertEqual(made.faults, [])
             self.assertIn("× 12% × days from Due Date", made.traces["Interest"].text)
             self.assertIn("Rows without Due Date: 1", " ".join(made.notes))

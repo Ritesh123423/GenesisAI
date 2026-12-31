@@ -264,6 +264,7 @@ def run_data_request(service: Any, prepared: Any, plan: Any, references: list[di
         content += "\n\n_Based on the table you pasted in this chat; it is not uploaded evidence and has no source file behind it._"
         extra["input_origin"] = [{"origin": "pasted_table", "dataset_id": d["id"], "source": d["name"], "rows": d["row_count"]} for d in datasets if d.get("kind") == "pasted"]
     prepared.work.vouched = "worked out from the rows and checked by the data engine"
+    prepared.work.days_held = any(re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(f.get("value"))) for f in ((outcome or {}).get("plan") or {}).get("filters") or [])
     service._finish_assistant_turn(prepared, content, status, references, stream, extra=extra)
 
 

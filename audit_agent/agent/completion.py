@@ -43,6 +43,7 @@ class Work:
     known: str = ""                                           # words for what the engine did beyond the known pieces
     vouched: str = ""                                         # which engine stands behind the reply; empty means nobody does
     exempt: bool = False                                      # greetings, help, saved lessons: nothing was asked to be done
+    days_held: bool = False                                   # the engine has held its rows against the days the message names ("after 31 March")
 
     def did(self, pieces: Iterable[str], how: str = "") -> None:
         for piece in pieces:

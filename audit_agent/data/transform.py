@@ -15,7 +15,7 @@ from itertools import islice
 from typing import Any, Callable, Iterable, Iterator, List, Optional, Tuple
 
 from audit_agent.data.store import DatasetStore
-from audit_agent.data.values import NUMERIC_KINDS, classify, encode_cell, normalise_key, to_date, to_decimal
+from audit_agent.data.values import NUMERIC_KINDS, classify, encode_cell, is_blank, normalise_key, to_date, to_decimal
 
 MAX_OUTPUT_ROWS = 1_000_000
 MAX_PIVOT_COLUMNS = 50
@@ -76,10 +76,10 @@ def _comparable(raw: Any, target: Any) -> tuple[Any, Any, str]:
 def evaluate_condition(raw: Any, operator: str, value: Any = None, values: list[Any] | None = None) -> bool:
     kind = classify(raw)[0]
     if operator == "is_null":
-        return kind == "empty"
+        return is_blank(raw)
     if operator == "not_null":
-        return kind != "empty"
-    if kind == "empty":
+        return not is_blank(raw)
+    if is_blank(raw) or kind == "empty" and operator not in {"in", "not_in", "eq", "ne"}:
         return False
     if operator in {"in", "not_in"}:
         hit = any(_equal(raw, v) for v in values or [])
@@ -394,7 +394,7 @@ def compile_step(step: dict[str, Any], columns: list[str], dataset_id: str) -> S
 
         def fill(values: list[Any]) -> list[Any]:
             for i, constant in targets.items():
-                if classify(values[i])[0] == "empty":
+                if is_blank(values[i]):
                     values[i] = encode_cell(constant)
                     stats["cells_changed"] += 1
             return values
