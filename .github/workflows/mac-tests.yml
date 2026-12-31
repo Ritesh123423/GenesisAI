@@ -1,0 +1,47 @@
+name: Tests on a Mac
+run-name: Tests on a Mac for run ${{ inputs.asked_by || 'by hand' }}
+
+# Started by the workflow "Daily checks", which waits for it and reports its result. When no Mac comes free within 6 minutes the daily
+# run stops it and tests on Linux, so a run here that says "cancelled" only means that GitHub had no Mac to give. See docs/DAILY_CHECKS.md.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit to test. Empty is the newest one of the branch.
+        type: string
+      asked_by:
+        description: The daily run that asks for it. Leave it empty.
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  tests-mac:
+    name: Tests on a Mac
+    runs-on: macos-latest # Apple silicon
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Without these programs the tests that need them are Blocked, so a failed download does not stop the rest.
+      - name: Programs for scanned pages and office files
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: bash ci/programs.sh
+      - run: |
+          python -m pip install --quiet --disable-pip-version-check --only-binary :all: -r ci/requirements.txt
+      - run: python ci/checks.py tests practice live-server --workers 3 --out check-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: result-tests
+          path: check-results
+          retention-days: 7

@@ -8,7 +8,7 @@ The workflow is [.github/workflows/daily-checks.yml](../.github/workflows/daily-
 
 | Check | Tool | Runs on GitHub |
 |---|---|---|
-| Tests | pytest, every file in its own process | yes, on a Mac runner, because some tests need the macOS sandbox. When no Mac comes free within 6 minutes the tests run on Linux as well; the ones that need a Mac are then Blocked, the report says how many, and the check is at best a Warning. A Mac that comes free later still counts: its result is the one reported. To try the Linux way by hand, start the workflow with `tests_on: linux` |
+| Tests | pytest, every file in its own process | yes, on a Mac runner, because some tests need the macOS sandbox. They are a workflow of their own, "Tests on a Mac", which the daily run starts and waits for. When no Mac comes free within 6 minutes the daily run stops it and the tests run on Linux; the ones that need a Mac are then Blocked, the report says how many, and the check is at best a Warning. A Mac that was not free, or that GitHub took away, no longer turns the daily run red: it is green when Linux passed. It is red when a test failed on either machine or the tests left no result. "Cancelled" in the list of "Tests on a Mac" only means that GitHub had no Mac to give. To try the Linux way by hand, start the workflow with `tests_on: linux` |
 | Lint | ruff, errors only (`ci/ruff.toml`) | yes |
 | Type checks | mypy | yes |
 | Dependency scan | pip-audit on the versions in `ci/requirements.txt` | yes |

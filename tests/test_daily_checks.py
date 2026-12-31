@@ -15,6 +15,7 @@ import checks  # noqa: E402
 import report  # noqa: E402
 
 WORKFLOW = ".github/workflows/daily-checks.yml"
+ON_A_MAC = ".github/workflows/mac-tests.yml"
 
 
 def results(folder: Path, **changed) -> Path:
@@ -58,15 +59,33 @@ def test_tests_on_linux_stand_in_for_a_mac_and_say_what_they_could_not_do(tmp_pa
     assert report.collect(results(tmp_path / "both"), spare)["tests"]["status"] == "Passed"                  # the Mac's own result is the one that counts
 
 
+def test_only_a_missing_mac_is_let_off(tmp_path):
+    """The run is red when the headline begins with "Failed". A Mac that never came leaves no result."""
+    spare = tmp_path / "linux"
+    spare.mkdir()
+    linux = {"status": "Passed", "summary": "900 passed", "counts": {"passed": 900}, "details": [], "blocked": [{"test": "a", "reason": "needs the macOS sandbox"}]}
+    (spare / "tests.json").write_text(json.dumps(linux))
+    no_mac = results(tmp_path / "no-mac")
+    (no_mac / "tests.json").unlink()
+    assert not report.headline(report.collect(no_mac, spare)).startswith("Failed")                          # Linux passed
+    assert report.headline(report.collect(no_mac, tmp_path / "nothing")).startswith("Failed")               # the tests ran nowhere
+    (no_mac / "tests.json").write_text(json.dumps({**linux, "status": "Failed", "summary": "1 failed"}))
+    assert report.headline(report.collect(no_mac, spare)).startswith("Failed")                              # a test failed on the Mac, whatever Linux says
+
+
 @pytest.mark.needs(f"file:{WORKFLOW}")
 def test_the_tests_move_to_linux_only_when_no_mac_is_free():
     text = (ROOT / WORKFLOW).read_text().split("\njobs:\n")[1]
     jobs = dict(zip(re.findall(r"^  ([\w-]+):$", text, re.M), re.split(r"^  [\w-]+:\n", text, flags=re.M)[1:]))
-    mac, linux = (re.sub(r"\n+(?:  #.*\n?)*\Z", "", jobs[k]) for k in ("tests-mac", "tests-linux"))
+    asks, linux = (re.sub(r"\n+(?:  #.*\n?)*\Z", "", jobs[k]) for k in ("tests-mac", "tests-linux"))
+    mac = (ROOT / ON_A_MAC).read_text().rstrip("\n").replace("          ref: ${{ inputs.commit || github.sha }}\n", "")
     assert "runs-on: macos-latest" in mac and "runs-on: ubuntu-latest" in linux
-    assert "needs.free-mac.outputs.free != 'yes'" in linux and '.name == "Tests on a Mac"' in jobs["free-mac"] and "name: Tests on a Mac\n" in mac
+    assert "macos" not in text, "a job of the daily run that waits for a Mac turns the run red when none comes"
+    assert "needs.tests-mac.outputs.free != 'yes'" in linux and "gh workflow run mac-tests.yml" in asks and '-f commit="$GITHUB_SHA"' in asks
+    assert re.search(r"^  workflow_dispatch:$", mac, re.M) and not re.search(r"^  (?:push|pull_request\w*|issue\w*|schedule):", mac, re.M), "only the daily run or a person starts it"
+    assert not any("continue-on-error" in job.split("    steps:\n")[0] for job in jobs.values()) and "continue-on-error" not in jobs["report"], "nothing is let off"
     assert mac.split("    steps:\n")[1].replace("result-tests", "") == linux.split("    steps:\n")[1].replace("linux-tests", ""), "the two jobs must do the same"
-    assert "needs: [plan, tests-mac, free-mac, tests-linux," in jobs["report"] and "--spare linux-results" in jobs["report"]
+    assert "needs: [plan, tests-mac, tests-linux," in jobs["report"] and "--spare linux-results" in jobs["report"]
 
 
 def test_the_history_shows_what_changed_and_a_second_try_of_one_run_is_not_counted_twice(tmp_path, monkeypatch):

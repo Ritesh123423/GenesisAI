@@ -40,66 +40,65 @@ jobs:
           echo "Repository is $seen, asked for: ${WANTED:-the usual}"
           if [ "$seen" = public ] && [ "$WANTED" != linux ]; then echo "mac=yes"; else echo "mac=no"; fi >> "$GITHUB_OUTPUT"
 
+  # The tests on a Mac are a workflow of their own (mac-tests.yml), started from here. As a job of this run they turned it red when no Mac
+  # came free, because GitHub cancels a job that waits for 15 minutes. Here such a Mac is given up after 6 minutes and Linux does what it can.
   tests-mac:
-    name: Tests on a Mac
-    needs: plan
-    if: needs.plan.outputs.mac == 'yes'
-    runs-on: macos-latest # Apple silicon
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      # Without these programs the tests that need them are Blocked, so a failed download does not stop the rest.
-      - name: Programs for scanned pages and office files
-        continue-on-error: true
-        timeout-minutes: 12
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: bash ci/programs.sh
-      - run: |
-          python -m pip install --quiet --disable-pip-version-check --only-binary :all: -r ci/requirements.txt
-      - run: python ci/checks.py tests practice live-server --workers 3 --out check-results
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: result-tests
-          path: check-results
-          retention-days: 7
-
-  # GitHub gives a job up when no Mac came free for 15 minutes. This one looks after 6 minutes and lets Linux do what it can.
-  free-mac:
-    name: Is a Mac free
+    name: Tests on a Mac, when one is free
     needs: plan
     if: needs.plan.outputs.mac == 'yes'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
-      actions: read
+      actions: write # to start the workflow of the Mac, and to stop it when no Mac comes
     outputs:
-      free: ${{ steps.look.outputs.free }}
+      free: ${{ steps.mac.outputs.free }}
     steps:
-      - id: look
+      - id: mac
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          free() { echo "free=$1" >> "$GITHUB_OUTPUT"; }
+          runs="repos/$GITHUB_REPOSITORY/actions"
+          if ! gh workflow run mac-tests.yml --ref "$GITHUB_REF_NAME" -f commit="$GITHUB_SHA" -f asked_by="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"; then
+            echo "The tests on a Mac could not be started, so they run on Linux."; free no; exit 0
+          fi
+          id=""; state=""
           for try in $(seq 36); do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name == "Tests on a Mac") | .status' || true)
-            echo "$try: ${state:-not known}"
-            if [ "$state" = in_progress ] || [ "$state" = completed ]; then echo "free=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
+            [ -n "$id" ] || id=$(gh api "$runs/workflows/mac-tests.yml/runs?per_page=20" --jq ".workflow_runs[] | select(.display_title | endswith(\" $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\")) | .id" | head -n 1 || true)
+            [ -z "$id" ] || state=$(gh api "$runs/runs/$id/jobs" --jq '.jobs[0].status' || true)
+            echo "$try: run ${id:-not there yet}, ${state:-not known}"
+            if [ "$state" = in_progress ] || [ "$state" = completed ]; then break; fi
           done
-          echo "No Mac came free in 6 minutes, so the tests run on Linux as well."
-          echo "free=no" >> "$GITHUB_OUTPUT"
+          if [ "$state" != in_progress ] && [ "$state" != completed ]; then
+            echo "No Mac came free in 6 minutes, so the tests run on Linux."
+            [ -z "$id" ] || gh api --method POST "$runs/runs/$id/cancel" > /dev/null || true
+            free no; exit 0
+          fi
+          echo "A Mac is free: https://github.com/$GITHUB_REPOSITORY/actions/runs/$id"
+          for try in $(seq 180); do
+            if [ "$(gh api "$runs/runs/$id" --jq .status || true)" = completed ]; then break; fi
+            sleep 15
+          done
+          if gh run download "$id" --name result-tests --dir check-results; then free yes; exit 0; fi
+          ended=$(gh api "$runs/runs/$id" --jq .conclusion || true)
+          echo "The Mac left no result; its run ended as: ${ended:-not known}"
+          # Cancelled: GitHub took the Mac away, and Linux stands in. Anything else is a failure: the report says that the tests left no result.
+          if [ "$ended" = cancelled ]; then free no; else free yes; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.mac.outputs.free == 'yes'
+        with:
+          name: result-tests
+          path: check-results
+          if-no-files-found: ignore
+          retention-days: 7
 
-  # The tests that need the macOS sandbox are Blocked here, never passed. When a Mac comes free after all, its result is the one reported.
+  # The tests that need the macOS sandbox are Blocked here, never passed.
   tests-linux:
     name: Tests on Linux
-    needs: [plan, free-mac]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.free-mac.outputs.free != 'yes' }}
+    needs: [plan, tests-mac]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tests-mac.outputs.free != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -191,7 +190,7 @@ jobs:
 
   report:
     name: Report
-    needs: [plan, tests-mac, free-mac, tests-linux, static, ai-review]
+    needs: [plan, tests-mac, tests-linux, static, ai-review]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
