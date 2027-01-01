@@ -197,6 +197,8 @@ Sealed requests (`benchmark/sealed.py`, 25 requests, real model, each measured o
 | `e4bf8b0` | 6 | 13 | 4 | 8 | 6 (the same ones) |
 | `bf61b1e` | 7, final | 13 | 4 | 8 | 6 (the same ones) |
 | `35e6402` | false Completed first (31 Dec) | 17 | 2 | 6 | 2 (requests 16, 20) |
+| `2bdc361` | removals and splits (31 Dec, 1 Jan) | 16 | 1 | 8 | 3 (requests 12, 16, 20) |
+| `2bdc361` | second set, 26 to 50, first try | 15 | 7 | 3 | 2 (requests 27, 45) |
 
 Of the six false ones on the first try, three (5, 8, 24) left out a condition on the date and listed every row, one (15) looked for an empty cell where the file says No and found nothing, one (16) builds on 15, and one (10) filled the column of increases with zeros. None of the replies noticed.
 
@@ -224,3 +226,42 @@ Two are false: 16, as before, and 20, which is new: it was wrong and Partial, an
 - 20, a figure and a count for each of two groups: the table was made from rows already limited to one group, so the other group got its figure and a count of 0. General cause: a split into both sides is built after a choice of one side, and rows that nobody asked to leave out are noted but do not stop Completed.
 GitHub run 52924258596 is green with the new hand-over (a Mac was free, 'Tests on Linux' skipped). What the run does when no Mac comes, when GitHub takes it away, when it breaks down and when the workflow cannot start is tested with a stand-in for `gh` (`tests/test_daily_checks.py`), not yet seen on GitHub itself.
 
+## Rows that are taken out, and splits that start from all rows (31 Dec 2026)
+
+Commits `eb94144` (app) and `2bdc361` (second sealed set, hashes only). Git history was not rewritten. Written for the two causes behind the last two false Completed (16 and 20). **The sealed run shows that both are still false**, and that the removal reader made a new one; see the scores below.
+
+| Cause | What the program does now | Where |
+|---|---|---|
+| "Remove those that ..." was read as a choice, so exactly the rows that should go were kept | Remove, exclude, drop, other than, except, without, "hata do", "ke alawa", "छोड़कर" and their like are read from the message, in the first request and in a follow-up. The program works out which rows they mean and turns the test round itself; the model is only asked which rows a description means, never the direction. Two conditions joined by "and" are read as both or as either from the way the sentence describes the rows, and the reply says how many rows were taken out and by which test. A later "put them back" undoes it | new `genesis/removal.py`; `genesis/planner.py`, `genesis/when.py`, `genesis/wording.py` |
+| The checker tested that a condition was applied, not which way | Every row left in the finished table is held against what was to go. One that meets it, a row that is gone although it does not, or words nobody could read: not Completed. Ready-made checks, which look at whole files, say which rows they did not leave out | `removal.kept`, `removal.outside`; `checker.refused`; `agent/planned_work.py` |
+| A split was built from rows already limited to one of its own groups | Such a condition is dropped and the reply says so; conditions on something else, on days and removals stay | new `genesis/groups.py` |
+| A group with no rows passed | A group that comes out empty, is missing, or counts 0 beside an amount, although the file has rows for it: Partial, with the number of rows it should have | `groups.emptied`; `checker.refused` |
+| Found with the real model: "if late then 1 else 0" in a table that adds up went to the model as a program, which once counted every row as in time | It is the count, or the sum, where the test holds, and the program works it out. So is a table with one row for each class | `groups.as_figures`; `genesis/rules.py` |
+| Found with the tests: `count where ...` counted every row, "Mode = 'Cash' and Amount > 5" lost its second half, and a name with "and" in it was cut in two | Read as they stand | `genesis/rules.py`, `genesis/wording.py` |
+
+New tests on two made-up files, a donations register and a courier's parcels: `tests/test_taken_out.py` (28).
+Planner patterns: 356 (were 362), alternatives 1,410 (1,413), listed words 1,305 (the same); the limits in `ci/baseline.json` were lowered to these. That count covers `planner.py` and `rules.py` only. The words that take rows out are a language list of their own: about 1,000 in `removal.py`, in English, Hindi and Hinglish spellings.
+All tests on `eb94144`: 1,092 passed, 0 failed, 12 skipped; with the second sealed set 1,093 passed, 0 failed, 13 skipped (Tesseract, LibreOffice and a fixture that are not on this Mac; one more in that run only, not found again). The three labs 51 of 51.
+
+GitHub: runs of `96a7b8c`, `eb94144` and `2bdc361` green, each with the tests on a Mac.
+
+Known limits: "cash wale nikal do" can mean "list them" or "take them out"; it takes rows out only with "ko", or with "list se", "isme se". Rows that stand twice are not reduced to one: "remove duplicates" says Partial.
+
+Sealed requests, both sets asked once on an exact copy of `2bdc361`, first try, nothing changed because of the result:
+
+| Set | Fully right | Partly right | Wrong | False Completed |
+|---|---|---|---|---|
+| Old, 1 to 25 | 16 (was 17) | 1 (2) | 8 (6) | 3: 12, 16, 20 (was 2: 16, 20) |
+| New, 26 to 50 | 15 | 7 | 3 | 2: 27, 45 |
+
+Causes, read after the scores and **not fixed**:
+
+| Request | What went wrong |
+|---|---|
+| 12, new, made by this work (it was right before, and Partial) | A word for the total of a period was read as days, the removal then took out every row, and "nothing is left" passed as Completed |
+| 16 | The Hindi verb that can mean "list them" or "take them out" stood with a pronoun the reader does not know, so it was no removal and nothing tested the direction. A verb with two meanings has to be asked about, not passed over |
+| 20 | The rule of a column names a condition, but its amount takes in every row; the amount of the other group is a copy of it. A count is worked out again from its condition, an amount is not |
+| 27 | A follow-up on a reply that was Partial says Completed: what was open before is forgotten. The removal itself was right |
+| 45 | A ready-made check for bills paid twice goes by bill number. The message gave another test for it, and the reply did not say that it was not used |
+
+The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
