@@ -1346,6 +1346,7 @@ def _without_the_invented(plan: Plan, request: str, frames: Sequence[Frame], end
     for sheet in plan.sheets:
         if not when.limits(sheet, frames, plan.days, ends) and (column := _the_day_is_no_condition(sheet, request, frames, ends)):
             plan.remarks.append(f"“{sheet.name}” has every row, whatever its {column}: I took {ends:%d-%m-%Y} as the day the figures are worked out for, not as a limit on the rows.")
+        plan.remarks += blanks.keyless_stay(sheet, frames, request, bool(_SOME.search(request)))
         names = _invented(sheet, plan, request, [f for f in frames if f.name in sheet.tables])
         if not names:
             continue

@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from audit_agent.genesis import wording
-from audit_agent.genesis.evidence import WORDS, Frame, says_no, words_in
+from audit_agent.genesis.evidence import WORDS, Frame, idkey, says_no, words_in
 
 _EMPTY = re.compile(r"\b(?:blank|empty|not filled|unfilled|khaa?li)\b|खाली|ख़ाली", re.I)
 _AS_EMPTY = re.compile(r"(?:(?<!\w)[-–—](?!\w)|\bdash(?:es)?\b|\bhyphens?\b|\bnil\b|\bno\b|\bn/?a\b)\W{1,4}(?:\w+\W+){0,3}?(?:as|is|are|means?|ko|matlab)\W+(?:\w+\W+){0,2}?(?:blank|empty|khaa?li|missing)\b", re.I)
@@ -74,6 +74,34 @@ def dashes(frames: Sequence[Frame], request: str) -> list[str]:
 # --------------------------------------------------------------------------------------------------- "is blank" in a plan
 def _looked_for(text: str, column: str) -> re.Match[str] | None:
     return re.search(rf"(?<!\w){re.escape(column)}\s*(?:\bis|\bare|=+)\s*(not\s+)?(?:blank|empty|missing|null|none|not filled(?: in)?|''|\"\")(?!\w)", text, re.I)
+
+
+def keyless_stay(sheet: Any, frames: Sequence[Frame], request: str, some: bool) -> list[str]:
+    """A list of accounts limited to "Account No is not blank" loses the accounts nobody gave a number, and with them their amounts: often what
+    an auditor looks for. Such a condition is the model's own. It is taken out where it tests the name or number the rows go by and a row it
+    shuts out has an amount, unless the user wants ``some`` rows only and speaks of that name. Returns what the reply has to say."""
+    from audit_agent.genesis import rules
+    if not sheet.only or "or" in sheet.only.casefold().split() or len(sheet.tables) != 1 or (f := next((f for f in frames if f.name in sheet.tables), None)) is None:
+        return []
+    each, first = idkey(sheet.each_row), next((c for c in sheet.columns if c.how != "leave blank"), None)
+    of = idkey(f"{first.source} {first.rule}") if first is not None else ""
+    said, parts = idkey(request), " ".join(sheet.only.split()).split(" and ")
+    out: list[str] = []
+    for column, kind in f.kinds.items():
+        key = idkey(column)
+        if kind == "number" or kind == "date":               # an amount is no name, and a day often says that something was done
+            continue
+        empty = set(gaps(f, column)) if key and (key in each or key in of or len(each) > 3 and each.removeprefix("each") in key) else set()
+        if not empty or some and key in said or not any(float(f.df[c].iloc[n] or 0) for c, k in f.kinds.items() if k == "number" for n in empty if f.df[c].iloc[n] == f.df[c].iloc[n]):
+            continue
+        for part in [p for p in parts if key in idkey(p)]:
+            met = rules.rows_met(part, f, None, "")
+            gone = set(range(len(f.df))) - set(met) if met is not None else set()
+            if gone and empty <= gone <= set(lacking(f, column)):
+                parts.remove(part)
+                sheet.only = " and ".join(parts)
+                out.append(f"{len(gone)} rows of {f.source} have no “{column}” but do have amounts. They are in “{sheet.name}” with that cell as it is in the file. Tell me if you want them left out.")
+    return out
 
 
 def no_is_a_word(sheet: Any, plan: Any, frames: Sequence[Frame]) -> None:

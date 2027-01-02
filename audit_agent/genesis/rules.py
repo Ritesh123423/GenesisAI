@@ -76,7 +76,8 @@ def expression(rule: str, kinds: dict[str, str]) -> str:
     if len(names) > 1 and all(kinds[n] in ("text", "id") for n in names):
         if re.fullmatch(r"(?:\s|\band\b|[+,|&/–-]|'[^'\w]*'|\"[^\"\w]*\")*", re.sub("\x00\\d+\x01", " ", rest)):
             order = [names[int(n)] for n in re.findall("\x00(\\d+)\x01", rest)]
-            return " + ' - ' + ".join(f"df[{n!r}].fillna('').astype(str)" for n in order)
+            joined = " + ' - ' + ".join(f"df[{n!r}].fillna('').astype(str)" for n in order)
+            return f"({joined}).str.replace(r'^( - )+|( - )+$', '', regex=True)"      # one of them is empty: no dash without a second name
         return ""
     for words, sign in _SAID:
         rest = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", sign, rest, flags=re.I)
@@ -343,7 +344,7 @@ def rows_met(only: str, f: Frame, ends: Any, said: str) -> list[int] | None:
 def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, days: str = "") -> str:
     """A condition written out with columns of the table ("Selling Price < Cost Rate", "Due Date < 31-03-2025 and Balance > 0"), as
     pandas; else empty. ``days``: what the bare word "days" stands for."""
-    rule = re.sub(rf"(?<!\w){ENTRIES} ", "", rule)
+    rule = re.sub(rf"(?<!\w){ENTRIES} ", "", rule).replace("<>", "!=")
     rule = re.sub(r"^\s*(?:only |where |rows |items |those |yes |if )*(?:where |if |with )?", "", rule.strip(), flags=re.I).strip(" .")
     rule = re.sub(r"(?:,|;|then)?\s*(?:yes\b)?\s*(?:,|;)?\s*(?:otherwise|else)\s*:?\s*'?no'?$", "", rule, flags=re.I).strip()
     whole = re.fullmatch(r"([^'\"<>=!]+?)\s*(==?|!=)\s*(['\"])([^'\"]+)\3", rule)       # one name in quotation marks, whatever words it holds
@@ -369,8 +370,9 @@ def tested(rule: str, kinds: dict[str, str], f: Frame, ends: Any, said: str, day
             column = next((c for c in kinds if idkey(c) == idkey(blank.group(1))), "")
             if not column:
                 return ""
+            filled = (bool(blank.group(2)) != bool(blank.group(3))) != blank.group(1).rstrip().endswith("!")      # "is not blank", "is filled", "!= ''"
             empty = (f"(df[{column!r}].isna() & df[{WORDS + column!r}].isna())" if WORDS + column in f.df else f"df[{column!r}].isna()") if kinds[column] in ("date", "number") else f"(df[{column!r}].fillna('').astype(str).str.strip() == '')"
-            codes.append(f"(~{empty})" if blank.group(2) and not blank.group(3) or blank.group(3) and not blank.group(2) else f"({empty})")
+            codes.append(f"(~{empty})" if filled else f"({empty})")
             continue
         if named := _named_rows(part, kinds, f):
             codes.append(f"({named})")
