@@ -266,6 +266,22 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Work order, phase 1B: an independent check on the removal reader (2 Jan 2027)
+
+Commit: `c61cf7c`.  
+Tests: 1,156 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305, the same. Readers 69 / 512 / 3,063 (was 3,073), with the nine words of the tripwire counted in it.
+
+What changed:
+
+1. **No certainty, no removal.** When the answer comes without the model's chances, or with fewer or more of them than it has descriptions, "no" becomes a question and every description counts as unsure. `intent.py`
+2. **A reading belongs to its engagement and its whole message.** It is kept by engagement, text and kind of message; a part of a message, or a longer text around it, finds nothing. `intent.py`
+3. **Tripwire.** Nine words (remove, exclude, except, drop, hata, chhod, nikal, मत, बिना) are looked up without the model. One of them next to rows the model read as wanted gives one question before the work, and Partial when it was not answered. It never takes a row out. It is asked for the plan (`removal.unsure`), and once more from the message when the finished table is checked (`removal.kept`). It stays silent when the word belongs to something else: the borders, a tax, a column, "ki list nikal do". `removal.py`
+
+The room for the nine words came from 22 words that stood twice in two lists of `asked.py` which are only ever used together; the combined list is the same as before.
+
+Consequence: a request like "sirf cash wale nikalo" is now asked about once, although the model is sure of it, because "nikal" can mean both.
+
 ## Work order, phase 1: the five causes of a false Completed (2 Jan 2027)
 
 Commit: `aeeb5be`.  
