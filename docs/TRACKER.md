@@ -284,6 +284,15 @@ Found while testing and fixed: in a chat that held a file, "What must be reporte
 
 GitHub's run for phase 6 passed all tests (Linux: 1,101 passed, 153 blocked) but ended Failed: 604 type errors, 3 over the limit of 601, from one variable name used for two things. Phase 7 added 5 from one line. Types are checked only there. Both corrected in `107f997`; no behaviour changed.
 
+Final scoring: both sealed sets asked once, on `e120d88`, with the real model. The Mac was on power with the lid open.
+
+| Set | Fully right | Partly right | Wrong | False Completed |
+|---|---|---|---|---|
+| Old, 1 to 25 | 16 (was 16) | 1 (1) | 8 (8) | 2: 16, 20 (was 3: 12, 16, 20) |
+| New, 26 to 50 | 17 (was 15) | 6 (7) | 2 (3) | 0 (was 2: 27, 45) |
+
+"Was" is the run on `2bdc361`. Nothing was changed because of the result. No request failed for lack of the model. The app on port 8787 was used with the same local model during requests 3, 4, 12 and 15, and tests ran beside 19 to 35; that made them slower. 12, 27 and 45 are no longer false; 16 and 20 still are. The run took 63 minutes.
+
 Trial with the real model, a bank statement attached: "Which clause of CARO asks about fraud, and which form is filed?" gave clause (xi) and Form ADT-4 with the source, Completed, in 10 seconds.
 
 Changed expectations in existing tests, from point 1: the made-up bank list of `test_honest_checker.py` got a maturity date for its deposit, and the list without one is now a test of its own that must ask.
