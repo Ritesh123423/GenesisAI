@@ -266,6 +266,31 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Work order, phase 5: cash and bank classes (2 Jan 2027)
+
+Commit: `a041a7f`.  
+Tests: 1,211 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 460 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+What changed, in `genesis/cash_class.py`:
+
+1. **A loan, overdraft or cash credit is a borrowing only when the balance is below nil or the text names no asset.** An FD under lien for a term loan stays an asset. A loan or an advance the company has given is no borrowing and no cash: the cell is left blank and the head is asked. "Overdraft against FD" with a balance above nil can be either, so it is asked too.
+2. **A deposit goes by its original maturity** (Ind AS 7 para 7, Schedule III), read from the day it was made and the day it falls due, from a tenure column, or from its name ("FD 15 months", "12M", "6 mahine"). 3 months or less: cash and cash equivalents. Over 3 and up to 12 months, earmarked balances and unpaid dividend accounts: bank balances other than cash and cash equivalents. Over 12 months: other financial assets (non-current). When the file does not say it, or its name and its dates disagree, the cell stays blank, the reply is Partial and asks. "6 months" or "1 Oct 2025 to 1 Apr 2026" answers it, and the reply is then Completed.
+3. **A balance below nil with no OD or CC words is a book overdraft** under other financial liabilities, with one question for all such accounts. "Yes" moves a single one to Borrowings.
+
+Found in a trial with the real model and fixed by the general cause: the plan took the class over as a copy of "Type of account", so no rule ran at all. A column the layout works out is a copy only when the column of the file is that column (`planner.py`, no pattern added). A plain current or savings account the model had called a borrowing is now settled by the program. In the last run all 8 accounts of the made-up file stood under the right head.
+
+Also: an open point is closed when its question is answered (`completion.answered`); before, it was said again.
+
+Changed expectations in existing tests: the head is now called "Bank balances other than cash and cash equivalents", and a current account below nil is a book overdraft where it was a borrowing. Both follow from the order.
+
+Limits:
+
+- A deposit made for over 12 months that falls due within 12 months of the period end is put under non-current, as ordered. Schedule III looks at the time that is left to split current from non-current.
+- A deposit with only a maturity date is asked, unless it falls due more than 12 months after the period end.
+- Escrow and other restricted accounts are known as earmarked only when the file says earmarked, lien, margin or unpaid dividend; otherwise the model's reading stands and is read twice.
+- In the same trial the reply also listed the client's name ("Neela Textiles ke liye") as a wish nobody fulfilled. That is an older weakness of the wish check, not part of this phase, not changed.
+
 ## Work order, phase 4: knowledge citations (2 Jan 2027)
 
 Commits: `6bb327d`, `7f4330f`.  
