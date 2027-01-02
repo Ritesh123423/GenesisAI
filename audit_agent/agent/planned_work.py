@@ -312,6 +312,7 @@ def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], e
         return "", [], [f"the table “{s.name}”: {unable}" for s in plan.sheets]
     stream.publish("tool_start", {"step": 2, "tool": "make_workpaper", "arguments": {"files": [r["filename"] for r in _attached(prepared)], "sheets": [s.name for s in plan.sheets]}})
     ends, assumed = planner.counted_to(evidence, request)
+    plan.assumed_end = bool(assumed)
     client, period = _about(evidence, None if assumed else ends)
     made: list[runner.Made] = []
     with _Alive(log) as said:

@@ -67,7 +67,12 @@ class Work:
 
 def wants_to_know(request: str) -> bool:
     """A question about a subject ("what is section 40A(3)?"), not work to be done on the files."""
-    return bool(_TO_KNOW.search(request or "")) and not _THESE_FILES.search(request or "")
+    return bool(_TO_KNOW.search(request or "")) and not of_these_files(request)
+
+
+def of_these_files(request: str) -> bool:
+    """Whether a request speaks of the files themselves: "in this sheet", "our ledger", "the client's books"."""
+    return bool(_THESE_FILES.search(request or ""))
 
 
 def missing(work: Work) -> list[str]:

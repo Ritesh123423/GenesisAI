@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, data_tools, task_router
+from audit_agent.genesis import cash_class
 from audit_agent.workpapers import checks, corrections, full_review, grounds, revision
 from audit_agent.workpapers.corrections import Change, Check, Figure, Known, Look, Setting, Unclear, Undo, Wording
 
@@ -299,7 +300,7 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
             return True
         if wishes and _planned(state) and all(getattr(w, "words", "") == prompt.strip() for w in wishes):
             wishes = None                                # no answer to the question but another wish: read like any other message
-        answer = str(waiting["wish"].get("question") or "") if wishes else ""
+        answer = str(waiting.get("first") or waiting["wish"].get("question") or "") if wishes else ""
         wishes = [*wishes, *rest] if wishes is not None else None
         for wish in wishes or []:   # the log shows the request and the answer that completed it
             if wish.words != prompt.strip() and (wish not in rest or asked.lacks == "grounds" and isinstance(wish, Figure)):
@@ -373,13 +374,16 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     text = "\n\n".join(x for x in (*result.said, getattr(work, "reply", "")) if x)
     if result.question is not None:
         question = result.question
-        prepared.session["pending_correction"] = {"artifact": record["id"], "wish": corrections.to_data(question), "rest": [corrections.to_data(w) for w in result.rest], "open": list(result.open)}
+        before = (waiting or {}).get("first") or asked.question if asked is not None and asked.lacks == question.lacks == "term" else ""      # asked on about the same account: the first question is still the open one
+        prepared.session["pending_correction"] = {"artifact": record["id"], "wish": corrections.to_data(question), "rest": [corrections.to_data(w) for w in result.rest], "open": list(result.open), **({"first": before} if before else {})}
         unproven = question.lacks == "grounds"           # the old figure stands, so the work is done in part; what is left is listed with the status
         left = [] if unproven else [f"- {line[:1].upper()}{line[1:]}" for line in prepared.work.faults]
         text = "\n\n".join(x for x in (text, "**Not done:**\n" + "\n".join(left) if left else "", question.question) if x)
         _finish(service, prepared, prompt, references, stream, text, "PARTIAL" if unproven else "NEEDS_INPUT",
                 {"clarification": {"question": question.question, "options": question.options, "field": "correction"}, **({"artifacts": files_out} if files_out else {})})
         return True
+    if waiting and waiting["wish"].get("lacks") == "ends" and result.changed and (then := cash_class.question(work.tables)) is not None:      # with the balance sheet date known, one account is still open
+        prepared.session["pending_correction"] = {"artifact": record["id"], "wish": corrections.to_data(then), "rest": []}
     _finish(service, prepared, prompt, references, stream, text, "COMPLETED", {"artifacts": files_out} if files_out else None)
     return True
 

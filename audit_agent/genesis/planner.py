@@ -134,6 +134,7 @@ class Plan:
     checked_by: str = ""                                 # the model that looked whether every wish is delivered
     days: list[str] = field(default_factory=list)        # the messages whose days (before, after, in March) hold for the rows, see when.py
     removed: dict[str, dict[str, Any]] = field(default_factory=dict)      # "remove the cash payments" -> the tests of the rows that have to go, see removal.py
+    assumed_end: bool = False                            # nobody named the day everything is counted to, see counted_to
     seconds: float = 0.0
 
     def told(self) -> dict[str, Any]:

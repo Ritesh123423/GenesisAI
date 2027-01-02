@@ -4620,6 +4620,12 @@ function openEngagementForm(existing) {
             ${['PLANNING', 'FIELDWORK', 'REVIEW', 'COMPLETE', 'ARCHIVED'].map(s => `<option value="${s}" ${existing?.status === s ? 'selected' : ''}>${Fmt.label(s)}</option>`).join('')}
           </select></div>
       </div>
+      <div class="grid grid-2" style="gap:12px">
+        <div class="field"><label for="eg-land">Country</label>
+          <input class="input" id="eg-land" placeholder="India" value="${esc(existing?.jurisdiction || '')}" /></div>
+        <div class="field"><label for="eg-framework">Reporting framework</label>
+          <input class="input" id="eg-framework" placeholder="Ind AS" value="${esc(existing?.framework || '')}" /></div>
+      </div>
       <div class="field"><label for="eg-areas">Audit areas</label>
         <input class="input" id="eg-areas" placeholder="Cash &amp; Bank, Accounts Payable, Revenue Cut-off"
           value="${esc((existing?.audit_areas || []).join(', '))}" />
@@ -4645,6 +4651,8 @@ function openEngagementForm(existing) {
       org_id: body.querySelector('#eg-org').value,
       reporting_period: body.querySelector('#eg-period').value.trim(),
       deadline: body.querySelector('#eg-deadline').value,
+      jurisdiction: body.querySelector('#eg-land').value.trim(),
+      framework: body.querySelector('#eg-framework').value.trim(),
       status: body.querySelector('#eg-status').value,
       audit_areas: body.querySelector('#eg-areas').value.split(',').map(s => s.trim()).filter(Boolean),
     };
@@ -8186,6 +8194,12 @@ function openKnowledgeForm() {
       <div class="field"><label for="k-src">Source / provenance</label>
         <input class="input" id="k-src" placeholder="Audit manual section 4.2 · reviewed by J. Mehta" />
         <span class="hint">Record where this came from. Records created as pending are not used until approved.</span></div>
+      <div class="grid grid-2" style="gap:12px">
+        <div class="field"><label for="k-land">Country</label><input class="input" id="k-land" placeholder="Any" /></div>
+        <div class="field"><label for="k-framework">Reporting framework</label><input class="input" id="k-framework" placeholder="Any" /></div>
+        <div class="field"><label for="k-from">In force from</label><input class="input" id="k-from" type="date" /></div>
+        <div class="field"><label for="k-to">In force until</label><input class="input" id="k-to" type="date" /></div>
+      </div>
     </div>`);
   body.querySelector('#k-scope').onchange = e => {
     const sel = body.querySelector('#k-eng');
@@ -8206,7 +8220,9 @@ function openKnowledgeForm() {
     const res = await API.createKnowledge({
       title, content, category: body.querySelector('#k-cat').value, scope, status: 'PENDING',
       engagement_id: scope === 'ENGAGEMENT' ? body.querySelector('#k-eng').value : null,
-      provenance: { source: body.querySelector('#k-src').value.trim(), recorded_by: (Store.user || {}).full_name || 'local' },
+      provenance: { source: body.querySelector('#k-src').value.trim(), recorded_by: (Store.user || {}).full_name || 'local',
+        ...Object.fromEntries([['jurisdiction', '#k-land'], ['framework', '#k-framework'], ['effective_from', '#k-from'], ['effective_to', '#k-to']]
+          .map(([key, at]) => [key, body.querySelector(at).value.trim()]).filter(([, v]) => v)) },
     });
     delete btn.dataset.busy;
     if (!res.ok) { fail('Not saved', res.error); return; }

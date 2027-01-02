@@ -66,7 +66,7 @@ def _number(pieces: list[str], i: int) -> tuple[float, int, bool] | None:
     while at < len(pieces):
         word = pieces[at].casefold()
         fits = part == 0 or part % 100 == 0
-        if word[0].isdigit() and not part:
+        if word[0].isdecimal() and not part:
             part, sure = float(word.replace(",", "")), True
         elif word in _SAID and (fits and _SAID[word] < 100 or part % 10 == 0 and part % 100 >= 20 and _SAID[word] < 10) and (at == i or word in _COUNTING):
             part, sure = part + _SAID[word], sure or word in _COUNTING and word != "one"
@@ -88,9 +88,15 @@ def figures(text: str) -> dict[tuple[str, float | str], str]:
     """Every figure of a text, whichever way it is written, and the words it stands in: "six months", "a 6-month" and "half a year" are one figure, so are
     "5 lakh" and "5,00,000", "ten per cent" and "10%". A number with letters of its own ("43B", "45-IA") is one of its kind. "One" by itself ("one of them") and "first" are no figures."""
     text = _plain(text)
+    return {figure: text[start:end] for figure, start, end in places(text)}
+
+
+def places(text: str) -> list[tuple[tuple[str, float | str], int, int]]:
+    """The figures of ``figures``, each time one stands there, with where it starts and ends."""
+    text = _plain(text)
     found = [(m.group(), m.start(), m.end()) for m in _PIECES.finditer(text)]
     pieces = [p for p, _, _ in found]
-    out: dict[tuple[str, float | str], str] = {}
+    out: list[tuple[tuple[str, float | str], int, int]] = []
     waiting: tuple[float, int, str] | None = None           # the "3" of "3 to 5 years"
     i = 0
     while i < len(pieces):
@@ -100,13 +106,13 @@ def figures(text: str) -> dict[tuple[str, float | str], str]:
             continue
         value, at, sure = read
         start, ends = found[i][1], found[at - 1][2]
-        close = re.match(r"-?([A-Z]{1,3})(?![^\W_])|([A-Za-z]{1,3})(?![^\W_])", text[ends:]) if pieces[at - 1][0].isdigit() else None
+        close = re.match(r"-?([A-Z]{1,3})(?![^\W_])|([A-Za-z]{1,3})(?![^\W_])", text[ends:]) if pieces[at - 1][0].isdecimal() else None
         if close and not (close.group().casefold() in _UNITS or any(p.fullmatch(close.group().lstrip("-")) for p, _, _ in _PERIODS) or _PERCENT.fullmatch(close.group())):
             letters = (close[1] or close[2]).casefold()
             if letters in ("st", "nd", "rd", "th"):
-                out[("number", value)] = text[start:ends + 2]
+                out.append((("number", value), start, ends + 2))
             else:
-                out[("code", f"{value:.10g}{letters}")] = text[start:ends + len(close.group())]
+                out.append((("code", f"{value:.10g}{letters}"), start, ends + len(close.group())))
             i, waiting = at + (2 if close.group().startswith("-") else 1), None
             continue
         if pieces[at:at + 1] == ["("] and pieces[at + 2:at + 3] == [")"] and (again := _number(pieces, at + 1)) and again[0] == value:
@@ -127,10 +133,11 @@ def figures(text: str) -> dict[tuple[str, float | str], str]:
                     break
         last = found[at + used - 1][2] if used else ends
         if waiting and kind != "number" and re.fullmatch(r"\s*(?:-|–|/|to|or|and|se)\s*", text[waiting[1]:start], re.I):
-            out.pop(("number", waiting[0]), None)
-            out[(kind, round(waiting[0] * size, 6))] = text[waiting[1] - len(waiting[2]):last]
+            if out and out[-1][0] == ("number", waiting[0]):
+                out.pop()
+            out.append(((kind, round(waiting[0] * size, 6)), waiting[1] - len(waiting[2]), last))
         if kind != "number" or sure:
-            out[(kind, round(value * size, 6))] = text[start:last]
+            out.append(((kind, round(value * size, 6)), start, last))
         waiting = (value, ends, text[start:ends]) if kind == "number" else None
         i = at + used if used else read[1]
     return out

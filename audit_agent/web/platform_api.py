@@ -796,7 +796,7 @@ class PlatformAPI:
         eng = self.db.create_engagement(
             org_id=org_id, name=name, reporting_period=_str(body, "reporting_period"),
             audit_areas=[str(a) for a in areas], deadline=_str(body, "deadline"),
-            created_by=user["id"], status=status,
+            created_by=user["id"], status=status, jurisdiction=_str(body, "jurisdiction"), framework=_str(body, "framework"),
         )
         self.db.assign_engagement_member(eng["id"], user["id"], "Lead Auditor")
         self._log(user, "engagement_created", "engagement", eng["id"], eng["id"], {"name": name})
@@ -814,6 +814,9 @@ class PlatformAPI:
             sets.append("reporting_period=?"); params.append(_str(body, "reporting_period"))
         if "deadline" in body:
             sets.append("deadline=?"); params.append(_str(body, "deadline"))
+        for column in ("jurisdiction", "framework"):
+            if column in body:
+                sets.append(f"{column}=?"); params.append(_str(body, column).strip())
         if "status" in body:
             status = _str(body, "status").upper()
             if status not in ENGAGEMENT_STATUSES:

@@ -75,7 +75,7 @@ class Change:
     words: str
     means: str
     part: str = ""            # the words of the message that ask for just this
-    asked: dict[str, Any] = field(default_factory=dict)      # the question put about it: the message, the words it is about, and the answer
+    asked: dict[str, Any] = field(default_factory=dict)      # the question put about it: the message, the words it is about, and the answer; or the balance sheet date it asked for
 
 
 @dataclass
@@ -1025,10 +1025,15 @@ def complete(asked: Unclear, message: str, known: Known) -> list[Wish] | None:
         from . import grounds
         return grounds.answered(held, message, known)
     n = chosen(message, asked.options)
-    if asked.lacks == "term":                                # "it was made for 6 months", "1 Oct 2025 to 1 Apr 2026"
+    if asked.lacks in ("term", "ends"):                      # "it was made for 6 months", "1 Oct 2025 to 1 Apr 2026"; the balance sheet date
         from audit_agent.genesis import cash_class
-        months = cash_class.option(message)
-        n = months if months is not None else n
+        if asked.lacks == "ends":
+            day = cash_class.year_end_said(message)
+            return [Change(asked.words, f"the period ends on {day:%d-%m-%Y}", asked={"year_end": day.isoformat()})] if day else [] if let_go(message) else None
+        meant = cash_class.option(message, asked.options) if n is None else n
+        if isinstance(meant, str):
+            return [replace(asked, question=meant)]
+        n = meant
     if n is None and asked.choices and len(asked.options) == 2:      # "yes, it is part of our cash management": the answer, and why
         n = chosen(re.split(rf"[,.;:]|\s+(?:{JOINS})\s+", message.strip(), maxsplit=1)[0], asked.options)
     if n is not None and asked.choices:

@@ -60,6 +60,8 @@ class Sources:
     """Where every figure of the client's files stands: totals of whole columns, total lines, single cells, figures in texts."""
 
     def __init__(self, evidence: Evidence) -> None:
+        from audit_agent.genesis.planner import year_end
+        self.named_end = year_end(evidence, "")
         self.sums: dict[int, str] = {}
         self.lines: dict[int, str] = {}
         self.cells: dict[int, str] = {}
@@ -167,6 +169,12 @@ def unreadable(cell: Any) -> bool:
     return (b + 0.05) / (a + 0.05) < 1.25
 
 
+def _as_at(book: Any) -> Any:
+    """The period end a workbook names above its tables ("Period ended 31-03-2026")."""
+    from audit_agent.workpapers.readers import period_end_in
+    return period_end_in([c.value for ws in book.worksheets for row in ws.iter_rows(max_row=8) for c in row if isinstance(c.value, str) and re.search(r"\b(?:period|year|as (?:at|on))\b", c.value, re.I)])
+
+
 def against_files(path: str | Path, sources: Sources) -> Proof:
     """Every total of a finished workbook, held against the client's files or added up again from the lines above it."""
     book = load_workbook(path)
@@ -175,7 +183,7 @@ def against_files(path: str | Path, sources: Sources) -> Proof:
         return proof
     sums = Evaluator(book)
     proof.charts = sum(_drawn(chart, sums) for ws in book.worksheets for chart in ws._charts)
-    proof.wrong += cash_class.in_workbook(book, sums, _OWN)
+    proof.wrong += cash_class.in_workbook(book, sums, _OWN, _as_at(book) or sources.named_end)
     for ws in book:
         if _OWN.match(ws.title):
             continue

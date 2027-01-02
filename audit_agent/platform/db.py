@@ -190,6 +190,10 @@ class PlatformDB:
                 );
                 """
             )
+            there = {row["name"] for row in db.execute("PRAGMA table_info(engagements)")}
+            for column in ("jurisdiction", "framework"):       # blank: India and Ind AS, see genesis/knowledge
+                if column not in there:
+                    db.execute(f"ALTER TABLE engagements ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     # --- Organisations ---
     def create_organisation(self, name: str, industry: str = "") -> dict[str, Any]:
@@ -265,14 +269,16 @@ class PlatformDB:
         deadline: str = "",
         created_by: str | None = None,
         status: str = "PLANNING",
+        jurisdiction: str = "",
+        framework: str = "",
     ) -> dict[str, Any]:
         eid = uuid.uuid4().hex[:12]
         now = self.now()
         with self.connect() as db:
             db.execute(
-                "INSERT INTO engagements(id, org_id, name, reporting_period, status, audit_areas_json, deadline, created_by, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (eid, org_id, name.strip(), reporting_period.strip(), status.upper(), json.dumps(audit_areas or []), deadline, created_by, now, now),
+                "INSERT INTO engagements(id, org_id, name, reporting_period, status, audit_areas_json, deadline, created_by, created_at, updated_at, jurisdiction, framework) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, org_id, name.strip(), reporting_period.strip(), status.upper(), json.dumps(audit_areas or []), deadline, created_by, now, now, jurisdiction.strip(), framework.strip()),
             )
         return self.get_engagement(eid)  # type: ignore[return-value]
 

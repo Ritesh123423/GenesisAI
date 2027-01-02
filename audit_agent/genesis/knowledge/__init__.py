@@ -2,7 +2,8 @@
 
 ``methods.json`` holds general methods. The versioned ``KnowledgeStore`` (agent/knowledge.py) holds what users add; only
 APPROVED records are used, engagement-scoped ones only in their own engagement. A note may carry a jurisdiction, a
-framework and the dates it is in force; notes that do not apply to the assignment are left out, not merely ranked lower.
+framework and the dates it is in force; notes that do not apply to the assignment are left out, not merely ranked lower. Where the
+engagement says nothing of the kind, it is one in India under Ind AS today.
 
 ``standards_catalogue.json`` holds the numbers and titles of standards and of the law, never their text; ``caro_2020.json`` says in
 our own words what each clause of that Order asks for. ``references`` finds the ones that govern a subject; ``passages`` gathers
@@ -12,21 +13,25 @@ out a number whose note says nothing of the kind, and tells whether the content 
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import json
 import math
 import re
-from dataclasses import dataclass, field
+import unicodedata
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from audit_agent.agent.knowledge import STOPWORDS, telling
 from audit_agent.agent.rag import bm25
-from audit_agent.genesis.amounts import figures
+from audit_agent.genesis.amounts import figures, places
 
 CATALOGUE: dict[str, Any] = json.loads((Path(__file__).parent.parent / "standards_catalogue.json").read_text(encoding="utf-8"))
 NO_SOURCE = "No source was found"
+SHOWN = 900                             # letters of a note the model is shown; a longer one is split by its headings
 _WEB = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _OFFICIAL = re.compile(r"^(?:https?://)?(?:[\w-]+\.)*(?:gov\.in|nic\.in|gov\.np|icai\.org|ifrs\.org|rbi\.org\.in)(?:[/:]|$)", re.I)
 _PROVISION = re.compile(r"\b(?:sections?|sec\.?|u/s|rules?|regulations?|articles?)\s*(?:no\.?\s*)?\d|\b(?:notifications?|circulars?)\s*(?:no\.?\s*)?[\w.\s/()-]{0,20}?\d", re.I)
@@ -76,14 +81,79 @@ def _layouts() -> tuple[Note, ...]:
 
 
 def _approved(store: Any, engagement_id: str | None) -> list[Note]:
+    """The notes the firm approved. A long one comes as its parts, each called by the title of the note and its heading."""
     if store is None:
         return []
     out = []
     for r in store.list(status="APPROVED", engagement_id=engagement_id or "", limit=500):
-        p = r.get("provenance") or {}
-        out.append(Note(r["title"], r["content"][:1200], "approved", str(p.get("source") or p.get("filename") or "approved by the user"),
-                        r.get("category", ""), str(p.get("jurisdiction", "")), str(p.get("framework", "")),
-                        str(p.get("effective_from", "")), str(p.get("effective_to", "")), r.get("scope", "GENERAL")))
+        whole = tied(r)
+        out += [replace(whole, title=f"{whole.title}: {heading}" if heading else whole.title, text=text) for heading, text in _parts(whole.text)]
+    return out
+
+
+def tied(record: dict[str, Any]) -> Note:
+    """A record of the knowledge store as a note, with the country, the framework and the days it is tied to."""
+    p = record.get("provenance") or {}
+    return Note(record["title"], record["content"], "approved", str(p.get("source") or p.get("filename") or "approved by the user"), record.get("category", ""),
+                *(str(p.get(k) or "") for k in ("jurisdiction", "framework", "effective_from", "effective_to")), record.get("scope", "GENERAL"))
+
+
+_MARKED = re.compile(r"\s*(?:#{1,6}\s+(?P<hash>.+?)\s*#*|\*\*(?P<bold>[^*]+)\*\*:?)\s*")
+_RULED = re.compile(r"\s*(?:={3,}|-{3,})\s*")
+_COUNTED = re.compile(r"\s*(?:(?:section|part|chapter|step)\s+)?(?:\d{1,2}(?:\.\d{1,2})*[.):]?|[A-Z][.)]|[IVX]+[.)])\s+\S.*", re.I)
+
+
+def _heading(lines: list[str], n: int) -> str:
+    """The heading a line is, or nothing: "## Petty cash", "**Petty cash**", "3.2 Petty cash", "PETTY CASH", a line with a rule under it, or a few words alone above a paragraph."""
+    line = lines[n].strip()
+    if m := _MARKED.fullmatch(line):
+        return (m["hash"] or m["bold"]).strip(" *:")
+    if not line or len(line) > 90 or len(line.split()) > 12 or line[-1] in ".,;!?" or line[0] in "-*•–|":
+        return ""
+    if n + 1 < len(lines) and _RULED.fullmatch(lines[n + 1]):
+        return line.strip(" :")
+    alone = (n == 0 or not lines[n - 1].strip()) and n + 1 < len(lines)
+    under = next((x.strip() for x in lines[n + 1:] if x.strip()), "")
+    if alone and (_COUNTED.fullmatch(line) or line.isupper() or line[0].isupper() and len(line.split()) <= 8 and (not lines[n + 1].strip() or line.endswith(":") or len(under) > len(line))) and under:
+        return line.strip(" :")
+    return line.strip(" :") if line.isupper() and len(line) > 3 and len(under) > len(line) else ""
+
+
+def _parts(text: str) -> list[tuple[str, str]]:
+    """A note as it is when the model can be shown all of it, else (heading, text) of each of its parts. What stands under one heading and is still too
+    long is cut between paragraphs or sentences, and the pieces are counted."""
+    if len(text) <= SHOWN:
+        return [("", text)]
+    lines = text.splitlines()
+    parts: list[tuple[str, list[str]]] = [("", [])]
+    for n, line in enumerate(lines):
+        if _RULED.fullmatch(line):
+            continue                                       # the line under a heading
+        if heading := _heading(lines, n):
+            above, body = parts[-1]
+            if above and not "".join(body).strip():          # a heading right under another one
+                parts[-1] = (f"{above}, {heading}", [])
+            else:
+                parts.append((heading, []))
+        else:
+            parts[-1][1].append(line)
+    out: list[tuple[str, str]] = []
+    called: dict[str, int] = {}
+    for heading, body in parts:
+        whole = "\n".join(body).strip()
+        piece = ""
+        for bit in re.split(r"(?<=\n)\s*\n|(?<=[.!?।])\s+|(?<=\n)", whole) if len(whole) > SHOWN else [whole]:
+            while len(piece) + len(bit) + 1 > SHOWN:
+                head, bit = (piece, bit) if piece else (bit[:bit.rfind(" ", 0, SHOWN) + 1 or SHOWN], bit[bit.rfind(" ", 0, SHOWN) + 1 or SHOWN:])
+                out.append((heading, head.strip()))
+                piece = ""
+            piece = f"{piece} {bit}" if piece and not piece.endswith("\n") else piece + bit
+        if piece.strip():
+            out.append((heading, piece.strip()))
+    for n, (heading, body_) in enumerate(out):
+        called[heading] = called.get(heading, 0) + 1
+        if called[heading] > 1:
+            out[n] = (f"{heading or 'part'} ({called[heading]})", body_)
     return out
 
 
@@ -98,22 +168,41 @@ def _words(text: str) -> list[str]:
     return [_stem(w) for w in re.findall(r"[a-z]{3,}", text.casefold())]
 
 
+def _same(one: str, other: str) -> bool:
+    """Whether two texts share a name: "India, Nepal" and "Nepal", "IndAS" and "Ind AS", "AS" and "Indian GAAP (AS)"; not "AS" and "Ind AS"."""
+    a, b = ({re.sub(r"[\W_]+", "", x) for x in re.split(r"[,;/&()]|\band\b|\bor\b", text.casefold())} - {""} for text in (one, other))
+    return any(x == y or min(len(x), len(y)) > 4 and (x in y or y in x) for x in a for y in b)
+
+
+def day(text: str, last: bool = False) -> dt.date | None:
+    """The first or the last day a text names, as it was typed: "2026-03-31", "31 March 2026", "FY 2024-25". Nothing for a year of another calendar ("FY 2082/83")."""
+    from audit_agent.genesis import when
+    named_ = when.points(when.plain(re.sub(r"(?<=\d)T[\d:.+Z-]+$", "", text.strip()))) if text.strip() else []
+    found = (max(p.last for p in named_) if last else min(p.first for p in named_)) if named_ else None
+    return found if found and found.year < dt.date.today().year + 40 else None
+
+
 def applies(note: Note, *, jurisdiction: str = "", framework: str = "", on: dt.date | None = None) -> bool:
     """A note tied to another country, framework or time does not apply. One without such a tie applies generally."""
-    if note.jurisdiction and jurisdiction and note.jurisdiction.casefold() != jurisdiction.casefold():
+    if note.jurisdiction and jurisdiction and not _same(note.jurisdiction, jurisdiction) or note.framework and framework and not _same(note.framework, framework):
         return False
-    if note.framework and framework and note.framework.casefold() not in framework.casefold():
-        return False
-    day = on.isoformat() if on else ""
-    return not (day and ((note.effective_from and day < note.effective_from) or (note.effective_to and day > note.effective_to)))
+    begins, ends = day(note.effective_from), day(note.effective_to, last=True)
+    return not (on and (begins and on < begins or ends and on > ends))
+
+
+def _where(jurisdiction: str, framework: str, on: dt.date | None) -> dict[str, Any]:
+    """What the notes of an engagement have to apply to. India, its Ind AS and today, unless the engagement says otherwise."""
+    own = next((f["jurisdiction"] for name, f in CATALOGUE["frameworks"].items() if framework.strip() and _same(name, framework)), "")
+    land = jurisdiction.strip() or (own if own != CATALOGUE["frameworks"]["IFRS"]["jurisdiction"] else "") or CATALOGUE["audit"]["jurisdiction"]
+    usual = next((name for name, f in CATALOGUE["frameworks"].items() if _same(f["jurisdiction"], land)), "")
+    return {"jurisdiction": land, "framework": framework.strip() or usual, "on": on or dt.date.today()}
 
 
 def search(query: str, *, store: Any = None, engagement_id: str | None = None, jurisdiction: str = "", framework: str = "",
            on: dt.date | None = None, limit: int = 3) -> list[Note]:
     """The notes that bear on a piece of work, best first (BM25 over title, topics and text; a user's approved note counts more)."""
-    notes = [n for n in [*_shipped(), *_approved(store, engagement_id)]
-             if applies(n, jurisdiction=jurisdiction, framework=framework, on=on)]
-    return _best(query, notes, limit)
+    where = _where(jurisdiction, framework, on)
+    return _best(query, [n for n in [*_shipped(), *_approved(store, engagement_id)] if applies(n, **where)], limit)
 
 
 def layout(query: str, *, store: Any = None, engagement_id: str | None = None) -> Note | None:
@@ -232,22 +321,58 @@ def _about(question: str, notes: list[Note], limit: int) -> list[Note]:
     return [n for s, n in good[:limit] if s >= 0.55 * good[0][0]]
 
 
-def passages(question: str, *, store: Any = None, engagement_id: str | None = None, limit: int = 4) -> list[Note]:
-    """What the library holds on a question: standards by number and title, methods, and the notes the firm approved.
+def words_of(text: str) -> set[str]:
+    """The words of a text that tell what it is about, each in its plain form."""
+    return set(_roots(" ".join(telling(text))))
+
+
+def _law(question: str, notes: Iterable[Note]) -> list[Note]:
+    """The provisions of a law whose content the library holds and which the question names: "which clause of CARO ..."."""
+    words = {w.strip("’'").casefold() for w in re.findall(r"[\w’']+", question)}
+    return [n for n in notes if n.called and n.text and n.topics.split()[0].casefold() in words]
+
+
+def besides(question: str) -> set[str] | None:
+    """What a question is about besides the standard or law it names; None when it names none the library holds."""
+    law = {_stem(n.topics.split()[0].casefold()) for n in _law(question, _audit())}
+    names = _names(question)
+    for _, m in reversed(names):
+        question = question[:m.start()] + " " + question[m.end():]
+    return words_of(question) - law if names or law else None
+
+
+def _of_the_law(question: str, notes: list[Note], limit: int) -> list[Note]:
+    """For a question that names a law: its provisions that share a word of their subject with the question, best first by title and content.
+    That it is about auditing needs no proof then, so what else is asked ("and which form is filed?") does no harm."""
+    held, asked = _law(question, notes), besides(question) or set()
+    held = [n for n in held if asked & set(_roots(n.topics))]
+    scores = bm25(" ".join(asked), [" ".join(_roots(f"{n.topics} {n.topics} {n.text}")) for n in held])
+    good = sorted(zip(scores, held), key=lambda x: -x[0])
+    return [n for s, n in good[:limit] if s >= 0.55 * good[0][0]]
+
+
+def passages(question: str, *, store: Any = None, engagement_id: str | None = None, jurisdiction: str = "", framework: str = "",
+             on: dt.date | None = None, limit: int = 4) -> list[Note]:
+    """What the library holds on a question: standards by number and title, methods, and the notes the firm approved, as far as they apply to the engagement.
     (The playbooks of ``knowledge_base`` tell the program which of its tools to use. They support no answer to an auditor.)"""
-    exact = [n for ref in named(question) for n in (*_audit(), *_accounting()) if ref in n.called]
+    where = _where(jurisdiction, framework, on)
+    catalogue = [n for n in (*_audit(), *_accounting()) if applies(n, **where)]
+    exact = [n for ref in named(question) for n in catalogue if ref in n.called]
     if exact:                                            # "CARO clause vii" says all; what else it asks may have a source of its own
         for _, m in reversed(_names(question)):
             question = question[:m.start()] + " " + question[m.end():]
         question = re.sub(r"\b(?:caro|2020|companies\s+act|2013|schedule\s+iii|paragraph|para|clauses?|sections?)\b", " ", question, flags=re.I)
     elsewhere = not exact and _OTHER_LAW.search(question) and re.search(r"\b(?:sections?|sec|u/s|rule)\b", question, re.I)     # a section of a law the catalogue does not hold
-    rest = _about(question, [*(() if elsewhere else (*_audit(), *_accounting())), *_shipped(), *_approved(store, engagement_id)], limit)
+    exact = exact or _of_the_law(question, catalogue, limit)
+    rest = _about(question, [*(() if elsewhere else catalogue), *(n for n in [*_shipped(), *_approved(store, engagement_id)] if applies(n, **where))], limit)
+    if not exact and not rest and len(words := words_of(question)) > 1:          # "which form is filed for fraud?": the content of a clause has every word of it
+        rest = [n for n in catalogue if n.text and words <= set(_roots(f"{n.topics} {n.text}"))][:limit]
     return list({n.title: n for n in [*exact, *rest]}.values())[:max(limit, len(exact[:8]))]
 
 
 def instruction(found: list[Note]) -> str:
     """What the model is told about its sources. Notes of the firm are no words of the program: they go with the question."""
-    own = "\n".join(f"[{i}] {n.title}" + (f" ({n.source})" if n.source else "") + (f": {n.text[:900]}" if n.text else "")
+    own = "\n".join(f"[{i}] {n.title}" + (f" ({n.source})" if n.source else "") + (f": {n.text[:SHOWN]}" if n.text else "")
                     for i, n in enumerate(found, 1) if n.authority != "approved")
     if not found:
         return (f"SOURCES: the library holds nothing on this question. Say in one sentence: {NO_SOURCE}. Then answer from general "
@@ -262,7 +387,7 @@ REMINDER = "Answer in at most two hundred words. Put the number of the source in
 
 
 def firm_notes(found: list[Note]) -> str:
-    return "\n".join(f"[{i}] {n.title} (note approved by the firm): {n.text[:900]}" for i, n in enumerate(found, 1) if n.authority == "approved")
+    return "\n".join(f"[{i}] {n.title} (note approved by the firm): {n.text[:SHOWN]}" for i, n in enumerate(found, 1) if n.authority == "approved")
 
 
 _CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)                      # in code a number in brackets is a place in a list
@@ -334,6 +459,45 @@ def _figures(text: str) -> dict[tuple[str, float | str], str]:
     return {**out, **{("code", f"{a}({b})".casefold()): f"{a}({b})" for a, b in re.findall(r"(\d+(?:-?[A-Z]{1,3})?)\s?\((\d{1,3})\)", text)}}
 
 
+# On which side of a figure a text is: "more than six months", "not exceeding 10%", "within 30 days", "five crore or more", "6 mahine se zyada"
+_OVER = r"(?:more|greater|higher|larger|bigger|longer|older|later)\s+than|above|over|beyond|exceed\w*|in\s+excess\s+of|at\s+least|(?:a\s+)?minimum|>=?|≥"
+_UNDER = r"(?:less|lower|smaller|fewer|shorter|earlier)\s+than|below|under|within|up\s?to|at\s+(?:the\s+)?most|(?:a\s+)?maximum|<=?|≤"
+_BEFORE = re.compile(rf"(?P<no>(?:\b(?:not|no|nor|never|without)|n['’]t)\s+(?:(?:to\s+)?be(?:en)?\s+)?)?(?<!\w)(?:(?P<over>{_OVER})|(?P<under>{_UNDER}))(?!\w)(?P<gap>(?:\W+[^\W\d_]+){{0,4}}\W*)$", re.I)
+_BEHIND = re.compile(r"(?:\s+[^\W\d_]+)?\s+(?:or|and|aur|ya)\s+(?:(?P<over>more|above|over|longer|older|later|greater|higher|beyond)|(?P<under>less|below|under|fewer|lower|shorter|earlier))\b(?!\s+(?:all|than))"
+                     r"|\s*(?:se|से)\s+(?:(?P<over2>zyada|jyada|jada|adhik|upar|ज़्यादा|ज्यादा|अधिक|ऊपर)|(?P<under2>kam|neeche|niche|कम|नीचे))(?!\w)|\s+(?P<over3>at\s+least)\b|\s*(?P<under3>at\s+most\b|(?:ke|के)\s+(?:andar|bhitar|bheetar|अंदर|भीतर)(?!\w))", re.I)
+_REFERS = re.compile(r"\b(?:(?:sub-?)?sections?|sec|rules?|regulations?|articles?|(?:sub-?)?clauses?|paragraphs?|paras?|forms?|schedules?|notes?|acts?|standards?|orders?|circulars?|notifications?)\b", re.I)
+_MONEY = re.compile(r"\W*(?:(?:rs|inr|rupees)\b\W*)?", re.I)
+_A_DATE = re.compile(rf"(?:st|nd|rd|th)?\s+(?:{'|'.join(calendar.month_abbr[1:])})", re.I)
+
+
+def _side_before(words: str, number: bool) -> tuple[str, int]:
+    """The side the words before a figure put it on, and where they start; ``number``: it is a small number without a unit. "Under section 143", "under 186" and
+    "over the last three years" are no sides; what is "not deposited within six months" is outstanding for longer."""
+    m = _BEFORE.search(words)
+    if m is None or _REFERS.search(m["gap"]):
+        return "", 0
+    word = (m["over"] or m["under"]).casefold()
+    if word in ("over", "under") and (number or not _MONEY.fullmatch(m["gap"])):
+        return "", 0
+    turned = m["no"] or word == "within" and re.search(r"\b(?:not|never|without)\b|n['’]t\b", words[:m.start()], re.I)
+    return ("over" if bool(m["over"]) != bool(turned) else "under"), m.start()
+
+
+def _sides(text: str) -> list[tuple[tuple[str, float | str], str, str]]:
+    """Each figure of a text with the side it is on ("over", "under", or nothing) and the words that say so."""
+    text, out, ended = unicodedata.normalize("NFC", text), [], 0
+    for figure, start, end in places(text):
+        begins = max([m.end() for m in re.finditer(r"[;:!?,\n]|\.\s+(?=[A-Z])", text[:start])] + [ended if ended <= start else 0])
+        behind = _BEHIND.match(text[end:])
+        side, at = _side_before(text[begins:start], figure[0] == "number" and isinstance(figure[1], float) and figure[1] < 1000)
+        said = text[begins + at:end]
+        if behind:
+            side, said = "over" if behind["over"] or behind["over2"] or behind["over3"] else "under", text[start:end + behind.end()]
+        out.append((figure, "" if _A_DATE.match(text[end:]) else side, said.strip()))
+        ended = end
+    return out
+
+
 @lru_cache(maxsize=1)
 def _laws() -> frozenset[tuple[str, str]]:
     """The laws the catalogue names, each as the last word of its name and its year: ("act", "2013")."""
@@ -343,7 +507,7 @@ def _laws() -> frozenset[tuple[str, str]]:
 
 def _not_given(text: str, above: str, note: Note) -> list[str]:
     """The figures of a statement that the text of its note does not give, as the statement writes them: numbers, amounts, percentages, periods, and the
-    numbers of sections and clauses. What the note is called in its title and source ("CARO 2020, paragraph 3, clause (vii)") and the year of a law in its
+    numbers of sections and clauses. A figure on another side is another statement: "less than six months" where the note says "more than six months". What the note is called in its title and source ("CARO 2020, paragraph 3, clause (vii)") and the year of a law in its
     name are names. Of the line above a list all but a bare number counts: "the 3 points are:" counts the list."""
     called = [part.strip() for part in re.split(r",\s|[|;:]", f"{note.title} | {note.source}") if re.search(r"\d", part) and len(part.strip()) > 5]
     places = [(a.casefold(), b) for a, b in _PLACE.findall(f"{note.title} | {note.source}")]
@@ -366,11 +530,14 @@ def _not_given(text: str, above: str, note: Note) -> list[str]:
     given = {*_figures(note.text), *(("letter", x) for x in re.findall(_LETTER, note.text))}
     given |= {("clause", n) for kind, n in given if kind == "number"}
     wanted.update({("letter", x): f"({x})" for x in re.findall(rf"(?<=[\dA-Z)]){_LETTER}", says)})
-    return list(dict.fromkeys(words for figure, words in wanted.items() if figure not in given and not (figure[0] == "number" and ("clause", figure[1]) in wanted)))
+    missing = [words for figure, words in wanted.items() if figure not in given and not (figure[0] == "number" and ("clause", figure[1]) in wanted)]
+    sides = {(figure, side) for figure, side, _ in _sides(note.text)}
+    missing += [said for figure, side, said in [*(s for s in _sides(bare(above)) if s[0][0] != "number"), *_sides(says)] if side and figure in given and (figure, side) not in sides]
+    return list(dict.fromkeys(missing))
 
 
 def _says_so(text: str, above: str, terms: set[str], missing: list[str]) -> bool:
-    """Whether a note stands behind a statement: every figure of the statement is in the note, and at least two of its words are. An item of one word
+    """Whether a note stands behind a statement: every figure of the statement is in the note, on the same side ("more than", "not exceeding"), and at least two of its words are. An item of one word
     ("- GST [1]") is read with the line above its list."""
     own = _terms(text)
     return not missing and (len(own & terms) >= 2 or len(own) == 1 and own <= terms and len(_terms(above) & terms | own) >= 2)

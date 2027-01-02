@@ -2,14 +2,15 @@
 borrowings or a book overdraft. What no file says is asked, never guessed.
 
 A cash credit, an overdraft or a loan is money the bank has lent. Ind AS 7 lets a bank overdraft into cash and cash equivalents only when
-it is repayable on demand and forms part of how the entity manages its cash, so it is put under borrowings and the user is asked. A
-deposit is classed by its original maturity, from the day it was placed (Ind AS 7 para 7, Schedule III).
+it is repayable on demand and forms part of how the entity manages its cash, so it is put under borrowings and the user is asked. The
+original maturity of a deposit, from the day it was placed, decides only whether it is a cash equivalent (Ind AS 7 para 7). Every other
+deposit is current or not by the time left after the balance sheet date (Schedule III).
 """
 from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from difflib import get_close_matches
 from typing import Any, Iterable, Sequence
@@ -116,12 +117,16 @@ def why_not(texts: Iterable[Any], balances: Iterable[Any]) -> str:
     return (f"is {got.lent} with a negative balance" if got.lent else "has a negative balance") + f" ({below:,.2f})"
 
 
-# ------------------------------------------------------------------------------------------------------- the original maturity
+# ------------------------------------------------------------------------------------ the original maturity, and the day it falls due
 @dataclass
 class Term:
     """How long a deposit was made for. ``longest``: 3 or 12 when it is no longer than so many months, 99 when it is longer; 0 when nobody can tell."""
     longest: int = 0
     said: str = ""
+    months: float = 0.0
+    days: float = 0.0
+    due: Any = None           # the day it falls due
+    made: Any = None          # the day it was made, where the length is counted from it
 
 
 def _of(months: float, days: float) -> int:
@@ -139,9 +144,13 @@ def stated(text: str) -> Term:
     if not found:
         return Term()
     if len(found) == 2 and re.search(rf"{re.escape(found[0][2])}\W*(?:and\W+)?{re.escape(found[1][2])}", text) and (found[0][0], found[1][0]) != ("days", "months") and (found[1][0] == "days" or found[0][1] >= 12 > found[1][1]):
-        return Term(_of(sum(v for k, v, _ in found if k == "months"), sum(v for k, v, _ in found if k == "days")), f"{found[0][2]} {found[1][2]}")
+        months, left = sum(v for k, v, _ in found if k == "months"), sum(v for k, v, _ in found if k == "days")
+        return Term(_of(months, left), f"{found[0][2]} {found[1][2]}", months, left)
     ways = {_of(v, 0) if k == "months" else _of(0, v) for k, v, _ in found}
-    return Term(ways.pop(), found[0][2]) if len(ways) == 1 else Term()
+    if len(ways) != 1:
+        return Term()
+    kind, value, said = found[0]
+    return Term(ways.pop(), said, *((value, 0.0) if kind == "months" else (0.0, value)) if len(found) == 1 else (0.0, 0.0))
 
 
 def _day(value: Any) -> pd.Timestamp | None:
@@ -153,30 +162,37 @@ def _day(value: Any) -> pd.Timestamp | None:
 
 def _between(start: Any, end: Any) -> Term:
     longest = next((m for m in (3, 12) if end <= start + pd.DateOffset(months=m)), 99)
-    return Term(longest, f"{start:%d %b %Y} to {end:%d %b %Y}")
+    return Term(longest, f"{start:%d %b %Y} to {end:%d %b %Y}", due=end, made=start)
 
 
-def term(fields: Sequence[tuple[str, Any]], got: Nature, ends: Any = None) -> Term:
-    """The original maturity of an account from all its row says: the days it was made and falls due, else its tenure, else its name ("FD 6 months")."""
+def _after(start: Any, made: Term) -> Any:
+    """The day a deposit falls due that was made on ``start`` for so long; None when its length is not known to the month or the day."""
+    return start + pd.DateOffset(months=int(made.months), days=round(made.days + made.months % 1 * 30)) if made.months or made.days else None
+
+
+def term(fields: Sequence[tuple[str, Any]], got: Nature) -> Term:
+    """The original maturity of an account and the day it falls due, from all its row says: the days it was made and falls due, its tenure, its name ("FD 6 months")."""
     days = [(h, d) for h, v in fields if not set(wording.split(h)) & _BALANCE and (d := _day(v)) is not None]
     due = [d for h, d in days if _END.search(h)]
     own = [d for h, d in days if not _END.search(h) and (_START.search(h) or _PLACED.search(h) or not [w for w in wording.split(h) if w not in ("date", "dt", "of", "on") and not _like(w, _DEPOSIT)])]
-    found = []
-    if due and (own := [d for d in own if d < max(due)]):
-        found.append(_between(max(own), max(due)))
+    found: list[Term] = []
+    if due and (before := [d for d in own if d < max(due)]):
+        found.append(_between(max(before), max(due)))
     for h, v in fields:
         if not isinstance(v, str) and isinstance(v, (int, float)) and v == v and v > 0 and _TENURE.search(h) and not _END.search(h):
             v = f"{v:g} " + next((w for w in wording.split(h) if any(p.fullmatch(w) for p, _, _ in amounts._PERIODS)), "")
         elif not isinstance(v, str) or not (_TENURE.search(h) or nature([v]).deposit):
             continue
-        said = [p.first for p in when.points(when.plain(v)) if p.what == "day" and p.dated]
-        found.append(_between(pd.Timestamp(said[0]), pd.Timestamp(said[1])) if len(said) == 2 and said[0] < said[1] else stated(v))
+        said = [p for p in when.points(when.plain(v)) if p.what == "day" and p.dated]
+        if len(said) == 1 and not due and _END.search(v[:said[0].at]):          # "FD maturing 15 June 2026"
+            due = [pd.Timestamp(said[0].first)]
+        found.append(_between(pd.Timestamp(said[0].first), pd.Timestamp(said[1].first)) if len(said) == 2 and said[0].first < said[1].first else stated(v))
     found = [t for t in found if t.longest]
-    if found:
-        return found[0] if len({t.longest for t in found}) == 1 else Term(0, " but also ".join(dict.fromkeys(t.said for t in found)))
-    if due and got.deposit and ends is not None and max(due) > pd.Timestamp(ends) + pd.DateOffset(months=12):        # whenever it was made, it runs for longer than that
-        return Term(99, f"until {max(due):%d %b %Y}, more than 12 months after the period end")
-    return Term()
+    falls = [max(due)] if due else [d for t in found if (d := t.due if t.due is not None else _after(max(own), t) if own else None) is not None]
+    out = found[0] if found else Term()
+    if len({t.longest == 3 for t in found}) > 1 or not due and len({t.longest for t in found}) > 1:
+        out = Term(0, " but also ".join(dict.fromkeys(t.said for t in found)))
+    return replace(out, due=falls[0] if falls else None)
 
 
 # --------------------------------------------------------------------------------------------------------------- the head
@@ -190,20 +206,31 @@ def placed(texts: Sequence[Any], balances: Sequence[Any], fields: Sequence[tuple
         return "", "is a loan or an advance the company has given and no bank balance", "head"
     if got.lent and got.first:
         return "", f"names {got.lent} first and a deposit after it", "which"
-    runs = term(fields, got, ends)
-    if runs.longest == 99:
-        return LONG, f"runs for more than 12 months ({runs.said})", ""
-    if got.tied and (runs.longest or not got.deposit and got.tied not in (_TIED["lien"], _TIED["margin"])):
-        return OTHER, got.tied, ""
-    if runs.longest:
-        return (CASH, f"was made for 3 months or less ({runs.said})", "") if runs.longest == 3 else (OTHER, f"was made for more than 3 and up to 12 months ({runs.said})", "")
-    if got.deposit or got.tied:
-        return "", (f"{got.tied} and " if got.tied else "") + (f"runs for {runs.said}" if runs.said else "the file does not say when it was made and when it falls due"), "term"
+    runs = term(fields, got)
+    if runs.longest == 3 and not got.tied:
+        return CASH, f"was made for 3 months or less ({runs.said})", ""
+    if got.tied and not got.deposit and runs.due is None and not runs.said and got.tied not in (_TIED["lien"], _TIED["margin"]):
+        return OTHER, got.tied, ""                      # an unpaid dividend account falls due on no day
+    if got.deposit or got.tied or runs.longest or runs.said:
+        length = f"was made on {runs.made:%d %b %Y} for more than 3 months" if runs.made is not None else f"was made for more than 3 months ({runs.said})" if runs.longest else f"was made for {runs.said}"
+        known = [*([got.tied] if got.tied else []), *([length] if runs.said and runs.longest != 3 else [])]
+        if runs.due is None:
+            return "", " and ".join([*known, "the file does not say when it falls due"]), "ends" if ends is None else "due" if got.tied or runs.longest else "both"
+        falls = f"falls due on {runs.due:%d %b %Y}"
+        if ends is None:
+            return "", " and ".join([*known, falls]), "ends"
+        after = pd.Timestamp(ends)
+        if runs.due > after + pd.DateOffset(months=12):
+            return LONG, " and ".join([*known, f"{falls}, more than 12 months after {after:%d %b %Y}"]), ""
+        if got.tied or runs.longest or runs.due > after + pd.DateOffset(months=3):         # made before the year end, it was made for more than 3 months
+            return OTHER, " and ".join([*known, f"{falls}, within 12 months of {after:%d %b %Y}"]), ""
+        return "", " and ".join([*known, falls] if runs.said else [falls, "the file does not say when it was made"]), "term"
     return (CASH, "is a current or a savings account or cash in hand", "plain") if got.on_call and below_nil(balances) is None else ("", "", "")
 
 
+_MADE = "It was made for 3 months or less"
 _QUESTIONS = {"head": "Under which head should it stand?", "which": "Is it money the bank has lent, or the deposit itself?",
-              "term": "For which period was it made: 3 months or less, over 3 and up to 12 months, or over 12 months?"}
+              "term": "Was it made for 3 months or less?", "due": "When does it fall due?", "both": "When does it fall due, or was it made for 3 months or less?", "ends": "Which is the balance sheet date?"}
 
 
 def _told(names: Sequence[tuple[str, str]]) -> str:
@@ -261,7 +288,7 @@ def put_right(made: Any, request: str = "") -> None:
             behind = made.rows.of[n] if f is not None and n < len(made.rows.of) else []
             rows = [[(k, f.df[k].iloc[r]) for k in f.kinds] for r in behind]
             if len(behind) > 1:
-                away = [(r, got) for r, fields in zip(behind, rows) if (got := placed(_texts(fields), [v for k, v in fields if is_balance(k)], fields, made.period_end))[1] and got[0] != now and (got[2], now) != ("plain", OTHER)]
+                away = [(r, got) for r, fields in zip(behind, rows) if (got := placed(_texts(fields), [v for k, v in fields if is_balance(k)], fields, made.named_end))[1] and got[0] != now and (got[2], now) != ("plain", OTHER)]
                 for where in dict.fromkeys(got[0] for _, got in away):
                     those = [int(f.df["_row"].iloc[r]) for r, got in away if got[0] == where]
                     made.faults.append(f"the row “{table[c.name].iloc[n]}” adds up {len(those)} accounts that {next(got[1] for _, got in away if got[0] == where)} (row {', '.join(map(str, those[:6]))} of the file). "
@@ -269,7 +296,7 @@ def put_right(made: Any, request: str = "") -> None:
                 continue
             own = [(k, table[k].iloc[n]) for k in table.columns if k != c.name and not str(k).startswith("_")]
             fields = [*own, *(rows[0] if rows else [])]
-            where, why, asked = placed(_texts(fields), [v for k, v in fields if is_balance(k)], fields, made.period_end)
+            where, why, asked = placed(_texts(fields), [v for k, v in fields if is_balance(k)], fields, made.named_end)
             if not why or asked == "plain" and now == OTHER or not mine and asked not in ("lent", "book"):      # an "escrow current account" may well be tied up
                 if whole and now in (OTHER, LONG, BOOK):
                     table.at[table.index[n], c.name] = names.get(now, now)
@@ -278,7 +305,8 @@ def put_right(made: Any, request: str = "") -> None:
             table.at[table.index[n], c.name] = names.get(where, where) if where else None
             made.settled.add((c.name, n))
             if not where:
-                made.asked[(c.name, n)] = (asked, f"“{c.name}” is left blank for {name}: it {why}. {_QUESTIONS[asked]}" if asked != "term" or not why.startswith("the file") else f"“{c.name}” is left blank for {name}, because {why}. {_QUESTIONS[asked]}")
+                because = f"{name}, because {why}" if why.startswith("the file") else f"{name}: it {why}"
+                made.asked[(c.name, n)] = (asked, because if asked == "ends" else f"“{c.name}” is left blank for {because}. {_QUESTIONS[asked]}")
             elif asked != "plain" and (not asked or where != now or where == BOOK):
                 told[asked].append((name, why if asked else f"{why}: {names.get(where, where)}"))
                 if asked:
@@ -288,46 +316,90 @@ def put_right(made: Any, request: str = "") -> None:
         if told["book"]:
             made.notes.append(_booked(told["book"], c.name))
         if told[""]:
-            made.notes.append(f"“{c.name}” follows the original maturity of each deposit, from the day it was made ({BASIS}): {_told(told[''])}.")
+            made.notes.append(f"“{c.name}” puts a deposit that was made for 3 months or less under cash and cash equivalents, and any other one by the time left after the balance sheet date ({BASIS}): {_told(told[''])}.")
 
 
 def missing(made: Any) -> list[str]:
-    """What only the user can tell, as long as nobody has: the cell is blank."""
-    return [line for (column, n), (_, line) in made.asked.items() if line and made.table is not None and (column, n) not in made.typed and not isinstance(made.table[column].iloc[n], str)]
+    """What only the user can tell, as long as nobody has: the cell is blank. The balance sheet date is one question, however many accounts wait for it."""
+    open_ = [(column, kind, line) for (column, n), (kind, line) in made.asked.items() if line and made.table is not None and (column, n) not in made.typed and not isinstance(made.table[column].iloc[n], str)]
+    out = [line for _, kind, line in open_ if kind != "ends"]
+    for column in dict.fromkeys(c for c, kind, _ in open_ if kind == "ends"):
+        waiting = [line for c, kind, line in open_ if (c, kind) == (column, "ends")]
+        out.append(f"“{column}” is left blank for {'; '.join(waiting[:6])}{f'; and {len(waiting) - 6} more' if len(waiting) > 6 else ''}. Neither the files nor your message name the balance sheet date, and the class depends on the time left after it. {_QUESTIONS['ends']}")
+    return out
 
 
 def question(made: Sequence[Any]) -> Any:
-    """The open question on one account, so that a plain "yes" or "6 months" answers it; None when there is none or more than one."""
-    from audit_agent.workpapers.corrections import Figure, Unclear
+    """The open question on one account, or on the balance sheet date of all, so that a plain "yes" or "1 June 2026" answers it; None when there is none or more than one."""
+    from audit_agent.workpapers.corrections import Change, Figure, Unclear
     moved = [(one, column, n, asked) for one in made for (column, n), (asked, _) in sorted(one.asked.items())]
-    if len(moved) != 1 or moved[0][3] not in ("lent", "book", "term"):
+    if any(asked == "ends" for *_, asked in moved):        # it comes first: what else is open may be settled by it
+        return Unclear("the balance sheet date", _QUESTIONS["ends"], lacks="ends", held=Change("the balance sheet date", ""))
+    if len(moved) != 1 or moved[0][3] not in ("lent", "book", "term", "due", "both"):
         return None
     one, column, n, asked = moved[0]
     name = _called(one.table, column, n)
     if not name:
         return None
     clues = [w for w in wording.split(name) if len(w) > 1]
-    if asked == "term":
-        return Unclear(f"{name}: {column}", _QUESTIONS["term"], ["3 months or less", "Over 3 and up to 12 months", "Over 12 months"], "term", Figure(f"{name}: {column}", None, clues=clues, heading=column, text=OTHER),
-                       [{"text": CASH}, {"text": OTHER}, {"text": LONG}])
+    if asked in ("term", "due", "both"):
+        last = pd.Timestamp(one.named_end) + pd.DateOffset(months=12)
+        options = {CASH: _MADE, OTHER: f"It {'' if asked == 'due' else 'was made for longer and '}falls due on or before {last:%d %b %Y}", LONG: f"It falls due after {last:%d %b %Y}"}
+        options.pop({"term": LONG, "due": CASH}.get(asked, ""), "")
+        return Unclear(f"{name}: {column}", _QUESTIONS[asked], list(options.values()), "term", Figure(f"{name}: {column}", None, clues=clues, heading=column, text=OTHER), [{"text": h} for h in options])
     put = BORROWINGS if asked == "book" else next((v for v in one.table[column] if is_cash(v)), CASH)
     return Unclear(f"{name}: {column}", f"Has the bank lent the money of {name}?" if asked == "book" else f"Is {name} repayable on demand and part of the company's cash management?", ["Yes", "No"],
                    held=Figure(f"{name}: {column} is {put}", None, clues=clues, heading=column, text=str(put)), choices=[{}, None])
 
 
-def option(answer: str) -> int | None:
-    """Which period an answer names: "6 months", "1 Oct 2025 to 1 Apr 2026", "over 12 months"."""
+def option(answer: str, options: Sequence[str]) -> int | str | None:
+    """Which of the ``options`` of ``question`` an answer means: "it falls due on 1 June 2026", "1 Oct 2025 to 1 Apr 2026", "6 months". What it leaves open
+    comes back as the next question, and None when it is no answer. A length alone is taken for neither the time it was made for nor the time left where the two
+    would class the deposit in two ways."""
+    from audit_agent.workpapers.corrections import chosen
+    heads = [CASH if o.startswith(_MADE) else LONG if " after " in o else OTHER for o in options]
+    last = pd.Timestamp(next(p.first for o in options for p in when.points(o) if p.what == "day"))
+    words, soon = set(wording.split(answer)), last - pd.DateOffset(months=9)               # 3 months after the balance sheet date
+    days = [pd.Timestamp(p.first) for p in when.points(when.plain(answer)) if p.what == "day" and p.dated]
+    when_due = f"On which day does it fall due? It matters whether that is after {last:%d %b %Y}." if LONG in heads else _QUESTIONS["term"]
+    got = where = ""
+    if len(days) == 2 and days[0] < days[1]:
+        where = CASH if _between(*days).longest == 3 and CASH in heads else LONG if days[1] > last else OTHER
+    elif len(days) == 1:
+        made = (_START.search(answer) or _PLACED.search(answer)) and not _END.search(answer)
+        where = "" if made or LONG not in heads else LONG if days[0] > last else OTHER if days[0] > soon or CASH not in heads else ""
+        got = when_due if made or LONG not in heads else _QUESTIONS["term"]
+    elif longest := stated(answer).longest:
+        over = bool(words & {"over", "more", "above", "beyond", "longer", "zyada", "jyada"}) and not words & {"to", "upto", "less"}
+        left = bool(words & {"left", "remaining", "baaki", "baki"}) or CASH not in heads
+        got = when_due
+        if LONG not in heads:                                # it falls due soon: only what it was made for is asked
+            where = OTHER if over or longest != 3 else CASH
+        elif longest == 3 and not over:
+            where = OTHER if CASH not in heads else CASH if not left and words & {"made", "less", "within", "under", "tenure"} else ""
+            got = _QUESTIONS["term"]
+        elif longest == 12 and not over:
+            where = OTHER
+        elif left and (longest == 99 or longest == 12):
+            where = LONG
+    elif (yes := chosen(answer, ("Yes", "No"))) is not None:
+        where = (CASH, OTHER)[yes] if LONG not in heads else ""
+        got = when_due if yes == 0 else ""
+    return heads.index(where) if where in heads else got or None
+
+
+def year_end_said(answer: str) -> date | None:
+    """The balance sheet date an answer names: "31 March 2026", "FY 2025-26"; None when it speaks of the day a deposit falls due."""
+    from audit_agent.workpapers.readers import period_end_in
+    if re.search(r"\bmatur\w*|\bdue\b", answer, re.I):
+        return None
     days = [p.first for p in when.points(when.plain(answer)) if p.what == "day" and p.dated]
-    got = _between(pd.Timestamp(days[0]), pd.Timestamp(days[1])) if len(days) == 2 and days[0] < days[1] else stated(answer)
-    words = set(wording.split(answer))
-    if got.longest and words & {"over", "more", "above", "beyond", "zyada", "jyada"} and not words & {"to", "upto", "less"}:
-        return None if len(days) == 2 else {3: 1, 12: 2}.get(got.longest, 2)
-    return {3: 0, 12: 1, 99: 2}.get(got.longest)
+    return days[0] if len(days) == 1 else period_end_in([answer]) if not days else None
 
 
-def in_workbook(book: Any, sums: Any, own_sheets: Any) -> list[str]:
+def in_workbook(book: Any, sums: Any, own_sheets: Any, ends: Any = None) -> list[str]:
     """Accounts that stand under cash and cash equivalents or other bank balances in a finished workbook, whatever made it, although their own
-    row says otherwise. What the user has decided stands in the revision log and is left alone."""
+    row says otherwise. What the user has decided stands in the revision log and is left alone. ``ends``: the balance sheet date the files name."""
     from audit_agent.workpapers import pack
     decided = " ".join(str(v) for line in pack.read_log(book) if any(head(v) for v in line) for v in line if v)
     out = []
@@ -345,8 +417,9 @@ def in_workbook(book: Any, sums: Any, own_sheets: Any) -> list[str]:
                 continue
             fields = [(str(h.value), sums.safe(ws.title, c.coordinate) if isinstance(c.value, str) and c.value.startswith("=") else c.value) for c, h in zip(row, headings) if c is not at and isinstance(h.value, str)]
             texts = [c.value for c in row if c is not at and isinstance(c.value, str) and not c.value.startswith("=")]
-            where, why, asked = placed(texts, [v for h, v in fields if is_balance(h)], fields)
-            if why and where != head(at.value) and asked != "plain" and (where or asked == "head") and not (texts and texts[0] in decided or f"{at.coordinate}" in decided.split()):
+            where, why, asked = placed(texts, [v for h, v in fields if is_balance(h)], fields, ends)
+            no_cash = head(at.value) == CASH and asked in ("due", "ends") and term(fields, nature(texts)).longest > 3      # whatever is left of it
+            if why and where != head(at.value) and asked != "plain" and (where or asked == "head" or no_cash) and not (texts and texts[0] in decided or f"{at.coordinate}" in decided.split()):
                 out.append(f"{texts[0][:60]} stands under “{at.value}” in {ws.title}!{at.coordinate}, but it {why}. " + (
                     "It belongs under borrowings, unless you tell me it is repayable on demand and part of the company's cash management" if asked == "lent" else f"It belongs under “{where}”" if where else "It belongs elsewhere"))
     return out

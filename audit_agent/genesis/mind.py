@@ -11,6 +11,7 @@ second program, written without seeing the first, comes to the same. No assignme
 from __future__ import annotations
 
 import ast
+import datetime as dt
 import json
 import math
 import pickle
@@ -1199,8 +1200,9 @@ def _explain(stderr: str, tables: dict[str, pd.DataFrame]) -> str:
 # ------------------------------------------------------------------------------------- one assignment
 def work(request: str, files: list[tuple[Path, str]], *, engagement_id: str = "", home: Path | None = None, out_path: Path | None = None,
          gateway: Gateway | None = None, store: Any = None, standing: list[str] = (), log: Callable[[str], None] = lambda s: None,
-         cancelled: Callable[[], bool] = lambda: False, budget: float = BUDGET_SECONDS) -> Done:
-    """Take the user's request and files through to a checked result. ``standing`` holds approved lessons of the engagement."""
+         cancelled: Callable[[], bool] = lambda: False, budget: float = BUDGET_SECONDS, jurisdiction: str = "", framework: str = "", on: dt.date | None = None) -> Done:
+    """Take the user's request and files through to a checked result. ``standing`` holds approved lessons of the engagement; ``jurisdiction``, ``framework`` and ``on``,
+    its period end, say which notes of the library apply."""
     from audit_agent.workpapers import maker
     start, done = time.monotonic(), Done(run_id=uuid.uuid4().hex[:12])
     folder = Path(tempfile.mkdtemp(prefix="genesis-mind-"))
@@ -1224,9 +1226,10 @@ def work(request: str, files: list[tuple[Path, str]], *, engagement_id: str = ""
         mind.tables = {n: f.df for n, f in evidence.frames.items()}
         about = f"{request} {' '.join(evidence.frames)} {' '.join(c for f in evidence.frames.values() for c in f.kinds)} " \
                 + " ".join(r.text for r in evidence.rules[:40])
-        mind.methods = knowledge.search(about, store=store, engagement_id=engagement_id)
+        where: dict[str, Any] = {"store": store, "engagement_id": engagement_id, "jurisdiction": jurisdiction, "framework": framework, "on": on}
+        mind.methods = knowledge.search(about, **where)
         if _ASKS_AMOUNT.search(request):   # what the files are about can drown out what the user asks: the request alone picks one note too
-            mind.methods += [n for n in knowledge.search(request, store=store, engagement_id=engagement_id, limit=1) if n not in mind.methods]
+            mind.methods += [n for n in knowledge.search(request, **where, limit=1) if n not in mind.methods]
         done.methods = [m.title for m in mind.methods]
         mind.system = SYSTEM + "\n\nEVIDENCE\n" + evidence.describe(request)
         if mind.methods:

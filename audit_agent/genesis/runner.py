@@ -125,6 +125,7 @@ class Made:
     main: Frame | None = None                # the client's table the rows were found in
     rows: tracing.Rows = field(default_factory=tracing.Rows)
     period_end: Any = None
+    named_end: Any = None                    # the same day where the files or the user name it; None where the program had to take one
     none_found: str = ""                     # the condition the program itself has read; when no row meets it, that is the answer
     plain: list[str] = field(default_factory=list)            # yes/no columns that follow from a rule by itself
     decided: dict[str, str] = field(default_factory=dict)     # the conditions a rule in words was read into; "" holds which rows are wanted
@@ -343,7 +344,7 @@ def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: 
     made, wrong = fitted(sheet, raw, frames, condition)
     if made.table is None:
         return None, wrong
-    made.period_end = ends
+    made.period_end, made.named_end = ends, None if plan.assumed_end else ends
     typed = _constants(code, " ".join([plan.request, plan.wants, given, *(c.name + " " + c.rule for c in sheet.columns), sheet.only, *(t for f in frames for t in (*f.titles, *f.kinds))]))
     if typed:
         wrong.append(f"The figure {', '.join(typed)} is typed into the program and stands neither in the request nor in the files. Take it from the tables, or leave the column blank and say so in notes.")

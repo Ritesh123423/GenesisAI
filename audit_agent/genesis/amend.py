@@ -284,14 +284,17 @@ class Amended(revision.Revision):
     def _changes(self, wishes: list[Change]) -> None:
         """Another column, condition, order, sheet or chart: a change of the plan."""
         words = wishes[0].words
-        if (message := self._understood(wishes)) is None:
+        told = wishes[0].asked.get("year_end")           # the answer to our own question: the balance sheet date and nothing else
+        if (message := words if told else self._understood(wishes)) is None:
             return
-        self.asked_now = message
-        ends = self._period_in(words)
+        self.asked_now = "" if told else message
+        ends = date.fromisoformat(told) if told else self._period_in(words)
         plan, left = self.plan, list(wishes)
         changed: list[tuple[str, str, Any, Any]] = []
-        if ends is not None and ends != self.ends:
-            changed.append(("Period counted to", "All sheets", f"{self.ends:%d-%m-%Y}" if self.ends else "not named", f"{ends:%d-%m-%Y}"))
+        if ends is not None and (ends != self.ends or plan.assumed_end):
+            changed.append(("Period counted to", "All sheets", f"{self.ends:%d-%m-%Y}" + (", taken by the program" if plan.assumed_end else "") if self.ends else "not named", f"{ends:%d-%m-%Y}"))
+            plan = copy.deepcopy(plan)
+            plan.assumed_end = False
             self.state["ends"], self.state["period"] = f"{ends:%Y-%m-%d}", f"Period ended {ends:%d-%m-%Y}"
             left = [w for w in left if not re.search(r"\bperiod|\byear.?end|\bup ?to\b|\btill\b|\bas (?:on|at)\b|\bcounted\b|\bend date", w.means, re.I)] if len(left) > 1 else []
         rest = []
@@ -315,7 +318,7 @@ class Amended(revision.Revision):
                 self.result.said += [f"{line}, so nothing was changed there." for line in new.already]
             except GatewayError as problem:
                 self.result.open.append(f"“{words}”: the local model could not be asked ({problem})")
-        days = when.follow(plan.days, words, self.ends)
+        days = plan.days if told else when.follow(plan.days, words, self.ends)
         if days != plan.days and not rest:               # "only till 31 December": the day of the paper, and the entries up to it
             plan = copy.deepcopy(plan)
             plan.days, frames = days, self._corrected()

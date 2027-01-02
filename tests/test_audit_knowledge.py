@@ -1,5 +1,6 @@
 """What the library knows about auditing, how it finds it, and that an answer without a file cites it or says that nothing was found."""
 
+import datetime as dt
 import json
 import sqlite3
 import sys
@@ -244,6 +245,26 @@ class UnderTheAnswer(unittest.TestCase):
                            ("Clause (xix) of CARO 2020 asks about the unspent amount and the fund [1].", False), ("The unspent amount of 7 projects goes to the special account [1].", False), ("The unspent amount goes to a fund under the Companies Act, 1956 [1].", False)):
             self.assertEqual(knowledge.sourced(said, [csr])[2], want, said)
 
+    def test_a_figure_on_the_other_side_is_another_statement(self):
+        """"Less than six months" is not what a note says that speaks of "more than six months", though both have the six months."""
+        ask = "Arrears of undisputed statutory dues outstanding {} are reported [1]."
+        for said, want in (("for less than six months", False), ("for more than six months", True), ("for over 6 months", True), ("for at least six months", True), ("beyond half a year", True),
+                           ("exceeding six months", True), ("for not less than six months", True), ("for six months or more", True), ("for six months", True), ("below six months", False),
+                           ("not exceeding six months", False), ("within six months", False), ("for up to 6 months", False), ("for not more than six months", False), ("for six months or less", False),
+                           ("6 mahine se zyada", True), ("6 mahine se kam", False), ("6 महीने से अधिक", True), ("6 mahine ke andar", False)):
+            text, _, backed = knowledge.sourced(ask.format(said), self.dues)
+            self.assertEqual(backed, want, said)
+            if not want:
+                self.assertIn("Not in the note: “", text, said)
+        self.assertTrue(knowledge.sourced("Undisputed statutory dues not deposited within six months of the date they became payable are reported [1].", self.dues)[2])
+        csr, stock = knowledge.passages("clause (xx) of CARO"), knowledge.passages("clause (ii) of CARO")
+        for said, notes, want in (("The unspent amount goes to a fund within six months of the year end [1].", csr, True), ("The unspent amount goes to a fund more than six months after the year end [1].", csr, False),
+                                  ("Inventory discrepancies of 10% or more in aggregate are reported [1].", stock, True), ("Inventory discrepancies below 10% in aggregate are reported [1].", stock, False),
+                                  ("Working capital limits above five crore rupees need quarterly returns [1].", stock, True), ("Working capital limits under Rs 5 crore need quarterly returns [1].", stock, False)):
+            self.assertEqual(knowledge.sourced(said, notes)[2], want, said)
+        for says in ("a report under section 143(12)", "over the last three years", "loans under 186", "up to 31 March 2026"):          # no side of a figure
+            self.assertEqual({side for _, side, _ in knowledge._sides(says)}, {""}, says)
+
     def test_the_figure_that_is_not_in_the_note_is_named(self):
         text, *_ = knowledge.sourced("Undisputed statutory dues in arrears for more than one year are reported [1].", self.dues)
         self.assertIn("Not in the note: “one year”", text.split(self.refusal)[1])
@@ -261,6 +282,86 @@ class UnderTheAnswer(unittest.TestCase):
     def test_what_is_no_source_number_stays(self):
         for answer in ("Write `rows[0]` for the first.", "```\nprint(rows[7])\n```", "The limit is [2,500] rupees.", "- [ ] ask the bank", "It is due in (7) days."):
             self.assertTrue(knowledge.sourced(answer, self.found)[0].startswith(answer), answer)
+
+
+class ForTheEngagement(unittest.TestCase):
+    """Only what applies to an engagement answers it: its country, its framework and its period end."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = KnowledgeStore(Path(tmp.name) / "k.sqlite3")
+
+    def note(self, title, content="Lorry gate passes are numbered and counted each week.", **tied):
+        self.store.create(title=title, content=content, status="APPROVED", provenance=tied)
+
+    def found(self, question="How are lorry gate passes counted?", **more):
+        got, searched = ({n.title for n in find(question, store=self.store, limit=20, **more) if "gate pass" in n.title.casefold()} for find in (knowledge.passages, knowledge.search))
+        self.assertEqual(got, searched)
+        return got
+
+    def test_the_firms_notes(self):
+        end = dt.date(2026, 3, 31)
+        self.note("Old gate pass rule", effective_to="2025-12-31")
+        self.note("Gate pass rule as typed by hand", effective_to="31 December 2025")
+        self.note("Later gate pass rule", effective_from="1 April 2026")
+        self.note("Nepal gate pass rule", jurisdiction="Nepal")
+        self.note("IFRS gate pass rule", framework="IFRS")
+        self.note("Gate pass rule for both", jurisdiction="India, Nepal", framework="Ind AS")
+        self.note("Gate pass rule in force", jurisdiction="India", effective_from="2025-04-01", effective_to="FY 2025-26")
+        self.note("Plain gate pass rule")
+        general = {"Plain gate pass rule"}
+        self.assertEqual(self.found(on=end), general | {"Gate pass rule for both", "Gate pass rule in force"})
+        self.assertEqual(self.found(on=dt.date(2025, 6, 30)), general | {"Gate pass rule for both", "Gate pass rule in force", "Old gate pass rule", "Gate pass rule as typed by hand"})
+        self.assertEqual(self.found(jurisdiction="Nepal", on=end), general | {"Nepal gate pass rule"})          # its framework is NFRS then
+        self.assertEqual(self.found(framework="NFRS", on=end), general | {"Nepal gate pass rule"})
+        self.assertEqual(self.found(jurisdiction="Kenya", framework="IFRS", on=end), general | {"IFRS gate pass rule"})
+
+    def test_without_a_date_it_is_today(self):
+        for title, days in (("Gate pass rule until yesterday", -1), ("Gate pass rule until tomorrow", 1)):
+            self.note(title, effective_to=(dt.date.today() + dt.timedelta(days)).isoformat())
+        self.assertEqual(self.found(), {"Gate pass rule until tomorrow"})
+
+    def test_the_law_of_india_answers_no_engagement_elsewhere(self):
+        for question in ("What must be reported under CARO 3(vii)?", "going concern", "Which clause of CARO asks about fraud?"):
+            self.assertTrue(titles(question), question)
+            self.assertFalse([t for t in titles(question, jurisdiction="Nepal") if t.startswith(("SA ", "CARO", "Companies Act", "Schedule"))], question)
+
+    def test_names_are_compared_whole(self):
+        for one, other, want in (("AS", "Ind AS", False), ("AS", "Indian GAAP (AS)", True), ("IndAS", "Ind AS", True), ("IFRS", "NFRS", False), ("india", "India", True), ("Indonesia", "India", False)):
+            self.assertEqual(knowledge.applies(knowledge.Note("x", "y", framework=one), framework=other), want, (one, other))
+            self.assertEqual(knowledge.applies(knowledge.Note("x", "y", jurisdiction=one), jurisdiction=other), want, (one, other))
+
+
+class ALongNote(unittest.TestCase):
+    def line(self, subject, n):
+        return " ".join(f"{subject} {word} is kept in the office file and looked at once by the senior." for word in "one two three four five six seven eight nine ten".split()[:n])
+
+    def test_what_stands_late_in_it_is_found_and_cited_by_its_heading(self):
+        late = "Fuel bills are compared with the log books every 45 days."
+        for name, text in {"marked": f"## Petty cash\n{self.line('Voucher', 10)}\n\n## Strong room\n{self.line('Key', 9)}\n\n## Vehicle log books\n{late}\n",
+                           "numbered": f"1. Petty cash\n{self.line('Voucher', 10)}\n\n2. Strong room\n{self.line('Key', 9)}\n\n3. Vehicle log books\n{late}",
+                           "capitals": f"PETTY CASH\n{self.line('Voucher', 10)}\nSTRONG ROOM\n{self.line('Key', 9)}\nVEHICLE LOG BOOKS\n{late}",
+                           "ruled": f"Petty cash\n-----\n{self.line('Voucher', 10)}\n\nStrong room\n-----\n{self.line('Key', 9)}\n\nVehicle log books\n-----\n{late}"}.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                self.assertGreater(text.index(late), 1200)
+                store = KnowledgeStore(Path(tmp) / "k.sqlite3")
+                store.create(title="Branch manual", content=text, status="APPROVED")
+                notes = knowledge.passages("How often are fuel bills compared with the vehicle log books?", store=store)
+                self.assertRegex(notes[0].title, r"(?i)^Branch manual: (?:3\. )?vehicle log books$")
+                self.assertEqual(notes[0].text, late)
+                answer, _, backed = knowledge.sourced("Fuel bills are compared with the log books every 45 days [1].", notes)
+                self.assertTrue(backed)
+                self.assertRegex(answer, r"(?i)- \[1\] Branch manual: (?:3\. )?vehicle log books")
+                self.assertRegex(knowledge.search("fuel bills and vehicle log books", store=store)[0].title, r"(?i)vehicle log books$")
+
+    def test_nothing_of_it_is_lost_and_each_part_can_be_shown(self):
+        for text in (self.line("Voucher", 10) + " " + self.line("Key", 10), "x" * 2000, "Petty cash\n" + "\n".join(f"{n}. Voucher {n} is looked at by the senior and kept in the file" for n in range(1, 30)),
+                     f"Petty cash:\n{self.line('Voucher', 10)}\n\nKeys:\n\n- {self.line('Key', 10)}\n- {self.line('Lock', 8)}"):
+            parts = knowledge._parts(text)
+            self.assertEqual(len({heading for heading, _ in parts}), len(parts))
+            self.assertLessEqual(max(len(part) for _, part in parts), knowledge.SHOWN)
+            self.assertEqual("".join("".join(part.split()) for _, part in parts).replace(" ", ""), "".join(line.strip().replace(" ", "") for line in text.splitlines() if line.strip(" :") not in {h.split(" (")[0] for h, _ in parts}))
+        self.assertEqual(knowledge._parts("## Petty cash\nA short note stays whole."), [("", "## Petty cash\nA short note stays whole.")])
 
 
 class APrimarySource(unittest.TestCase):
@@ -352,6 +453,54 @@ class InTheChat(Paths, base.PhaseAServer):
         for prompt in ("caro clause vii me kya report karna hota hai?", "Which clause of CARO covers loans given?", "List what SA 580 asks for"):
             self.assertNotEqual(self.turn_of(prompt)["status"], "NEEDS_INPUT", prompt)
         self.assertEqual(self.turn_of("What is the closing balance in this file?")["status"], "NEEDS_INPUT")
+
+    def test_which_clause_and_which_form_is_answered_from_the_library(self):
+        self.says = "Clause (xi) asks about fraud, and a report under section 143(12) is filed in Form ADT-4 [1]."
+        for prompt in ("Which clause of CARO asks about fraud, and which form is filed?", "CARO ka kaun sa clause fraud ke baare me hai aur kaunsa form bharna hota hai?", "Which form is filed for fraud?"):
+            final = self.turn_of(prompt)
+            self.assertIn("ADT-4", self.here[-1]["messages"][0]["content"], prompt)
+            self.assertIn("- [1] CARO 2020, paragraph 3, clause (xi)", final["content"], prompt)
+            self.assertEqual((final["status"], final["warnings"]), ("COMPLETED", []), prompt)
+        for question, want in (("Which clause of CARO is about cost records and who keeps them?", "(vi)"), ("which clause of caro is about nidhi companies", "(xii)"), ("CARO clause on resignation of auditors", "(xviii)"),
+                               ("What does CARO say about inventory and how big must a discrepancy be?", "(ii)"), ("Under CARO what do I report about cash losses?", "(xvii)")):
+            self.assertEqual(knowledge.passages(question)[0].title.split(": ")[0], f"CARO 2020, paragraph 3, clause {want}", question)
+        for question in ("which caro clause covers the weather in Paris", "what form does a haiku take", "Which form do I use for leave application?"):
+            self.assertEqual(titles(question), [], question)
+
+    def test_a_file_in_the_chat_does_not_answer_for_the_law(self):
+        """"What must be reported under CARO 3(vii)?" got the rows of a rent list, marked completed, because the chat held one."""
+        file = self.upload("rent.csv", b"Party,Rent,Dues\nAsha,1200,10\nVimal,1500,0\n")
+        status, _, data = self.raw("POST", f"/api/engagements/{self.engagement}/assistant/turn", {"prompt": "hello" + PAGE, "evidence_ids": [file], "session_id": None})
+        session = json.loads(data.decode().split("\n\n")[0].split("\n")[1][6:])["session_id"]
+        self.says = "Arrears of undisputed statutory dues outstanding for more than six months are reported [1]."
+        final = self.turn_of("What must be reported under CARO 3(vii)?", session)
+        self.assertEqual((final["status"], final["warnings"]), ("COMPLETED", []))
+        self.assertIn("- [1] CARO 2020, paragraph 3, clause (vii)", final["content"])
+        self.assertNotIn("Asha", json.dumps(self.here[-1]["messages"]) + final["content"])
+        self.says = "Clause (xi) asks about fraud, and a report under section 143(12) is filed in Form ADT-4 [1]."
+        final = self.turn_of("Which clause of CARO asks about fraud, and which form is filed?", session)
+        self.assertEqual((final["status"], final["warnings"]), ("COMPLETED", []))
+        for about_the_file in ("Which dues must be reported under CARO 3(vii)?", "What does this file show for CARO 3(vii)?", "Check the rent list against section 186"):
+            self.assertNotIn("**Sources**", self.turn_of(about_the_file, session)["content"], about_the_file)
+
+    def test_a_note_of_another_country_or_time_is_not_used(self):
+        store = KnowledgeStore(self.tmp / "out" / "knowledge.sqlite3")
+        for title, tied in (("Gate pass rule of last year", {"effective_to": "2025-12-31"}), ("Gate pass rule of Nepal", {"jurisdiction": "Nepal"}), ("Gate pass rule of this year", {"effective_from": "2026-01-01"})):
+            store.create(title=title, content=f"{title}: lorry gate passes are numbered and counted each week.", status="APPROVED", provenance=tied)
+        self.says = "Lorry gate passes are numbered and counted each week [1]."
+        self.addCleanup(self.call, "POST", f"/api/engagements/{self.engagement}", {"reporting_period": "", "jurisdiction": "", "framework": ""}, "admin")
+
+        def shown(**engagement):
+            status, made = self.call("POST", f"/api/engagements/{self.engagement}", engagement, "admin")
+            self.assertEqual(status, 200, made)
+            self.turn_of("How are lorry gate passes counted?")
+            return sorted(title for title in ("last year", "Nepal", "this year") if f"Gate pass rule of {title}" in self.here[-1]["messages"][-1]["content"])
+        self.assertEqual(shown(reporting_period="Year ended 31 March 2026"), ["this year"])
+        self.assertEqual(shown(reporting_period="2024-25"), ["last year"])
+        self.assertEqual(shown(reporting_period="FY 2025-26", jurisdiction="Nepal"), ["Nepal", "this year"])
+        final = self.turn_of("What must be reported under CARO 3(vii)?")          # the law of India, asked about in Nepal: no source, and no file is asked for
+        self.assertIn(knowledge.NO_SOURCE, final["content"])
+        self.assertEqual(final["status"], "COMPLETED_WITH_WARNINGS")
 
     def test_a_short_follow_up_keeps_its_subject(self):
         first = self.turn_of("What does the auditor do about going concern?")

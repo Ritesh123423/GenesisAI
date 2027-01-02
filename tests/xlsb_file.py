@@ -69,11 +69,11 @@ def xlsb(**sheets):
 
 # Four bank accounts of a made-up company. The books and the statements differ for two of them.
 BANKS = [["Nirmala Industries Pvt Ltd"], ["Control chart of bank reconciliations as at 31 March 2026"], [],
-         ["Sr No", "Bank Name", "Account No", "Account Type", "GL Code", "Balance as per Books", "Balance as per Bank Statement", "Statement Date"],
+         ["Sr No", "Bank Name", "Account No", "Account Type", "GL Code", "Balance as per Books", "Balance as per Bank Statement", "Statement Date", "Maturity Date"],
          [1, "State Bank of India", "32145500178", "Current", 110201, 1284500.5, 1310200.5, date(2026, 3, 31)],
          [2, "HDFC Bank", "50200012347781", "Cash credit", 110202, -845000, -845000, date(2026, 3, 31)],
          [3, "ICICI Bank", "000405512876", "Current", 110203, 412350.75, 398350.75, date(2026, 3, 31)],
-         [4, "Axis Bank", "911020033445566", "Fixed deposit (6 months)", 110204, 2500000, 2500000, date(2026, 3, 31)]]
+         [4, "Axis Bank", "911020033445566", "Fixed deposit (6 months)", 110204, 2500000, 2500000, date(2026, 3, 31), date(2026, 7, 15)]]
 
 
 def bank_accounts():

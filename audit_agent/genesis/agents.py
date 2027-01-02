@@ -193,7 +193,7 @@ class StandardsAgent(Agent):
             if home:
                 store = KnowledgeStore(Path(home) / "knowledge.sqlite3")
                 for area in areas[:10]:
-                    for record in store.list(query=area, status="APPROVED")[:2]:
+                    for record in [r for r in store.list(query=area, status="APPROVED") if knowledge.applies(knowledge.tied(r), jurisdiction=CATALOGUE["frameworks"][name]["jurisdiction"], framework=name)][:2]:
                         approved.append({"area": area, "title": record.get("title"), "id": record.get("id"),
                                           "version": record.get("version")})
         except Exception:

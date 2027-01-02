@@ -134,8 +134,9 @@ class InTheReply(InTheChat):
     def setUpClass(cls):
         super().setUpClass()
         cls.ids["banks.xlsb"] = cls.upload("banks.xlsb", bank_accounts())
-        plain = [r[:3] + ["Current" if r[3] == "Cash credit" else r[3]] + r[4:] if len(r) == 8 else r for r in BANKS]
+        plain = [r[:3] + ["Current" if r[3] == "Cash credit" else r[3]] + r[4:] if len(r) > 7 else r for r in BANKS]
         cls.ids["plain.xlsb"] = cls.upload("plain.xlsb", xlsb(Control_chart=plain))
+        cls.ids["undated.xlsb"] = cls.upload("undated.xlsb", xlsb(Control_chart=[r[:8] for r in BANKS]))
 
     def classes(self, final):
         ws = load_workbook(io.BytesIO(self.raw("GET", final["artifacts"][0]["download_url"])[2]), data_only=True)["Cash and bank"]
@@ -156,6 +157,13 @@ class InTheReply(InTheChat):
                 self.assertIn(why, text)
                 self.assertIn(asks[0], text)
             self.assertEqual(final["content"].count(asks[1]), 1, final["content"])
+
+    @pytest.mark.needs("sandbox")
+    def test_a_deposit_without_its_maturity_date_is_asked_about(self):
+        final, _ = self.say(WORDS, plan(wants="Cash and bank balances", asks=[ask(WORDS[:97]), ask("add a column for balance confirmation"), ask("make the header color green")], sheets=[sheet("Cash and bank", self.COLUMNS)], looks=self.LOOK),
+                            *[self.RULE] * 4, names=("undated.xlsb",))
+        self.assertEqual((self.classes(final)[0], final["status"]), (["Cash and cash equivalents", "Borrowings", "Cash and cash equivalents", None], "PARTIAL"), final["content"])
+        self.assertIn("When does it fall due?", final["content"])
 
     @pytest.mark.needs("sandbox")
     def test_the_answer_moves_the_account_and_is_not_undone(self):

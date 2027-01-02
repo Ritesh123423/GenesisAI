@@ -1012,6 +1012,13 @@ class EngagementAssistantService:
         if self._learn(prepared, prompt, references, stream) or self._answer_directly(prepared, prompt, references, stream):
             return
 
+        if self._asks_the_law(prepared, prompt):         # answered like in a chat without files: none of them says it
+            files, prepared.inventory, prepared.work = prepared.inventory, [], completion.Work(exempt=True)
+            try:
+                self._run_general_turn(prepared, prompt, [], stream)
+            finally:
+                prepared.inventory = files
+            return
         if self._run_checks(prepared, prompt, references, stream):
             return
         everything = self._wants_full_review(prepared, prompt)
@@ -1062,7 +1069,7 @@ class EngagementAssistantService:
             return
         if self._run_checks(prepared, prompt, references, stream, partly=True):
             return
-        if prepared.task_mode == "document_inspection" and not prepared.inventory and not self._OF_A_FILE.search(prompt) and self._sources(prepared, prompt):
+        if prepared.task_mode == "document_inspection" and not prepared.inventory and not self._OF_A_FILE.search(prompt) and (self._sources(prepared, prompt) or knowledge.named(prompt) and self._sources(prepared, prompt) is not None):
             self._run_general_turn(prepared, prompt, references, stream)     # "what does CARO clause vii ask for?" is about no file
             return
         if prepared.task_mode == "document_inspection":
@@ -1380,7 +1387,7 @@ class EngagementAssistantService:
             try:
                 state["done"] = mind.work(prompt.strip(), files, engagement_id=str(prepared.engagement_id), home=home,
                                           out_path=folder / "workpaper.xlsx", store=store, standing=[s for s in standing if s], log=log,
-                                          cancelled=prepared.stop.is_set)
+                                          cancelled=prepared.stop.is_set, **self._applicable(prepared))
             except Exception as exc:  # reported below
                 state["error"] = exc
 
@@ -1991,11 +1998,30 @@ class EngagementAssistantService:
             earlier = [str(m.get("content") or "") for m in prepared.agent.messages if m.get("role") == "user"]
             question = f"{prompt}\n{earlier[-1].split(chr(10))[0][:300]}" if earlier else prompt
         path = self.lessons.path.parent / "knowledge.sqlite3" if getattr(self.lessons, "path", None) else None
+        where = self._applicable(prepared)
         try:
             store = KnowledgeStore(path) if path and path.exists() else None
-            return knowledge.passages(question, store=store, engagement_id=str(prepared.engagement_id))
+            return knowledge.passages(question, store=store, engagement_id=str(prepared.engagement_id), **where)
         except (OSError, sqlite3.Error):                 # a damaged store takes away the firm's notes, not the answer
-            return knowledge.passages(question)
+            return knowledge.passages(question, **where)
+
+    def _asks_the_law(self, prepared: PreparedTurn, prompt: str) -> bool:
+        """Whether a message in a chat with files only asks what a standard or law says that it names. Not when a file came with it, when it speaks of a file,
+        or when another word of it heads a column or names a sheet: "which dues are late under CARO 3(vii)?" is about the register of dues."""
+        if not prepared.inventory or prepared.sent_now or self._reading(prepared, prompt).kind != "question" or self._OF_A_FILE.search(prompt) or completion.of_these_files(prompt):
+            return False
+        words = knowledge.besides(prompt)
+        if words is None or not self._sources(prepared, prompt):
+            return False
+        held = planned_work.sources(prepared)
+        frames = prepared.evidence.frames.values() if held is not None else []
+        return not words & knowledge.words_of(" ".join([*(f.source for f in frames), *(str(c) for f in frames for c in f.df.columns)]))
+
+    def _applicable(self, prepared: PreparedTurn) -> dict[str, Any]:
+        """What a note has to apply to for this engagement: its country, its framework and its period end. What is blank is India, Ind AS and today."""
+        engagement = self.platform.db.get_engagement(str(prepared.engagement_id)) or {}
+        return {"jurisdiction": str(engagement.get("jurisdiction") or ""), "framework": str(engagement.get("framework") or ""),
+                "on": knowledge.day(str(engagement.get("reporting_period") or ""), last=True)}
 
     def _run_general_turn(self, prepared: PreparedTurn, prompt: str, references: list[dict[str, Any]],
                           stream: events.EventStream) -> None:
