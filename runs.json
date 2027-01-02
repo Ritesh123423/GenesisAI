@@ -3070,5 +3070,80 @@
 }
 },
 "failed_tests": []
+},
+{
+"date": "2027-01-02",
+"time": "2027-01-02T15:30:34+00:00",
+"run": "53316708498",
+"url": "https://github.com/Ritesh123423/GenesisAI/actions/runs/53316708498",
+"event": "workflow_dispatch",
+"commit": "e4a96acecc908d1d7cc9e37da9c884cc52f00da1",
+"checks": {
+"tests": {
+"status": "Failed",
+"counts": {
+"passed": 1070,
+"failed": 2,
+"blocked": 151,
+"files": 65
+}
+},
+"lint": {
+"status": "Warning",
+"counts": {
+"found": 460,
+"known": 463,
+"serious": 0
+}
+},
+"types": {
+"status": "Failed",
+"counts": {
+"found": 636,
+"known": 601,
+"serious": 0
+}
+},
+"dependencies": {
+"status": "Warning",
+"counts": {
+"found": 1,
+"fixable": 0,
+"packages": 29,
+"unchecked": 0
+}
+},
+"secrets": {
+"status": "Passed",
+"counts": {
+"found": 0,
+"commits": 101
+}
+},
+"client-data": {
+"status": "Passed",
+"counts": {
+"files": 0,
+"private_commits": 0,
+"commits": 101
+}
+},
+"practice": {
+"status": "Blocked",
+"counts": {}
+},
+"live-server": {
+"status": "Blocked",
+"counts": {}
+},
+"ai-review": {
+"status": "Blocked",
+"counts": {}
+}
+},
+"failed_tests": [
+"tests/test_indian_documents.py::AWorkingPaperFromACutDocument::test_it_is_not_completed",
+"tests/test_second_look.py::InTheChatOfTheNursery::test_asked_once_and_done_as_answered"
+]
 }
 ]
