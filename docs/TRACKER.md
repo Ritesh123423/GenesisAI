@@ -171,7 +171,7 @@ The planner pattern count (`ci/planner_patterns.py`: calls of `re`, alternatives
 | 1b | A cash credit, overdraft, loan or negative balance never stands under cash and cash equivalents without the user's word: it goes under borrowings and the user is asked (Ind AS 7); "yes" moves it. Every finished workbook is looked at, whatever made it | Done | `genesis/cash_class.py`; tests; asked live with the real 7B model on a made-up `.xlsb` |
 | 1c | A fault found by the checker, or a part that is missing, makes any reply Partial, also a greeting or a help turn | Done | `agent/completion.py`; tests |
 | 2 | 25 sealed requests in English, Hindi and Hinglish on four new made-up files, the right figures worked out from the lists alone, a judge (fully right, partly right, wrong, false Completed), and a test that fails when a request or seven words in a row of one stand in `audit_agent/` | Done | `benchmark/SEALED.md`, `benchmark/sealed.py`, `benchmark/sealed_files.py`; `tests/test_sealed_requests.py`; scores below |
-| 3a | A question to the model without tools goes through `Gateway.ask`. Only a question that holds no rows of a file, in a conversation without files, may go to a provider the user switched on, with names and identity numbers covered; the reply says who answered. Every model call, also one with tools, leaves a line in `model_usage.jsonl`, never what was said | Done | `agent/ollama_client.py`, `genesis/gateway.py`; `tests/test_one_brain_path.py` |
+| 3a | A question to the model without tools goes through `Gateway.ask`. Only a question that holds no rows of a file, in a conversation without files, may go to a provider the user switched on (since phase 2 of the work order: and outside any engagement), with names and identity numbers covered; the reply says who answered. Every model call, also one with tools, leaves a line in `model_usage.jsonl`, never what was said | Done | `agent/ollama_client.py`, `genesis/gateway.py`; `tests/test_one_brain_path.py` |
 | 3b | A program the model wrote runs in a process group of its own. At the time limit, above 4 GB of memory and at its end the whole group is stopped, also a child that left it, and the reason is told | Done | `genesis/sandbox.py`; `tests/test_sandbox_limits.py` (a real forked child, a real 5 GB allocation) |
 | 4a | The standards catalogue has an "audit" section: 28 Standards on Auditing, CARO 2020 paragraph 3 clauses (i) to (xxi), Schedule III Divisions I to III and nine sections of the Companies Act 2013. Numbers and titles only. The standards agent looks in both sections, for an audit in India only | Done. In June 2026 revised Standards on Auditing were reported to be on their way; I found no notification, so the catalogue says to check which version applies | `genesis/standards_catalogue.json`, `genesis/agents.py`; `tests/test_audit_knowledge.py` |
 | 4b | The knowledge store leaves small words out (English and Hinglish) and orders by bm25. Playbooks and approved records are scored on one scale from 0 to 1 and merged | Done | `agent/knowledge.py`, `agent/rag.py`; tests |
@@ -265,6 +265,28 @@ Causes, read after the scores and **not fixed**:
 | 45 | A ready-made check for bills paid twice goes by bill number. The message gave another test for it, and the reply did not say that it was not used |
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
+
+## Work order, phase 2: privacy (2 Jan 2027)
+
+Commit: `6aa2041`.  
+Tests: 1,177 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+What changed:
+
+1. **Whatever is said in an engagement stays here.** With an engagement set, or any file in the folder the conversation is about, a chat question goes to the local model only, also when the caller calls it harmless. How the text looks (`holds_rows`) no longer decides that; it is still the second lock in `outgoing`. `ollama_client.py`, `engagement_assistant.py`, `loop.py`
+2. **No name leaves.** `mask_names` replaces every name by "name N": whole words, any case and spacing, "&" like "and", and one word of a name ("Rakesh") as well. The names come from all files of the engagement and from the client's own name. A column holds names when its heading says so (the headings the program knew, with director and entity) or when most of its words are written like names. Companies are found in small letters too ("pvt ltd"). If a file cannot be read for names, nothing is sent. `gateway.py`, `names.py` (new)
+3. **No model checks its own plan** while another one may be asked: `Call.avoid_model`. The log line of the check names the model, whose work it checked and whether that was its own; the plan keeps `checked_by`. `gateway.py`, `checker.py`, `planner.py`
+
+Changed expectation: a test wanted a plain question inside an engagement to go out to a provider that is switched on. By the rule above it now stays here, and the test says so. What can still go out: the planning and checking calls of an engagement approved for it, with names covered, and a chat question outside any engagement and without files.
+
+Limits:
+
+- With one local model and no approved provider, which is the case today, the model still checks its own plan. The log says "own_work". A second local model is used when it is installed and has 7B to 9B; the two are never loaded at the same time.
+- A name that stands in no file of the engagement and is no company (a person only the message names) cannot be recognised in a planning call of an approved engagement.
+- One word of a name inside a column heading ("Rakesh share") is left; a heading that is a whole name is replaced.
+- `names.py` has two patterns of its own. They are about columns, not about how a request is worded, and are not in the pattern count.
+- Tried with stand-ins only; no real provider was ever called.
 
 ## Work order, phase 1B: an independent check on the removal reader (2 Jan 2027)
 
