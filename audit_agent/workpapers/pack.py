@@ -275,16 +275,20 @@ def write_sheets(book: Workbook, review: Any, keys: Iterable[str], missing: Call
     return written
 
 
-LOG_COLUMNS = ["No.", "Date", "What you said", "What changed", "Where", "Old value", "New value"]
+LOG_COLUMNS = ["No.", "By", "When", "What you said", "Why", "Evidence", "What changed", "Where", "Old value", "New value"]
+_ONCE_CALLED = {"Date": "When"}      # a workbook changed before the log named who and why
 
 
 def read_log(book: Workbook, name: str = LOG) -> list[list[Any]]:
-    """The lines of the revision log as they stand in the workbook."""
+    """The lines of the revision log as they stand in the workbook, in the order of LOG_COLUMNS; what an older log does not tell is None."""
     if name not in book.sheetnames:
         return []
-    rows = [[c for c in row[:len(LOG_COLUMNS)]] for row in book[name].iter_rows(values_only=True)]
-    first = next((n for n, r in enumerate(rows) if list(r) == LOG_COLUMNS), len(rows))
-    return [list(r) for r in rows[first + 1:] if any(v not in (None, "") for v in r)]
+    rows = list(book[name].iter_rows(values_only=True))
+    for n, row in enumerate(rows):
+        heads = [_ONCE_CALLED.get(v, v) if isinstance(v, str) else v for v in row]
+        if heads[0] == "No." and "What changed" in heads:
+            return [[r[heads.index(c)] if c in heads else None for c in LOG_COLUMNS] for r in rows[n + 1:] if any(v not in (None, "") for v in r)]
+    return []
 
 
 def write_log(book: Workbook, lines: Sequence[Sequence[Any]]) -> None:
@@ -294,7 +298,7 @@ def write_log(book: Workbook, lines: Sequence[Sequence[Any]]) -> None:
         book.remove(book[LOG])
     page = _Page(book, LOG)
     page.line(LOG, bold=True, size=14)
-    page.line("Every change made to this workbook after it was first written. The client's own files are never changed.", colour="5B6470")
+    page.line("Every change made to this workbook after it was first written: by whom, when and why. The client's own files are never changed.", colour="5B6470")
     if INDEX in book.sheetnames:
         page.put(1, "Back to the index", link=INDEX)
         page.row += 1

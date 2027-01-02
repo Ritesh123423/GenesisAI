@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, data_tools, task_router
-from audit_agent.workpapers import checks, corrections, full_review, revision
+from audit_agent.workpapers import checks, corrections, full_review, grounds, revision
 from audit_agent.workpapers.corrections import Change, Check, Figure, Known, Look, Setting, Unclear, Undo, Wording
 
 _KEPT = 10   # workbooks of one conversation that can still be corrected with their checks run again
@@ -189,7 +189,8 @@ def run(service: Any, prepared: Any, prompt: str, references: list[dict[str, Any
     sheets = list(book.sheetnames)
     book.close()
     files = [r["filename"] for r in prepared.inventory]
-    if not waiting and not _wishes(prompt, Known(sheets, set(), files), state) and not corrections.may_be_a_remark(prompt) and (not _asks_model(service, prepared, prompt) or corrections.is_question(prompt)):
+    bare = Known(sheets, set(), files)
+    if not waiting and not _wishes(grounds.of(prompt, bare)[0], bare, state) and not corrections.may_be_a_remark(prompt) and (not _asks_model(service, prepared, prompt) or corrections.is_question(prompt)):
         return False   # told apart without reading the whole workbook
 
     folder = Path(tempfile.mkdtemp(prefix="correction_"))
@@ -276,11 +277,22 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     """Read the message, carry it out on the draft, put the draft in the place of the workbook, and answer."""
     known = work.known
     known.files = files
+    sent = [str(r["filename"]) for r in prepared.inventory if r["id"] in set(prepared.sent_now) - set(state["evidence"])]
+    known.others = [r["filename"] for r in prepared.inventory if r["id"] not in set(state["evidence"])]
+    work.user = str(prepared.user.get("full_name") or prepared.user.get("email") or "")
+    work.by = f"{work.user} ({str(prepared.user.get('role') or '').title()})" if prepared.user.get("role") else work.user
     wishes, answer = None, ""
-    if waiting:
+    asked = corrections.from_data(waiting["wish"]) if waiting else None
+    request, given = grounds.of(prompt, known, isinstance(getattr(asked, "held", None), Figure))
+    if waiting and asked is not None:
         prepared.session.pop("pending_correction", None)
-        wishes = corrections.complete(corrections.from_data(waiting["wish"]), prompt, known)
+        if asked.lacks == "grounds" and sent and grounds.handed_over(prompt, known, sent):
+            wishes = [asked.held]                        # the file is the answer
+        else:
+            wishes = corrections.complete(asked, prompt if asked.lacks == "grounds" else request, known)
         rest = [corrections.from_data(w) for w in waiting.get("rest") or []]
+        if asked.lacks == "grounds" and wishes and isinstance(first := wishes[0], Figure):      # one answer for all the figures that were asked about together
+            given = grounds.Grounds(first.why, first.proof, first.proof_file)
         if wishes == [] and not rest:
             prepared.work = completion.Work(exempt=True)
             _finish(service, prepared, prompt, [], stream, "All right, that is left as it is.", "COMPLETED")
@@ -290,30 +302,44 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
         answer = str(waiting["wish"].get("question") or "") if wishes else ""
         wishes = [*wishes, *rest] if wishes is not None else None
         for wish in wishes or []:   # the log shows the request and the answer that completed it
-            if wish.words != prompt.strip() and wish not in rest:
+            if wish.words != prompt.strip() and (wish not in rest or asked.lacks == "grounds" and isinstance(wish, Figure)):
                 wish.words = f"{wish.words} … {prompt.strip()}"
     lost: list[str] = []
     if wishes is None:
-        wishes = _wishes(prompt, known, state)
-        if not attached and _asks_model(service, prepared, prompt) and not _certain(prompt, known, wishes, _planned(state)) and not (not wishes and corrections.is_question(prompt)):
+        request, given = grounds.of(prompt, known)
+        wishes = _wishes(request, known, state)
+        if not attached and _asks_model(service, prepared, prompt) and not _certain(request, known, wishes, _planned(state)) and not (not wishes and corrections.is_question(prompt)):
             stream.publish("status", {"phase": "workpaper", "message": "Reading your message against the workbook…"})
-            read = _read_by_model(service, prepared, prompt, path, state, known, wishes)
+            read = _read_by_model(service, prepared, request, path, state, known, wishes)
             if read is None:
                 return False
             wishes, lost = read
+            if not given.proof and any(isinstance(w, Figure) for w in wishes):      # what the model had no place for may be the ground
+                given, lost = grounds.among(lost, given, known)
         if _planned(state):                              # a column that is added or was missed is part of the plan, with or without the model
             wishes = [Change(w.words, f"add a column for {w.name.rsplit(' column', 1)[0]}") if isinstance(w, Check) and w.name.endswith(" column")
                       else Change(w.words, f"add a column for {w.value or w.at}") if isinstance(w, Look) and w.do == "add column" else w for w in wishes]
         if not wishes and not attached:
-            wishes = corrections.remarks(prompt, known)
+            wishes = corrections.remarks(request, known)
         if not wishes:
             return False
+        for wish in wishes:                              # the log shows the message as it was typed
+            for one in (wish, getattr(wish, "held", None)):
+                if one is not None and one.words.strip() == request.strip():
+                    one.words = prompt.strip()
+    if sent and not given.proof:                         # a file sent with the correction is the evidence for it; one from an earlier message has to be named
+        given.proof, given.file = ", ".join(sent), sent[0]
+    figures = [f for w in wishes for f in (w, getattr(w, "held", None)) if isinstance(f, Figure) and not f.text]
+    for figure in figures:
+        figure.why, figure.proof, figure.proof_file = figure.why or given.why, figure.proof or given.proof, figure.proof_file if figure.proof else given.file
+    if not figures:
+        work.ground = (given.why, "")
     if any(isinstance(w, Unclear) for w in wishes) and prepared.session.get("pending_plan") and all(isinstance(w, Unclear) for w in wishes):
         return False   # an answer to a question another part of the program asked
 
     stream.publish("tool_start", {"step": 1, "tool": "correct_workpaper", "arguments": {"file": record["filename"], "words": prompt.strip()[:300]}})
     if any(isinstance(w, Undo) for w in wishes):
-        return _undo(service, prepared, prompt, stream, record, state)
+        return _undo(service, prepared, prompt, stream, record, state, work.by, given.why)
     try:
         result = work.carry_out(wishes)
     except revision.NotPossible as problem:
@@ -330,10 +356,14 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     files_out: list[dict[str, Any]] = []
     prepared.made_again = bool(getattr(work, "remade", ran))
     if result.changed:
+        if waiting:                                      # closed for good: taking the change back does not ask for its grounds again
+            completion.answered(prepared.session, record["id"], *(x for x in waiting.get("open") or [] if x not in result.open))
         completion.changed(prepared.session)
         if waiting and answer and not result.open:
             completion.answered(prepared.session, record["id"], answer)
-        changed = service.platform.artifacts.revise(prepared.engagement_id, record["id"], lambda target: shutil.copyfile(draft, target))
+        told = [list(dict.fromkeys(str(line[n]) for line in work.lines if line[n] and line[n] != grounds.NO_REASON)) for n in (3, 4, 5)]
+        changed = service.platform.artifacts.revise(prepared.engagement_id, record["id"], lambda target: shutil.copyfile(draft, target), by=str(prepared.user["id"]),
+                                                    request="; ".join(told[0]), reason="; ".join(told[1]), evidence="; ".join(told[2]))
         files_out = data_tools.publish_artifacts(service, prepared, stream, [changed])
         remember(prepared, files_out[0], work.state)
         result.said.append(f"This is the same workbook, {record['filename']}, changed in place. Each change is on its sheet “Revision log”; say “undo” to take the last one back.")
@@ -343,10 +373,11 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     text = "\n\n".join(x for x in (*result.said, getattr(work, "reply", "")) if x)
     if result.question is not None:
         question = result.question
-        prepared.session["pending_correction"] = {"artifact": record["id"], "wish": corrections.to_data(question), "rest": [corrections.to_data(w) for w in result.rest]}
-        left = [f"- {line[:1].upper()}{line[1:]}" for line in prepared.work.faults]
+        prepared.session["pending_correction"] = {"artifact": record["id"], "wish": corrections.to_data(question), "rest": [corrections.to_data(w) for w in result.rest], "open": list(result.open)}
+        unproven = question.lacks == "grounds"           # the old figure stands, so the work is done in part; what is left is listed with the status
+        left = [] if unproven else [f"- {line[:1].upper()}{line[1:]}" for line in prepared.work.faults]
         text = "\n\n".join(x for x in (text, "**Not done:**\n" + "\n".join(left) if left else "", question.question) if x)
-        _finish(service, prepared, prompt, references, stream, text, "NEEDS_INPUT",
+        _finish(service, prepared, prompt, references, stream, text, "PARTIAL" if unproven else "NEEDS_INPUT",
                 {"clarification": {"question": question.question, "options": question.options, "field": "correction"}, **({"artifacts": files_out} if files_out else {})})
         return True
     _finish(service, prepared, prompt, references, stream, text, "COMPLETED", {"artifacts": files_out} if files_out else None)
@@ -365,7 +396,7 @@ def _made_ready(draft: Path, work: Any, result: Any) -> None:
         result.open.append("the last look at the changed workbook: it could not be made, so please look over the totals")
 
 
-def _undo(service: Any, prepared: Any, prompt: str, stream: Any, record: dict[str, Any], state: dict[str, Any]) -> bool:
+def _undo(service: Any, prepared: Any, prompt: str, stream: Any, record: dict[str, Any], state: dict[str, Any], by: str, why: str) -> bool:
     earlier = service.platform.artifacts.previous(prepared.engagement_id, record["id"])
     if earlier is None or not state.get("before"):
         stream.publish("tool_result", {"step": 1, "ok": True, "tool": "correct_workpaper", "preview": {"kind": ["undo"], "changes_logged": 0}})
@@ -373,7 +404,8 @@ def _undo(service: Any, prepared: Any, prompt: str, stream: Any, record: dict[st
         _finish(service, prepared, prompt, [], stream, "", "COMPLETED")
         return True
     told: list[Any] = []
-    changed = service.platform.artifacts.revise(prepared.engagement_id, record["id"], lambda target: told.append(revision.undo(target, earlier, state, prompt.strip())))
+    changed = service.platform.artifacts.revise(prepared.engagement_id, record["id"], lambda target: told.append(revision.undo(target, earlier, state, prompt.strip(), by=by, why=why)),
+                                                by=str(prepared.user["id"]), request=prompt.strip(), reason=why)
     back, undone = told[0]
     stream.publish("tool_result", {"step": 1, "ok": True, "tool": "correct_workpaper", "preview": {"kind": ["undo"], "changes_logged": 1}})
     files_out = data_tools.publish_artifacts(service, prepared, stream, [changed])

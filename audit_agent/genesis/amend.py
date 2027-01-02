@@ -236,6 +236,19 @@ class Amended(revision.Revision):
                 self.result.said.append(f"{self._say(found.spot)}: it already shows that figure, so nothing was changed.")
             else:
                 fixes.append(found)
+        fixes = self._borne_out(fixes)
+        ground = self.ground
+        try:
+            self._put_in(fixes)
+        finally:
+            self.ground = ground
+
+    def _users_own(self, fix: revision.Fix) -> bool:
+        home = fix.home
+        return fix.spot.empty or home["kind"] == "own" and any(m.sheet.name == home.get("of") and (home.get("column"), home.get("n")) in m.typed for m in self.tables) \
+            and any(s["sheet"] == home["of"] and s["column"] == home["column"] and s["was"] is None and _same_or_shown(s["new"], fix.old) for s in self.state["set"])
+
+    def _put_in(self, fixes: list[revision.Fix]) -> None:
         if not fixes:
             return
         state, now = copy.deepcopy(self.state), self.tables
@@ -252,7 +265,7 @@ class Amended(revision.Revision):
             assert made.table is not None
             key = {c.name: _text(made.table[c.name].iloc[home["n"]]) for c in made.sheet.columns if c.how != "leave blank" and c.name != home["column"] and not tracing.is_figure(list(made.table[c.name]))}
             state["set"] = [s for s in state["set"] if (s["sheet"], s["column"], s["key"]) != (home["of"], home["column"], key)]
-            state["set"].append({"sheet": home["of"], "column": home["column"], "key": key, "new": fix.new, "was": None if fix.spot.empty else fix.old, "words": fix.words})
+            state["set"].append({"sheet": home["of"], "column": home["column"], "key": key, "new": fix.new, "was": None if self._users_own(fix) else fix.old, "words": fix.words})
         before = self._shown_now()
         self.state = state
         told = {(f.spot.sheet, f.spot.row, f.spot.column) for f in fixes}
@@ -261,6 +274,7 @@ class Amended(revision.Revision):
             spot = fix.spot
             name = ", ".join(x for x in (spot.label[:60], spot.heading) if x) or f"{get_column_letter(spot.column)}{spot.row}"
             cell = fix.home["kind"] == "cell"
+            self._because(fix.wish)
             self._line(fix.words, f"Figure {'filled in' if spot.empty else 'corrected'}: {name}", (f"{self._where(spot)} (from {self._origin(fix.home)})" if spot.sheet else self._origin(fix.home)) if cell else self._where(spot), None if spot.empty else fix.old, fix.new)
             self.result.said.append(f"**{'Filled in' if spot.empty else 'Corrected'}:** {name}, {self._where(spot)}: {'' if spot.empty else shown(fix.old) + ' → '}**{shown(fix.new)}**."
                                     + (f" The client's file {fix.home['file']} is unchanged and still shows {self._client_says(fix)} ({self._origin(fix.home)})." if cell else ""))
@@ -443,6 +457,10 @@ class Amended(revision.Revision):
 
     def _settings(self, wishes: list[Setting]) -> None:
         return None
+
+
+def _same_or_shown(given: Any, held: float) -> bool:
+    return isinstance(given, (int, float)) and revision._same(float(given), held)
 
 
 def _same_program(old: planner.Sheet, new: planner.Sheet) -> bool:

@@ -97,7 +97,10 @@ class TestPlatformPhase3(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.wp_svc.transition(user=self.client, wp_id=wp["id"], action="approve")
 
-        approved = self.wp_svc.transition(user=self.auditor, wp_id=wp["id"], action="approve")
+        with self.assertRaises(PermissionError):       # nobody approves a workpaper they prepared
+            self.wp_svc.transition(user=self.auditor, wp_id=wp["id"], action="approve")
+        reviewer = self.auth.login("admin@genesisai.local", "Admin@1234")["user"]
+        approved = self.wp_svc.transition(user=reviewer, wp_id=wp["id"], action="approve")
         self.assertEqual(approved["approval_status"], "APPROVED")
         self.assertEqual(approved["version"], 2)
 

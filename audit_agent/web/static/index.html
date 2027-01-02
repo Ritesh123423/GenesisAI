@@ -4817,6 +4817,7 @@ route({
         { id: 'team', label: 'Team', count: members.length, render: () => engagementTeam(e, members) },
         { id: 'requests', label: 'Document requests', count: requests.length, render: () => engagementRequests(e, requests) },
         { id: 'messages', label: 'Clarifications', render: () => engagementClarifications(e) },
+        { id: 'files', label: 'Generated files', render: () => engagementFiles(e) },
         { id: 'history', label: 'History', render: () => engagementHistory(e) },
       ],
     }));
@@ -5044,6 +5045,17 @@ async function engagementClarifications(e) {
       <div class="u-small u-muted" style="line-height:1.65">Messages are shown in the client portal with the author's name and
       role. Internal notes, audit methodology, model prompts and unapproved findings are never included in the client view.</div>
       </div></div>`));
+  return box;
+}
+
+/** The workpapers and reports made in the chats of an engagement, so that somebody else can open and sign them off. */
+async function engagementFiles(e) {
+  const r = await API.get(`/api/engagements/${encodeURIComponent(e.id)}/artifacts?limit=100`);
+  if (!r.ok) return stateBlock({ icon: I.inbox, inline: true, title: 'The files could not be loaded', body: esc(r.error || '') });
+  const rows = (r.data.artifacts || []).filter(x => x.status === 'READY');
+  if (!rows.length) return stateBlock({ icon: I.inbox, inline: true, title: 'No generated files yet', body: 'Workpapers and reports made in the assistant appear here.' });
+  const box = h('<div class="u-col" style="gap:10px"></div>');
+  appendReportArtifactCards(box, { artifacts: rows });
   return box;
 }
 
@@ -11494,8 +11506,27 @@ function downloadCard(itemOrName, maybeUrl) {
         <span class="u-xs u-faint u-truncate">${esc(metaBits)}${isErr && item.error ? ` — <span class="u-neg">${esc(item.error)}</span>` : ''}</span>
       </span>
       ${chip(status, { tone: stTone, noDot: true, text: stLabel })}
+      ${!isErr && !isBusy && item.versions_url ? `<button type="button" class="btn btn-sm" data-versions aria-expanded="false">Versions</button>` : ''}
       ${!isErr && !isBusy && item.url ? `<button type="button" class="btn btn-sm btn-primary" data-dl>${I.download}<span>Download</span></button>` : ''}
     </div>`);
+  const all = el.querySelector('[data-versions]');
+  if (all) {
+    el.style.flexWrap = 'wrap';
+    const show = async () => {
+      all.disabled = true;
+      const list = await artifactVersions(item, show);
+      all.disabled = false;
+      el.querySelector('[data-version-list]')?.remove();
+      el.appendChild(list);
+      all.setAttribute('aria-expanded', 'true');
+    };
+    all.onclick = () => {
+      const open = el.querySelector('[data-version-list]');
+      if (!open) return show();
+      open.remove();
+      all.setAttribute('aria-expanded', 'false');
+    };
+  }
   const btn = el.querySelector('[data-dl]');
   if (btn) {
     btn.onclick = async () => {
@@ -11505,6 +11536,51 @@ function downloadCard(itemOrName, maybeUrl) {
     };
   }
   return el;
+}
+
+/** Every version of a generated file: who changed it, when, on which request and why. Somebody who did not work on it can sign it off. */
+async function artifactVersions(item, again) {
+  const box = h('<div class="u-col" data-version-list style="flex-basis:100%;gap:8px;padding-top:8px;border-top:1px solid var(--border-subtle)"></div>');
+  const r = await API.get(item.versions_url);
+  if (!r.ok) { box.appendChild(h(`<div class="u-small u-neg">${esc(r.error || 'The versions could not be loaded.')}</div>`)); return box; }
+  const versions = r.data.versions || [];
+  versions.forEach(v => {
+    const why = [v.request ? `Request: ${v.request}` : '', v.version > 1 ? `Why: ${v.reason || 'No reason given'}` : '', v.evidence ? `Evidence: ${v.evidence}` : '',
+      v.reviewed_by ? `${v.review_status === 'REJECTED' ? 'Sent back' : 'Signed off'} by ${v.reviewed_by}, ${Fmt.dateTime(v.reviewed_at)}${v.review_note ? `: ${v.review_note}` : ''}` : ''].filter(Boolean);
+    const row = h(`<div class="u-row" style="gap:10px;align-items:flex-start">
+        <span class="u-col u-grow" style="min-width:0;gap:2px">
+          <span class="u-small"><strong>Version ${esc(v.version)}</strong>${v.current ? ' (now)' : ''} · ${esc(v.by || 'Not recorded')} · ${v.at ? Fmt.dateTime(v.at) : 'time not recorded'}</span>
+          ${why.map(x => `<span class="u-xs u-faint" style="overflow-wrap:anywhere">${esc(x)}</span>`).join('')}
+        </span>
+        ${v.current || v.reviewed_by ? chip(v.review_status, { noDot: true }) : ''}
+        <button type="button" class="btn btn-sm" aria-label="Open version ${esc(v.version)}">Open</button>
+      </div>`);
+    row.querySelector('button').onclick = () => downloadAuthenticatedFile(v.download_url, v.current ? item.filename : item.filename.replace(/(\.[^.]+)$/, ` (version ${v.version})$1`));
+    box.appendChild(row);
+  });
+  const now = versions[0];
+  if (now && !['APPROVED', 'REJECTED'].includes(now.review_status)) {
+    if (!r.data.can_review) {
+      box.appendChild(h('<div class="u-xs u-faint">You prepared or changed this file, so somebody else of the audit team signs it off.</div>'));
+    } else {
+      const act = async (action, note) => {
+        const done = await API.post(item.versions_url.replace(/versions$/, 'review'), { action, note: note || '', sha256: now.sha256 });
+        done.ok ? ok(action === 'approve' ? 'Signed off' : 'Sent back') : fail('Not recorded', done.error);
+        again();
+      };
+      const foot = h(`<div class="u-row u-wrap" style="gap:8px"><button type="button" class="btn btn-sm btn-primary" data-sign>Sign off version ${esc(now.version)}</button>
+          <button type="button" class="btn btn-sm" data-back>Send back</button></div>`);
+      foot.querySelector('[data-sign]').onclick = async () => {
+        if (await confirmDialog({ title: `Sign off ${item.filename}?`, body: `Version ${esc(now.version)} is signed off in your name. A later change takes the sign-off away again.`, confirmLabel: 'Sign off' })) act('approve');
+      };
+      foot.querySelector('[data-back]').onclick = async () => {
+        const note = await promptText({ title: `Send back ${item.filename}`, label: 'What has to be changed' });
+        if (note) act('reject', note);
+      };
+      box.appendChild(foot);
+    }
+  }
+  return box;
 }
 
 function reportArtifacts(data) {
@@ -11523,7 +11599,7 @@ function reportArtifacts(data) {
     const idx = artifact_id
       ? found.findIndex(x => x.artifact_id === artifact_id)
       : found.findIndex(x => !x.artifact_id && x.filename === filename);
-    const entry = { artifact_id, filename, url, label, kind, size_bytes, status, error, sha256: item.sha256 || '' };
+    const entry = { artifact_id, filename, url, label, kind, size_bytes, status, error, sha256: item.sha256 || '', versions_url: item.versions_url || '' };
     if (idx >= 0) found[idx] = entry; else found.push(entry);
   };
   if (!data || typeof data !== 'object') return found;

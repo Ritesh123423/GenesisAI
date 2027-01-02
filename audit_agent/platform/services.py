@@ -780,6 +780,22 @@ class WorkpaperService:
             rows = db.execute(sql, (engagement_id,)).fetchall()
             return [self.get_workpaper(r["id"], user) for r in rows]  # type: ignore[misc]
 
+    def edit(self, *, user: dict[str, Any], wp: dict[str, Any], given: dict[str, str], reason: str = "") -> None:
+        """Change the words of a workpaper. What stood there, who changed it, when and why goes into its history; a workpaper that was signed
+        off loses that and waits for another review."""
+        changed = {k: v for k, v in given.items() if v != (wp.get(k) or "")}
+        if not changed:
+            return
+        now, version = self.db.now(), wp["version"] + 1
+        status = "PENDING_REVIEW" if wp["approval_status"] == "APPROVED" else wp["approval_status"]
+        entry = {"version": version, "at": now, "by": user["email"], "editor": user["id"], "action": "changed", "status": status, "reason": reason.strip(),
+                 "changed": {k: {"old": wp.get(k) or "", "new": v} for k, v in changed.items()}, "note": "; ".join(x for x in (", ".join(k.replace("_", " ") for k in changed), reason.strip()) if x)}
+        with self.db.connect() as db:
+            db.execute(f"UPDATE workpapers SET {', '.join(f'{k}=?' for k in changed)}, approval_status=?, reviewed_by=?, version=?, history_json=?, updated_at=? WHERE id=?",
+                       (*changed.values(), status, None if status == "PENDING_REVIEW" else wp["reviewed_by"], version, json.dumps([*wp["history"], entry]), now, wp["id"]))
+        self.db.log_event(actor_id=user["id"], actor_role=user["role"], org_id=None, engagement_id=wp["engagement_id"], action="workpaper_edited", target_type="workpaper", target_id=wp["id"],
+                          details={"wp_ref": wp["wp_ref"], "version": version, "changed": sorted(changed), "status": status}, is_client_visible=False)
+
     def transition(self, *, user: dict[str, Any], wp_id: str, action: str, conclusion: str | None = None) -> dict[str, Any]:
         wp = self.get_workpaper(wp_id, user)
         if not wp:
@@ -789,6 +805,8 @@ class WorkpaperService:
         mapping = {"submit": "PENDING_REVIEW", "approve": "APPROVED", "reject": "REJECTED"}
         if action not in mapping:
             raise ValueError(f"Invalid workpaper action: {action}")
+        if action in {"approve", "reject"} and user["id"] in {wp["prepared_by"], *(h.get("editor") for h in wp["history"])}:
+            raise PermissionError("You prepared or changed this workpaper, so somebody else of the audit team has to review it.")
         new_status = mapping[action]
         now = self.db.now()
         new_ver = wp["version"] + 1

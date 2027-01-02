@@ -384,6 +384,10 @@ class TestExceptionsAndWorkpapers(PlatformAPITestCase):
         status, payload = self.call("POST", f"/api/workpapers/{wid}",
                                     {"action": "approve", "conclusion": "Inventory existence confirmed."},
                                     token=self.auditor)
+        self.assertEqual(status, 403)            # nobody approves a workpaper they prepared
+        status, payload = self.call("POST", f"/api/workpapers/{wid}",
+                                    {"action": "approve", "conclusion": "Inventory existence confirmed."},
+                                    token=self.admin)
         self.assertEqual(status, 200)
         self.assertEqual(payload["workpaper"]["approval_status"], "APPROVED")
         self.assertTrue(payload["workpaper"]["reviewed_by_name"])

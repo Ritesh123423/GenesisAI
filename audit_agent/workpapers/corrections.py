@@ -46,6 +46,9 @@ class Figure:
     home: dict[str, Any] = field(default_factory=dict)      # the very cell of the client's file, once it is known
     heading: str = ""         # the heading it stands under, when that is known for certain
     text: str = ""            # words, not a figure, to be put into the cell
+    why: str = ""             # the reason the user gives for the change (see grounds.py)
+    proof: str = ""           # the evidence the user names for it
+    proof_file: str = ""      # the file of the engagement that evidence is, when the program holds it
 
 
 @dataclass
@@ -86,7 +89,7 @@ class Unclear:
     words: str
     question: str
     options: list[str] = field(default_factory=list)
-    lacks: str = ""           # what an answer would give: "new", "target", "check", "name", or nothing in particular
+    lacks: str = ""           # what an answer would give: "new", "target", "check", "name", "grounds", or nothing in particular
     held: Any = None          # what is already known, for the answer to complete
     choices: list[Any] = field(default_factory=list)        # for each option what it adds to ``held``; None drops the wish
 
@@ -106,6 +109,12 @@ class Known:
     words: set[str] = field(default_factory=set)
     files: list[str] = field(default_factory=list)
     numbered: set[tuple[str, str]] = field(default_factory=set)       # ("as", "7"): a number that is part of a name in the workbook
+    figures: set[float] = field(default_factory=set)                  # the amounts that stand in it
+    days: set[Any] = field(default_factory=set)                       # the dates its headings name
+    others: list[str] = field(default_factory=list)                   # those of the files it was not made from
+
+
+JOINS = r"because|since|kyunki|as"       # a reason or a source follows
 
 
 def numbered_names(texts: Iterable[Any]) -> set[tuple[str, str]]:
@@ -1012,13 +1021,16 @@ def complete(asked: Unclear, message: str, known: Known) -> list[Wish] | None:
     held = replace(asked.held) if asked.held is not None else None
     if isinstance(held, Change) and held.asked:            # which rows, or whether they are to go: read where the plan is changed
         return [] if let_go(message) else [replace(held, asked={**held.asked, "answer": message.strip()})]
+    if isinstance(held, Figure) and asked.lacks == "grounds":
+        from . import grounds
+        return grounds.answered(held, message, known)
     n = chosen(message, asked.options)
     if asked.lacks == "term":                                # "it was made for 6 months", "1 Oct 2025 to 1 Apr 2026"
         from audit_agent.genesis import cash_class
-        said = cash_class.option(message)
-        n = said if said is not None else n
+        months = cash_class.option(message)
+        n = months if months is not None else n
     if n is None and asked.choices and len(asked.options) == 2:      # "yes, it is part of our cash management": the answer, and why
-        n = chosen(re.split(r"[,.;:]|\s+(?:because|since|kyunki|as)\s+", message.strip(), maxsplit=1)[0], asked.options)
+        n = chosen(re.split(rf"[,.;:]|\s+(?:{JOINS})\s+", message.strip(), maxsplit=1)[0], asked.options)
     if n is not None and asked.choices:
         if asked.choices[n] is None:
             return []

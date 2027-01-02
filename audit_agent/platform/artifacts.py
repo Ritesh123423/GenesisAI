@@ -12,6 +12,10 @@ one). Either way the service
 
 Downloads are always resolved through the artifact record and the caller's
 engagement, never from a path or file name supplied by the client.
+
+A file that is changed (``revise``) keeps every version it ever had, with who changed
+it, when, in which words, why and on what evidence. A change takes the sign-off away,
+and nobody signs off a file they made or changed (``review``).
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ MIME_TYPES = {
 ZIP_TYPES = {"xlsx", "docx", "pptx"}
 MAX_ARTIFACT_BYTES = 200 * 1024 * 1024
 _SAFE_ID = re.compile(r"^[\w-]{1,64}$")
+_VERSION = ("artifact_id", "version", "stored", "size_bytes", "sha256", "made_by", "made_at", "request", "reason", "evidence", "review_status", "reviewed_by", "reviewed_at", "review_note")
+_KEEP = f"INSERT OR IGNORE INTO artifact_versions({', '.join(_VERSION)}) VALUES ({', '.join(':' + c for c in _VERSION)})"
 
 
 class ArtifactError(ValueError):
@@ -128,6 +134,16 @@ class ArtifactService:
                 "dataset_ids TEXT NOT NULL DEFAULT '[]', operation_id TEXT, generator TEXT, created_at TEXT NOT NULL, "
                 "completed_at TEXT)")
             db.execute("CREATE INDEX IF NOT EXISTS artifacts_scope ON artifacts(engagement_id, session_id, created_at)")
+            held = {r["name"] for r in db.execute("PRAGMA table_info(artifacts)")}
+            for column, kind in (("version", "INTEGER NOT NULL DEFAULT 1"), ("review_status", "TEXT NOT NULL DEFAULT 'DRAFT'"), ("reviewed_by", "TEXT"), ("reviewed_at", "TEXT")):
+                if column not in held:
+                    db.execute(f"ALTER TABLE artifacts ADD COLUMN {column} {kind}")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS artifact_versions ("
+                "artifact_id TEXT NOT NULL, version INTEGER NOT NULL, stored TEXT NOT NULL, size_bytes INTEGER, sha256 TEXT, "
+                "made_by TEXT, made_at TEXT, request TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', "
+                "evidence TEXT NOT NULL DEFAULT '', review_status TEXT NOT NULL DEFAULT 'DRAFT', reviewed_by TEXT, reviewed_at TEXT, "
+                "review_note TEXT NOT NULL DEFAULT '', PRIMARY KEY (artifact_id, version))")
         try:
             self.db_path.chmod(0o600)
         except OSError:
@@ -192,11 +208,13 @@ class ArtifactService:
         file_type = kwargs.pop("file_type", None) or source_path.suffix.lstrip(".")
         return self.create(file_type=file_type, generator=lambda target: shutil.copyfile(source_path, target), **kwargs)
 
-    def revise(self, engagement_id: str, artifact_id: str, writer: Callable[[Path], Any]) -> dict[str, Any]:
+    def revise(self, engagement_id: str, artifact_id: str, writer: Callable[[Path], Any], *, by: str | None = None, request: str = "",
+               reason: str = "", evidence: str = "") -> dict[str, Any]:
         """Change a delivered file in place. ``writer`` works on a copy, which takes the place of the file only when it is
-        sound; the version before it is kept (see ``previous``). Raises ArtifactError, with the file as it was."""
+        sound; every version before it is kept and can be opened (see ``versions``). The file loses its sign-off and waits for a
+        review. Raises ArtifactError, with the file as it was."""
         path, record = self.locate(engagement_id, artifact_id)
-        draft = path.with_name(f"draft-{uuid.uuid4().hex}.{record['file_type']}")
+        draft, kept = path.with_name(f"draft-{uuid.uuid4().hex}.{record['file_type']}"), path
         try:
             shutil.copyfile(path, draft)
             try:
@@ -206,21 +224,97 @@ class ArtifactService:
                 error = f"The file could not be changed ({type(exc).__name__}: {str(exc)[:200]})."
             if error:
                 raise ArtifactError(error)
-            kept = path.parent / "previous"
-            kept.mkdir(exist_ok=True, mode=0o700)
-            shutil.copyfile(path, kept / path.name)
             digest, size = hashlib.sha256(draft.read_bytes()).hexdigest(), draft.stat().st_size
+            held = self._history(record, path)
+            version = held[-1]["version"]
+            kept = self._stored(record, version)
+            kept.parent.mkdir(exist_ok=True, mode=0o700)
+            shutil.copyfile(path, kept)
             draft.replace(path)
-            self._finish(artifact_id, "READY", size=size, digest=digest)
+            with self._lock, closing(self._connect()) as db, db:
+                db.executemany(_KEEP, [*held, {"artifact_id": artifact_id, "version": version + 1, "stored": self._stored(record, version + 1).name, "size_bytes": size, "sha256": digest, "made_by": by,
+                                               "made_at": _now(), "request": request[:4000], "reason": reason[:2000], "evidence": evidence[:2000], "review_status": "PENDING_REVIEW", "reviewed_by": None,
+                                               "reviewed_at": None, "review_note": ""}])
+                db.execute("UPDATE artifacts SET version=?, review_status='PENDING_REVIEW', reviewed_by=NULL, reviewed_at=NULL, size_bytes=?, sha256=?, completed_at=? WHERE id=?",
+                           (version + 1, size, digest, _now(), artifact_id))
+        except sqlite3.Error:                            # a version nobody can name is no version: the file is what it was
+            if kept != path:
+                shutil.copyfile(kept, path)
+            raise
         finally:
             draft.unlink(missing_ok=True)
         return self.get(artifact_id) or {}
 
+    # -------------------------------------------------------------- versions and review
+
+    def _stored(self, record: dict[str, Any], version: int) -> Path:
+        """Where an earlier version of a file is kept."""
+        return self.root / record["engagement_id"] / record["id"] / "versions" / f"{version:04d}.{record['file_type']}"
+
+    def _history(self, record: dict[str, Any], path: Path) -> list[dict[str, Any]]:
+        """The versions of a file, the first one first. One that was changed before they were all kept has the copy made then."""
+        with closing(self._connect()) as db:
+            rows = [dict(r) for r in db.execute("SELECT * FROM artifact_versions WHERE artifact_id=? ORDER BY version", (record["id"],))]
+        if rows:
+            return rows
+        blank = {"artifact_id": record["id"], "request": "", "reason": "", "evidence": "", "review_note": "", "reviewed_by": None, "reviewed_at": None, "review_status": "DRAFT"}
+        first = {**blank, "version": 1, "stored": self._stored(record, 1).name, "size_bytes": record["size_bytes"], "sha256": record["sha256"], "made_by": record["created_by"],
+                 "made_at": record["created_at"], **{k: record[k] for k in ("review_status", "reviewed_by", "reviewed_at")}}
+        once = path.parent / "previous" / path.name
+        if not once.is_file():
+            return [first]
+        before = {**blank, "version": 1, "stored": f"../previous/{path.name}", "size_bytes": once.stat().st_size, "sha256": hashlib.sha256(once.read_bytes()).hexdigest(), "made_by": record["created_by"], "made_at": None}
+        return [before, {**first, "version": 2, "stored": self._stored(record, 2).name, "made_at": record["completed_at"]}]
+
+    def versions(self, engagement_id: str, artifact_id: str) -> list[dict[str, Any]]:
+        """Every version of a file, the newest first."""
+        path, record = self.locate(engagement_id, artifact_id)
+        return self._history(record, path)[::-1]
+
+    def locate_version(self, engagement_id: str, artifact_id: str, version: int) -> tuple[Path, dict[str, Any]]:
+        """The file of one version, for a download: whole and unchanged, or not at all."""
+        path, record = self.locate(engagement_id, artifact_id)
+        held = self._history(record, path)
+        one = next((v for v in held if v["version"] == version), None)
+        if one is None:
+            raise LookupError("This file has no such version.")
+        if one is held[-1]:
+            return path, record
+        kept = (path.parent / "versions" / one["stored"]).resolve()
+        if path.parent.resolve() not in kept.parents or not kept.is_file():
+            raise LookupError("The stored file of this version is no longer available.")
+        if hashlib.sha256(kept.read_bytes()).hexdigest() != one["sha256"]:
+            raise ArtifactError("The stored file of this version has changed since it was kept and will not be delivered.")
+        stem, _, ending = record["filename"].rpartition(".")
+        return kept, {**record, **{k: one[k] for k in ("version", "size_bytes", "sha256")}, "filename": f"{stem} (version {version}).{ending}"}
+
     def previous(self, engagement_id: str, artifact_id: str) -> Path | None:
         """The version before the last change, or None when the file was never changed."""
-        path, _ = self.locate(engagement_id, artifact_id)
-        kept = path.parent / "previous" / path.name
-        return kept if kept.is_file() else None
+        held = self.versions(engagement_id, artifact_id)
+        return self.locate_version(engagement_id, artifact_id, held[1]["version"])[0] if len(held) > 1 else None
+
+    def review(self, engagement_id: str, artifact_id: str, user_id: str, action: str, sha256: str = "", note: str = "") -> dict[str, Any]:
+        """Sign a file off or send it back. Nobody does that with a file they made or changed themselves.
+
+        ``sha256``: the version the reviewer looked at. Was the file changed since, nothing is signed."""
+        status = {"approve": "APPROVED", "reject": "REJECTED"}.get(action)
+        if status is None:
+            raise ArtifactError("A file is approved or rejected.")
+        path, record = self.locate(engagement_id, artifact_id)
+        held = self._history(record, path)
+        if user_id in {record["created_by"], *(v["made_by"] for v in held)}:
+            raise PermissionError("You prepared or changed this workpaper, so somebody else of the audit team has to review it.")
+        if sha256 and sha256 != record["sha256"]:
+            raise ArtifactError("The workpaper was changed after you opened it. Please look at the newest version first.")
+        now = _now()
+        with self._lock, closing(self._connect()) as db, db:
+            done = db.execute("UPDATE artifacts SET review_status=?, reviewed_by=?, reviewed_at=? WHERE id=? AND version=?", (status, user_id, now, artifact_id, record["version"]))
+            if not done.rowcount:
+                raise ArtifactError("The workpaper was changed after you opened it. Please look at the newest version first.")
+            db.executemany(_KEEP, held)                  # a file that was never changed has its one version written down now
+            db.execute("UPDATE artifact_versions SET review_status=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE artifact_id=? AND version=?",
+                       (status, user_id, now, note[:2000], artifact_id, held[-1]["version"]))
+        return self.get(artifact_id) or {}
 
     def _finish(self, artifact_id: str, status: str, *, error: str | None = None, size: int | None = None,
                 digest: str | None = None) -> None:
@@ -288,4 +382,5 @@ class ArtifactService:
             "lineage": {"evidence_ids": record["evidence_ids"], "dataset_ids": record["dataset_ids"],
                         "operation_id": record["operation_id"], "generator": record["generator"]},
             "sha256": record["sha256"], "created_at": record["created_at"], "completed_at": record["completed_at"],
+            "version": record["version"], "review_status": record["review_status"], "versions_url": link.replace("/download", "/versions") if ready else None,
         }

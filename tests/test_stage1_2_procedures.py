@@ -520,6 +520,10 @@ class Stage12HTTPTests(unittest.TestCase):
         status, approved, _ = self.request("POST", f"/api/workpapers/{wp_id}", {
             "action": "approve", "conclusion": "The selected items were confirmed and the exception resolved.",
         }, "auditor")
+        self.assertEqual(status, 403, approved)          # nobody approves a workpaper they prepared
+        status, approved, _ = self.request("POST", f"/api/workpapers/{wp_id}", {
+            "action": "approve", "conclusion": "The selected items were confirmed and the exception resolved.",
+        }, "admin")
         self.assertEqual(status, 200, approved)
         self.assertEqual(approved["workpaper"]["approval_status"], "APPROVED")
 

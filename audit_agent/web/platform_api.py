@@ -421,6 +421,10 @@ class PlatformAPI:
         if m:
             return self._data_get(m.group(1), m.group(2), query, headers)
 
+        m = re.fullmatch(r"/api/engagements/([\w-]+)/artifacts/([\w-]+)/versions(?:/(\d{1,6})/download)?", path)
+        if m:
+            return self._artifact_versions(m.group(1), m.group(2), m.group(3), headers)
+
         m = re.fullmatch(r"/api/engagements/([\w-]+)/artifacts(?:/([\w-]+)(/download)?)?", path)
         if m:
             return self._artifacts_get(m.group(1), m.group(2), bool(m.group(3)), query, headers)
@@ -670,6 +674,10 @@ class PlatformAPI:
         m = re.fullmatch(r"/api/engagements/([\w-]+)/data/(.+)", path)
         if m:
             return self._data_post(m.group(1), m.group(2), body, headers)
+
+        m = re.fullmatch(r"/api/engagements/([\w-]+)/artifacts/([\w-]+)/review", path)
+        if m:
+            return self._review_artifact(m.group(1), m.group(2), body, headers)
 
         m = re.fullmatch(r"/api/engagements/([\w-]+)/documents/(index|compare)", path)
         if m:
@@ -1024,6 +1032,43 @@ class PlatformAPI:
             raise HttpError(HTTPStatus.NOT_FOUND, str(exc))
         except ArtifactError as exc:
             raise HttpError(HTTPStatus.CONFLICT, str(exc))
+
+    def _artifact_versions(self, engagement_id: str, target: str, version: str | None, headers: Any):
+        """Every version of a generated file, with who made it, when, on which request and why; or the file of one version."""
+        user = self._document_user(engagement_id, headers)
+        try:
+            if version is not None:
+                path, record = self.artifacts.locate_version(engagement_id, target, int(version))
+                self._log(user, "artifact_downloaded", "artifact", target, engagement_id,
+                          {"filename": record["filename"], "version": int(version), "sha256": record["sha256"]})
+                return FileResponse(path, record["filename"], record["mime_type"])
+            held = self.artifacts.versions(engagement_id, target)
+        except LookupError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, str(exc))
+        except ArtifactError as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc))
+        makers = {v["made_by"] for v in held}
+        return 200, {"versions": [
+            {"version": v["version"], "current": n == 0, "by": self._user_name(v["made_by"]), "at": v["made_at"], "request": v["request"], "reason": v["reason"], "evidence": v["evidence"],
+             "review_status": v["review_status"], "reviewed_by": self._user_name(v["reviewed_by"]), "reviewed_at": v["reviewed_at"], "review_note": v["review_note"], "size_bytes": v["size_bytes"], "sha256": v["sha256"],
+             "download_url": f"/api/engagements/{engagement_id}/artifacts/{target}/versions/{v['version']}/download"} for n, v in enumerate(held)],
+            "can_review": user["id"] not in makers}
+
+    def _review_artifact(self, engagement_id: str, target: str, body: dict[str, Any], headers: Any):
+        """Sign a generated workpaper off, or send it back. Never the person who prepared or changed it."""
+        user = self._document_user(engagement_id, headers)
+        action = _str(body, "action")
+        try:
+            record = self.artifacts.review(engagement_id, target, user["id"], action, _str(body, "sha256"), _str(body, "note").strip())
+        except LookupError as exc:
+            raise HttpError(HTTPStatus.NOT_FOUND, str(exc))
+        except PermissionError as exc:
+            raise HttpError(HTTPStatus.FORBIDDEN, str(exc))
+        except ArtifactError as exc:
+            raise HttpError(HTTPStatus.CONFLICT, str(exc))
+        self._log(user, f"artifact_{'approved' if action == 'approve' else 'rejected'}", "artifact", target, engagement_id,
+                  {"filename": record["filename"], "version": record["version"], "sha256": record["sha256"]})
+        return 200, {"ok": True, "artifact": self.artifacts.public(record)}
 
     def _data_get(self, engagement_id: str, route: str, query: dict[str, list[str]], headers: Any):
         """Contextual views of datasets created in chat. Chat remains the way to start any analysis."""
@@ -1507,22 +1552,18 @@ class PlatformAPI:
                     )
                 if not (body.get("conclusion") or wp.get("conclusion") or "").strip():
                     raise HttpError(HTTPStatus.BAD_REQUEST, "A workpaper cannot be approved without a conclusion.")
+                given, held = _str(body, "conclusion").strip(), str(wp.get("conclusion") or "").strip()
+                if held and given and given != held:
+                    raise HttpError(HTTPStatus.CONFLICT, "The conclusion would be changed by this approval. Save the change first: then it goes back for review.")
             updated = self.workpapers.transition(
                 user=user, wp_id=wp_id, action=action, conclusion=body.get("conclusion")
             )
             return 200, {"ok": True, "workpaper": self._decorate_wp(updated, user)}
 
-        sets, params = [], []
-        for field in ("wp_ref", "audit_area", "objective", "procedure_performed", "conclusion", "reporting_period"):
-            if field in body:
-                sets.append(f"{field}=?"); params.append(_str(body, field))
-        if not sets:
+        given = {field: _str(body, field) for field in ("wp_ref", "audit_area", "objective", "procedure_performed", "conclusion", "reporting_period") if field in body}
+        if not given:
             raise HttpError(HTTPStatus.BAD_REQUEST, "Nothing to update.")
-        sets.append("updated_at=?"); params.append(self.db.now())
-        params.append(wp_id)
-        with self.db.connect() as db:
-            db.execute(f"UPDATE workpapers SET {', '.join(sets)} WHERE id=?", tuple(params))
-        self._log(user, "workpaper_edited", "workpaper", wp_id, wp["engagement_id"], {"wp_ref": wp["wp_ref"]})
+        self.workpapers.edit(user=user, wp=wp, given=given, reason=_str(body, "reason"))
         return 200, {"ok": True, "workpaper": self._decorate_wp(self.workpapers.get_workpaper(wp_id, user), user)}
 
     def _export_workpaper(self, headers: Any, wp_id: str, fmt: str):

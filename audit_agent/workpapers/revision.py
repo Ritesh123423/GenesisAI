@@ -4,7 +4,9 @@ A wrong figure is put right where it comes from: in the copy of the client's cel
 The checks then run twice, as the workbook stands and with the new figure, and only the sheets whose results differ are written
 again, so whatever rests on the figure follows it. A check that was left out is really performed, or listed as still open when
 the program has none or a file is missing. Changes of the look are made in the workbook itself and made again on a sheet that is
-rewritten later. Every change goes on the sheet "Revision log" with the date, the user's words, and the old and the new value.
+rewritten later. Every change goes on the sheet "Revision log": who asked for it, when, in which words, why, on what evidence, and
+the old and the new value. A figure of the client is changed only with a reason and evidence (grounds.py), and a changed workbook
+loses its sign-off.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import copy
 import datetime as dt
 import re
 import shutil
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
@@ -21,7 +23,7 @@ from openpyxl import load_workbook
 from openpyxl.comments import Comment
 from openpyxl.utils import column_index_from_string, get_column_letter
 
-from . import corrections, documents, full_review, looks, pack, procedures
+from . import corrections, documents, full_review, grounds, looks, pack, procedures
 from .corrections import Change, Check, Figure, Known, Look, Setting, Unclear, Wording, shown
 from .full_review import CATALOGUE, SHEET, Gap, Review
 from .maker import Outcome, write_procedures
@@ -76,6 +78,7 @@ class Fix:
     old: float
     new: float
     raw: Any                        # what is put into the cell: "4,52,000.00 Dr" where the client's cell is written so
+    wish: Any = None                # the corrections.Figure it came from, with its reason and its evidence
 
 
 def _same(a: float | None, b: float | None) -> bool:
@@ -181,6 +184,8 @@ class Revision:
         self.attached = list(attached)      # files that came with this message, for a check that needed one
         self.result = Result()
         self.lines: list[list[Any]] = []
+        self.by = self.user = ""            # who asks for the change, as the trail names them, and their name alone
+        self.ground = ("", "")              # the reason and the evidence of what is being changed
         self.expected: list[tuple[str, Callable[[Any], bool]]] = []
         self.painted: dict[tuple[Any, str, str], tuple[str, Any]] = {}
         self._standing: Standing | None = None
@@ -188,8 +193,10 @@ class Revision:
 
     @property
     def known(self) -> Known:
-        texts = [c.value for ws in self.book for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
-        return Known(list(self.book.sheetnames), corrections.words_of(texts), [p["name"] for p in self.papers], corrections.numbered_names(texts))
+        cells = [c.value for ws in self.book for row in ws.iter_rows() for c in row if c.value is not None]
+        texts = [v for v in cells if isinstance(v, str)]
+        return Known(list(self.book.sheetnames), corrections.words_of(texts), [p["name"] for p in self.papers], corrections.numbered_names(texts),
+                     {abs(float(v)) for v in cells if _figure(v)}, grounds.headed(texts))
 
     # -------------------------------------------------------------------------------- running the checks
 
@@ -531,7 +538,7 @@ class Revision:
             new = -new
         text = documents.renumbered(raw, held, new) if isinstance(raw, str) and held else None
         put: Any = text if text and _same(num(text), new) else int(new) if new == int(new) and not isinstance(raw, float) else new
-        return Fix(f.words, home, spot, held, new, put)
+        return Fix(f.words, home, spot, held, new, put, f)
 
     def _raw(self, home: dict[str, Any], spot: Spot) -> Any:
         """What stands in a cell of the client's file, or of this workbook."""
@@ -551,6 +558,7 @@ class Revision:
         kinds = {Look: "format change", Figure: "figure correction", Check: "missing procedure", Wording: "wording", Setting: "new limit", Change: "change of the table"}
         self.result.kinds = list(dict.fromkeys(kinds[type(w)] for w in wishes if type(w) in kinds))
         before = copy.deepcopy(self.state)
+        signed = [] if any(isinstance(w, Wording) and w.what == "reviewed" for w in wishes) else unsigned(self.book, self.state)
         if changes := [w for w in wishes if isinstance(w, Change)]:
             self._changes(changes)
         self._figures([w for w in wishes if isinstance(w, Figure) and not w.text])
@@ -565,6 +573,9 @@ class Revision:
                 self._wording(wish)
             elif isinstance(wish, Unclear):
                 self._wonder(wish)
+        if self.lines and signed:                        # what was signed is no longer what stands here
+            self._line(self.lines[-1][3], "Sign-off taken back, to be reviewed again", "Sign-off block", "; ".join(signed), None)
+            self.result.said.append(f"**Back for review:** {'; '.join(signed)} is taken out, because the workbook has changed since. It has to be reviewed again.")
         if self.lines:
             self._write_log()
             self.book.active = 0 if self.book.worksheets[0].sheet_state == "visible" else next(n for n, ws in enumerate(self.book.worksheets) if ws.sheet_state == "visible")
@@ -572,7 +583,7 @@ class Revision:
             self.result.changed = True
             self.state["before"] = before
             self.state["before"].pop("before", None)
-            self.state["last"] = next(line[2] for line in self.lines)
+            self.state["last"] = next(line[3] for line in self.lines)
             self.result.open += self._read_back()
         return self.result
 
@@ -621,7 +632,44 @@ class Revision:
             self.result.rest.append(question.held if question.held is not None else question)
 
     def _line(self, words: str, what: str, where: str, old: Any = None, new: Any = None) -> None:
-        self.lines.append([None, f"{self.now:%d/%m/%Y %H:%M}", words, what, where, old, new])
+        why, proof = self.ground
+        self.lines.append([None, self.by or None, f"{self.now:%d/%m/%Y %H:%M}", words, why or grounds.NO_REASON, proof or None, what, where, old, new])
+
+    def _borne_out(self, fixes: list[Fix]) -> list[Fix]:
+        """The corrections that may be made. A figure of the client gives way only to a reason and the evidence for it (SA 230): the others
+        stay as they are, and what is missing is asked once for all of them."""
+        bare: list[Figure] = []
+        sure = []
+        for fix in fixes:
+            shown_by = self._shown_by(fix)
+            if self._users_own(fix) or fix.wish.why and shown_by:
+                sure.append(fix)
+                continue
+            name = ", ".join(x for x in (self._label(fix.spot), fix.spot.heading) if x) or self._origin(fix.home)
+            self.result.open.append(f"{name}{f' ({self._where(fix.spot)})' if fix.spot.sheet else ''}: it stays at {shown(fix.old)}. {shown(fix.new)} is not put in yet, because a figure of the client is changed only with a reason and the evidence for it")
+            wish = replace(fix.wish, home=dict(fix.home))
+            if wish.proof and not shown_by:
+                self.result.open.append(f"{wish.proof_file}: the figure was taken from it and {shown(fix.new)} does not stand in it, so it is no evidence for the change")
+                wish.proof = wish.proof_file = ""
+            bare.append(wish)
+        if bare:
+            self._wonder(self._ask(bare[0], grounds.question(bare[0].why, bool(bare[0].proof)), "grounds"))
+            self.result.rest += bare[1:]
+        return sure
+
+    def _shown_by(self, fix: Fix) -> bool:
+        """Whether something is named that could show the figure. The file the wrong figure was taken from shows it only when it stands there too."""
+        wish = fix.wish
+        if wish.proof and wish.proof_file and wish.proof_file == fix.home.get("file") and not any(_same(s.value, fix.new) for s in self._client_spots(wish.proof_file)):
+            return grounds.beside(wish.proof, wish.proof_file, self.known)
+        return bool(wish.proof)
+
+    def _users_own(self, fix: Fix) -> bool:
+        """A cell that is empty, or that the user filled in: no figure of the client stands there."""
+        return fix.spot.empty
+
+    def _because(self, wish: Any) -> None:
+        self.ground = (wish.why, grounds.evidence(wish.proof, wish.proof_file))
 
     def _figures(self, wishes: list[Figure]) -> None:
         fixes: list[Fix] = []
@@ -637,7 +685,16 @@ class Revision:
                 self.result.said.append(f"{self._say(found.spot)}: it already shows that figure, so nothing was changed.")
             else:
                 fixes.append(found)
+        fixes = self._borne_out(fixes)
+        ground = self.ground
+        try:
+            self._put_in(fixes)
+        finally:
+            self.ground = ground
+
+    def _put_in(self, fixes: list[Fix]) -> None:
         for fix in [f for f in fixes if f.home["kind"] == "own"]:
+            self._because(fix.wish)
             self._own(fix)
         fixes = [f for f in fixes if f.home["kind"] != "own"]
         if not fixes:
@@ -667,6 +724,7 @@ class Revision:
             if now:   # a matter more or less above the table moves its rows
                 spot.row = min((s.row for s in now), key=lambda r: abs(r - was))
             moved = f" (row {was} before)" if spot.row != was else ""
+            self._because(fix.wish)
             self._line(fix.words, f"Figure corrected: {name}", f"{self._where(spot)} (from {self._origin(fix.home)})" if spot.sheet else self._origin(fix.home), fix.old, fix.new)
             self.result.said.append(f"**Corrected:** {name}, {self._where(spot)}{moved}: {shown(fix.old)} → **{shown(fix.new)}**. The client's file {fix.home['file']} is unchanged and still shows {self._client_says(fix)}.")
         self._effects(before, after, changed, fixes)
@@ -766,7 +824,7 @@ class Revision:
         """Log every figure that came out differently and every matter that is new or gone, and say it in the chat."""
         homes = {_key(f.home) for f in fixes}
         at = after.places()
-        words = fixes[0].words if fixes else self.lines[-1][2] if self.lines else ""
+        words = fixes[0].words if fixes else self.lines[-1][3] if self.lines else ""
         said, listed = [], 0
         for key in changed:
             old, new = before.groups.get(key, []), after.groups[key]
@@ -1035,6 +1093,12 @@ class Revision:
             self.result.said.append(f"**Wording changed** in {count} cell{'s' if count != 1 else ''}: “{wish.old}” → “{wish.new}”.")
             return
         label = {"client": "Client's name", "period": "Period", "prepared": "Prepared by", "reviewed": "Reviewed by"}[wish.what]
+        if wish.what in ("prepared", "reviewed"):
+            names = self.state["names"]
+            others = [names.get("prepared", ""), self.user] if wish.what == "reviewed" else [names.get("reviewed", "")]
+            if any(x and " ".join(x.casefold().split()) == " ".join(wish.new.casefold().split()) for x in others):
+                self.result.open.append(f"{label} {wish.new}: nobody reviews a workpaper they prepared, so the reviewer has to be somebody else")
+                return
         if wish.what == "period" and self.state["engine"] == "review":
             state = copy.deepcopy(self.state)
             state["also"].append(f"The period is {wish.new}")
@@ -1068,7 +1132,7 @@ class Revision:
             self.result.open.append(f"{label}: the workbook has no place for it that I can recognise")
             return
         self._line(wish.words, label, pack.INDEX if pack.INDEX in self.book.sheetnames else "All sheets", old or None, wish.new)
-        self.result.said.append(f"**{label}:** {old + ' → ' if old else ''}{wish.new}.")
+        self.result.said.append(f"**{label}:** {old + ' → ' if old else ''}{wish.new}." + (" This writes the name only: the review counts once they sign it off under their own account." if wish.what == "reviewed" else ""))
 
     def _names(self, ws: Any, old: str = "") -> int:
         """Put the names the user gave where they belong on a sheet. ``old``: the client's name until now."""
@@ -1139,9 +1203,30 @@ class Revision:
         return list(dict.fromkeys(out))
 
 
-def undo(path: Path, earlier: Path, state: dict[str, Any], words: str, now: dt.datetime | None = None) -> tuple[dict[str, Any], str]:
+def unsigned(book: Any, state: dict[str, Any]) -> list[str]:
+    """Take the names and dates out of every sign-off of the workbook but the preparer's; returns what stood there."""
+    state["names"].pop("reviewed", None)
+    gone: list[str] = []
+    for ws in book:
+        if ws.title == state["renamed"].get(pack.LOG, pack.LOG):
+            continue
+        for row in ws.iter_rows(max_row=min(ws.max_row, 400)):
+            for cell in row:
+                for name, date in ((ws.cell(cell.row + 1, cell.column), ws.cell(cell.row + 2, cell.column)), (ws.cell(cell.row, cell.column + 1), None)):
+                    if not isinstance(cell.value, str) or not isinstance(name.value, str) or not name.value.startswith("Name:") or cell.value.startswith(("Name:", "Date:")) or "prepared" in cell.value.casefold():
+                        continue
+                    dated = date is not None and isinstance(date.value, str) and date.value.startswith("Date:")
+                    if name.value[5:].strip() or dated and date.value[5:].strip():   # type: ignore[union-attr]
+                        gone.append(f"{cell.value.strip(' :')} {name.value[5:].strip()}".strip())
+                        name.value = "Name:"
+                        if dated:
+                            date.value = "Date:"                    # type: ignore[union-attr]
+    return list(dict.fromkeys(gone))
+
+
+def undo(path: Path, earlier: Path, state: dict[str, Any], words: str, now: dt.datetime | None = None, by: str = "", why: str = "") -> tuple[dict[str, Any], str]:
     """Put the version before the last change back at ``path``; the log keeps every line and says so. Returns the state that goes with it and
-    what was undone."""
+    what was undone. A sign-off that version had is not given back: nobody has signed what stands there now."""
     now = now or dt.datetime.now()
     name = state["renamed"].get(pack.LOG, pack.LOG)
     lines = pack.read_log(load_workbook(path), name)
@@ -1152,7 +1237,8 @@ def undo(path: Path, earlier: Path, state: dict[str, Any], words: str, now: dt.d
     new = lines[len(pack.read_log(book, held)):]
     for old, called in back["renamed"].items():
         book[called].title = old
-    pack.write_log(book, [*new, [None, f"{now:%d/%m/%Y %H:%M}", words, f"Undone: “{state.get('last', 'the last change')}”", "Whole workbook, as it was before", None, None]])
+    unsigned(book, back)
+    pack.write_log(book, [*new, [None, by or None, f"{now:%d/%m/%Y %H:%M}", words, why or grounds.NO_REASON, None, f"Undone: “{state.get('last', 'the last change')}”", "Whole workbook, as it was before", None, None]])
     for old, called in back["renamed"].items():
         book[old].title = called
         looks.relink(book, old, called)

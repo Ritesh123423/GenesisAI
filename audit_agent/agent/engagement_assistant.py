@@ -105,6 +105,7 @@ class PreparedTurn:
     about: str = ""                                                  # the finished workbook this turn is about, when it is about one
     made_again: bool = False                                         # its tables were made and checked anew
     evidence: Any = None                                             # the attached files as tables, once somebody has read them
+    sent_now: list[str] = field(default_factory=list)                # the files that came with this message and with none before it
     _sources: Any = None
 
     def sources(self) -> Any:
@@ -905,13 +906,14 @@ class EngagementAssistantService:
             if inventory:
                 agent.client.confidential = True
             agent.client.instruction = SESSION_PROMPT
+            sent_now = [i for i in requested_ids if i not in session["evidence_ids"]]
             session["evidence_ids"] = authorized_ids
             session["session_id"] = sid
             session.setdefault("events", [])
             return PreparedTurn(self, user, engagement_id, sid, session_path, session,
                                 workspace, temp_dir, agent, inventory,
                                 requested_ids or list(session["evidence_ids"]), task_intent, session_lock,
-                                plan=plan, preferences=style)
+                                plan=plan, preferences=style, sent_now=sent_now)
         except Exception:
             if temp_dir is not None:
                 temp_dir.cleanup()

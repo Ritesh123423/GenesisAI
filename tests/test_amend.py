@@ -92,14 +92,17 @@ class WithoutTheModel(Amending):
         self.assertEqual((final["status"], len(model.calls)), ("COMPLETED", 0), final["content"])
         self.assertEqual(fills(self.workbook(final)[STATE]), {GREEN})
         row = next(c.row for r in self.workbook(final)[STATE].iter_rows() for c in r if c.value == "Moti Traders")
-        final, model = self.then(f"row {row} is wrong, should be 9,500")
+        asked, model = self.then(f"row {row} is wrong, should be 9,500")
+        self.assertEqual((asked["status"], len(model.calls), asked.get("artifacts") or []), ("PARTIAL", 0, []), asked["content"])     # a figure of the client needs a reason and evidence
+        final, model = self.then("digits typed twice, ledger folio LF-9")
         self.assertEqual((final["status"], len(model.calls)), ("COMPLETED", 0), final["content"])
         wb = self.workbook(final)
         self.assertEqual(self.rows(wb)["Moti Traders"]["Due"], 9500)
         self.assertEqual(fills(wb[STATE]), {GREEN}, "the look of before is kept")
         self.assertIn("with your correction", final["content"])
         line = next(x for x in self.log(wb) if str(x["What changed"]).startswith("Figure corrected"))
-        self.assertEqual((line["What you said"], line["Old value"], line["New value"]), (f"row {row} is wrong, should be 9,500", 9000, 9500))
+        self.assertEqual((line["What you said"], line["Old value"], line["New value"]), (f"row {row} is wrong, should be 9,500 … digits typed twice, ledger folio LF-9", 9000, 9500))
+        self.assertEqual((line["Why"], line["Evidence"].split(" – ")[0]), ("digits typed twice", "ledger folio LF-9"))
 
     @pytest.mark.needs("sandbox")
     def test_a_missed_column_is_added_without_the_model(self):
@@ -225,6 +228,9 @@ class InAnyWording(Amending):
     def test_a_figure_of_many_entries_stands_and_the_reply_says_it_no_longer_agrees(self):
         self.start()
         final, _ = self.then("Lotus Mart ka 61,000 hona chahiye", wishes({"words": "Lotus Mart ka 61,000 hona chahiye", "means": "the figure of Lotus Mart should be 61,000", "kind": "cell", "row": 0, "column": "Due", "beside": "Lotus Mart", "should_be": "61,000"}))
+        self.assertEqual((final["status"], final.get("artifacts") or []), ("PARTIAL", []), final["content"])                          # a figure of the client needs a reason and evidence
+        final, model = self.then("one bill was left out, invoice LM-77")
+        self.assertEqual(len(model.calls), 0)
         self.assertEqual(self.rows(self.workbook(final))["Lotus Mart"]["Due"], 61000)
         self.assertEqual(final["status"], "PARTIAL")
         self.assertIn("add up to 110,000.00", final["content"])

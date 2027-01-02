@@ -53,6 +53,10 @@ def fills(ws):
 PAGE = "\n\n[Response preferences: Act as an audit assistant. Answer clearly and completely, with figures stated explicitly. Engagement context: FY2026 Inventory & AP Review (FY 2026 Q3).]"
 
 
+# a figure of the client is changed only with a reason and the evidence for it
+GROUNDS = "typing mistake, count sheet SS-14"
+
+
 class Conversation:
     """One chat with the model switched off: what was said, the last reply, and the workbook as it is now."""
 
@@ -77,6 +81,16 @@ class Conversation:
             if hasattr(self, "id"):
                 self.test.assertEqual(made["artifact_id"], self.id, "another file was made instead of changing the one there is")
         return self.final
+
+    def correct(self, wording, grounds=GROUNDS):
+        """A correction without its grounds leaves the workbook as it is and is asked about; the answer completes it."""
+        held = self.data()
+        final = self.say(wording)
+        self.test.assertEqual(final["status"], "PARTIAL", final["content"])
+        self.test.assertIn("only with a reason and the evidence", final["content"])
+        self.test.assertEqual(final["content"].count("?"), 1, final["content"])
+        self.test.assertEqual(self.data(), held, "the figure was changed without a reason or evidence")
+        return self.say(grounds)
 
     def data(self):
         return self.test.raw("GET", self.url)[2]
@@ -119,11 +133,12 @@ class InTheChat(base.PhaseAServer):
         for wording, what, holds in wordings:
             with self.subTest(wording):
                 chat = Conversation(self)
-                chat.say(wording)
+                corrected = what.startswith("Figure corrected")
+                chat.correct(wording) if corrected else chat.say(wording)
                 line = next((x for x in chat.log() if str(x["What changed"]).startswith(what)), None)
                 self.assertIsNotNone(line, chat.final["content"] + str(chat.log()))
-                self.assertEqual(line["What you said"], wording)
-                self.assertTrue(str(line["Date"]).startswith(datetime.now().strftime("%d/%m/%Y")), line)
+                self.assertEqual(line["What you said"], f"{wording} … {GROUNDS}" if corrected else wording)
+                self.assertTrue(str(line["When"]).startswith(datetime.now().strftime("%d/%m/%Y")), line)
                 self.assertEqual(chat.final["status"], "PARTIAL" if "TDS" in wording or "gratuity" in wording else "COMPLETED", chat.final["content"])
                 holds(chat.book(), chat)
                 self.assertEqual(chat.book().sheetnames, [*chat.first.sheetnames, "Revision log"])
@@ -134,7 +149,7 @@ class InTheChat(base.PhaseAServer):
         self.assertIn(wrong, str(values(chat.first["Statement totals"])))
         chat.say("the header should be blue")
         before = chat.book()
-        final = chat.say("Inventories current year should be 4,52,000")
+        final = chat.correct("Inventories current year should be 4,52,000")
         self.assertEqual(final["status"], "COMPLETED")
         after = chat.book()
         row = after["Analytical review"][row_of(after["Analytical review"], "Inventories")]
@@ -146,7 +161,7 @@ class InTheChat(base.PhaseAServer):
         self.assertEqual({c for ws in after if ws.title != "Revision log" for c in fills(ws)}, {BLUE}, "the look asked for earlier was lost")
         lines = chat.log()
         figure = next(x for x in lines if x["What changed"].startswith("Figure corrected"))
-        self.assertEqual((figure["Old value"], figure["New value"], figure["What you said"]), (425000, 452000, "Inventories current year should be 4,52,000"))
+        self.assertEqual((figure["Old value"], figure["New value"], figure["What you said"]), (425000, 452000, f"Inventories current year should be 4,52,000 … {GROUNDS}"))
         self.assertIn("balance_sheet.xlsx", figure["Where"])
         change = next(x for x in lines if x["What changed"].startswith("Worked out again: Inventories, Change") and "%" not in x["What changed"])
         self.assertEqual((change["Old value"], change["New value"]), (25000, 52000))
@@ -155,7 +170,7 @@ class InTheChat(base.PhaseAServer):
 
     def test_the_client_file_is_never_changed(self):
         chat = Conversation(self)
-        chat.say("Bharat's PF should be 1,620")
+        chat.correct("Bharat's PF should be 1,620")
         stored = {hashlib.sha256(p.read_bytes()).hexdigest() for p in self.tmp.rglob("*.xlsx")}
         for name, data in FILES.items():
             self.assertIn(hashlib.sha256(data).hexdigest(), stored, name)
@@ -188,7 +203,7 @@ class InTheChat(base.PhaseAServer):
         final = chat.say("PF shown")
         self.assertEqual(final["status"], "NEEDS_INPUT")
         self.assertIn("instead of 1,260", final["content"])
-        final = chat.say("1,620")
+        final = chat.correct("1,620")
         self.assertEqual(final["status"], "COMPLETED")
         self.assertIn(1620, [c.value for c in chat.book()["Payroll"][row_of(chat.book()["Payroll"], "Bharat")]])
 
@@ -203,7 +218,7 @@ class InTheChat(base.PhaseAServer):
         for text in ("1,620", "it should be 1,620", "use 1,620", "1620 hoga"):
             with self.subTest(text):
                 self.assertEqual([w.new for w in corrections.complete(asked, text, known)], [1620])
-        self.assertIn("**1,620**", chat.say("1,620")["content"])
+        self.assertIn("**1,620**", chat.correct("1,620")["content"])
 
     def test_a_check_that_was_left_out_is_made(self):
         chat = Conversation(self, "check PF and ESI", ["payroll.xlsx"])
@@ -231,7 +246,7 @@ class InTheChat(base.PhaseAServer):
 
     def test_undo_brings_the_version_before_back(self):
         chat = Conversation(self)
-        chat.say("Bharat's PF should be 1,620")
+        chat.correct("Bharat's PF should be 1,620")
         chat.say("undo")
         self.assertEqual(chat.final["status"], "COMPLETED")
         for ws in chat.first:
@@ -239,13 +254,13 @@ class InTheChat(base.PhaseAServer):
                 self.assertEqual(values(chat.book()[ws.title]), values(ws), ws.title)
         self.assertTrue(chat.log()[-1]["What changed"].startswith("Undone"))
         self.assertTrue(any(x["What changed"].startswith("Figure corrected") for x in chat.log()), "the log must keep the change that was undone")
-        chat.say("Chitra's net pay should be 14,000")                 # and work goes on from the version that came back: 16,000 − 1,440 − 120 is 14,440
+        chat.correct("Chitra's net pay should be 14,000")             # and work goes on from the version that came back: 16,000 − 1,440 − 120 is 14,440
         self.assertIn(1260, [c.value for c in chat.book()["Payroll"][row_of(chat.book()["Payroll"], "Bharat")]])
         self.assertIn("Chitra Reddy", chat.final["content"])
 
     def test_several_corrections_in_one_message(self):
         chat = Conversation(self)
-        final = chat.say("Make the header green, Bharat's PF should be 1,620, and you missed the TDS check")
+        final = chat.say(f"Make the header green, Bharat's PF should be 1,620 because of a {GROUNDS}, and you missed the TDS check")
         self.assertEqual(final["status"], "PARTIAL")                   # the third cannot be done, and the first two are
         said = [x["What changed"] for x in chat.log()]
         for start in ("Header rows: fill colour", "Figure corrected: Bharat Kulkarni", "Asked for, not done: TDS"):
