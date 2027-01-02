@@ -193,8 +193,11 @@ def run(service: Any, prepared: Any, prompt: str, references: list[dict[str, Any
         return False   # told apart without reading the whole workbook
 
     folder = Path(tempfile.mkdtemp(prefix="correction_"))
+    prepared.about = record["id"]
     try:
-        return _carry_out(service, prepared, prompt, references, stream, record, path, state, waiting, folder / record["filename"], files)
+        done = _carry_out(service, prepared, prompt, references, stream, record, path, state, waiting, folder / record["filename"], files)
+        prepared.about = record["id"] if done else ""
+        return done
     except full_review.Stopped:
         _finish(service, prepared, prompt, references, stream, "Stopped, as you asked. The workbook is as it was.", "UNSUPPORTED")
         return True
@@ -324,7 +327,9 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     ran = result.again or any(k in ("figure correction", "missing procedure", "new limit", "change of the table") for k in result.kinds)
     stream.publish("tool_result", {"step": 1, "ok": True, "tool": "correct_workpaper", "preview": {"kind": result.kinds, "changes_logged": len(work.lines), "checks_that_changed": result.again}})
     files_out: list[dict[str, Any]] = []
+    prepared.made_again = bool(getattr(work, "remade", ran))
     if result.changed:
+        completion.changed(prepared.session)
         changed = service.platform.artifacts.revise(prepared.engagement_id, record["id"], lambda target: shutil.copyfile(draft, target))
         files_out = data_tools.publish_artifacts(service, prepared, stream, [changed])
         remember(prepared, files_out[0], work.state)
@@ -370,6 +375,7 @@ def _undo(service: Any, prepared: Any, prompt: str, stream: Any, record: dict[st
     stream.publish("tool_result", {"step": 1, "ok": True, "tool": "correct_workpaper", "preview": {"kind": ["undo"], "changes_logged": 1}})
     files_out = data_tools.publish_artifacts(service, prepared, stream, [changed])
     remember(prepared, files_out[0], back)
+    completion.undone(prepared.session)
     prepared.work = completion.Work(vouched="the program put the version before the last change back")
     _finish(service, prepared, prompt, [], stream, f"**Undone:** “{undone}”. {record['filename']} is as it was before that change, and the sheet “Revision log” still lists both. Say “undo” again to bring the change back.",
             "COMPLETED", {"artifacts": files_out})

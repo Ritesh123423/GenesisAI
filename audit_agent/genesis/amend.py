@@ -21,7 +21,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
-from audit_agent.genesis import blanks, checker, paper, planner, rules, runner, tracing, when, wording
+from audit_agent.genesis import blanks, checker, intent, paper, planner, removal, rules, runner, tracing, when, wording
 from audit_agent.genesis.evidence import Evidence, Frame, idkey
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.genesis.planner import Ask, Plan
@@ -53,6 +53,8 @@ class Amended(revision.Revision):
     def __init__(self, path: Path, state: dict[str, Any], folder: Path, *, gateway: Gateway | None = None, engagement_id: str = "", stopped: Callable[[], bool] = lambda: False, **more: Any) -> None:
         super().__init__(path, state, lambda *_: None, lambda _: [], **more)
         self.gateway, self.engagement_id, self.stopped = gateway or Gateway(), engagement_id, stopped
+        self.remade = False                              # whether the tables were made and checked anew
+        self.asked_now = ""                              # the message whose change of the tables is being carried out
         self.evidence = Evidence(folder, quick=True)
         self.plan = planner.from_data(self.state["plan"])
         blanks.dashes(list(self.evidence.frames.values()), self.plan.request)
@@ -268,6 +270,9 @@ class Amended(revision.Revision):
     def _changes(self, wishes: list[Change]) -> None:
         """Another column, condition, order, sheet or chart: a change of the plan."""
         words = wishes[0].words
+        if (message := self._understood(wishes)) is None:
+            return
+        self.asked_now = message
         ends = self._period_in(words)
         plan, left = self.plan, list(wishes)
         changed: list[tuple[str, str, Any, Any]] = []
@@ -291,7 +296,7 @@ class Amended(revision.Revision):
         uncovered: list[str] = []
         if rest:
             try:
-                new, _, other = planner.revise(plan, words, [Ask(w.part or w.words, w.means) for w in rest], self.evidence, gateway=self.gateway, engagement_id=self.engagement_id, ends=self.ends, log=self.log)
+                new, _, other = planner.revise(plan, message, [Ask(w.part or w.words, w.means) for w in rest], self.evidence, gateway=self.gateway, engagement_id=self.engagement_id, ends=self.ends, log=self.log)
                 plan, changed, uncovered = new, changed + other, new.uncovered
                 self.result.said += [f"{line}, so nothing was changed there." for line in new.already]
             except GatewayError as problem:
@@ -316,6 +321,27 @@ class Amended(revision.Revision):
         self._effects_of(before, words, set(), [], quiet=True)
         self.reply = paper.reply(done)
 
+    def _understood(self, wishes: list[Change]) -> str | None:
+        """The message as it is to be carried out; None when the user has to be asked first whether rows are to go or to stay, or which ones."""
+        asked = wishes[0].asked
+        message = str(asked.get("message") or wishes[0].words)
+        if asked and not asked["options"]:                 # "remove them": "the cash ones"
+            message = message.replace(asked["words"], asked["answer"].rstrip(" ."), 1)
+            for wish in wishes:
+                wish.means, wish.part = message, ""
+        text = when.plain(message)
+        intent.hear(text, self.gateway, self.engagement_id, later=True)
+        if asked and asked["options"]:
+            removal.answer(text, asked["words"], asked["answer"], self.gateway, self.engagement_id, later=True)
+            return message
+        used = {t for s in self.plan.sheets for t in s.tables}
+        open_ = removal.question(text, [f for f in self._corrected() if f.name in used], self.ends, later=True)
+        if open_ is None:
+            return message
+        self._wonder(Unclear(wishes[0].words, open_.text, list(open_.options), "rows", Change(wishes[0].words, wishes[0].means, asked={"message": message, "words": open_.words, "options": bool(open_.options)})))
+        self.result.rest += wishes[1:]
+        return None
+
     def _period_in(self, words: str) -> Any:
         from audit_agent.workpapers.readers import period_end_in
         return period_end_in([words]) if re.search(r"\bperiod\b|\byear\b|\bas (?:on|at)\b|\bup ?to\b|\btill\b|\btak\b|\bFY\b|तक|अवधि|वर्ष", words, re.I) else None
@@ -323,6 +349,9 @@ class Amended(revision.Revision):
     def _again(self, plan: Plan, anew: Sequence[str]) -> paper.Paper:
         """The workbook written again from the plan, with every change of the look and every line of the log it had."""
         made = self._tables(plan, anew)
+        self.remade = True
+        if self.asked_now:
+            self.result.open += removal.not_shown(made, self.asked_now, self._corrected(), self.ends, later=True)
         lost = self._put(made)
         folder = Path(tempfile.mkdtemp(prefix="again-"))
         try:

@@ -22,7 +22,7 @@ from typing import Any, Callable, Sequence
 
 import pandas as pd
 
-from audit_agent.genesis import amounts, blanks, checker, groups, knowledge, removal, rules, when, wording
+from audit_agent.genesis import amounts, blanks, checker, groups, intent, knowledge, recount, removal, rules, when, wording
 from audit_agent.genesis.evidence import Evidence, Frame, _show, idkey, says_no
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError, Outline, Reply
 from audit_agent.workpapers import corrections
@@ -121,6 +121,7 @@ class Plan:
     looks: list[Look] = field(default_factory=list)
     charts: list[Chart] = field(default_factory=list)
     question: str = ""
+    asked: dict[str, Any] = field(default_factory=dict)  # what the question is about, when it is one the program asks: {"words", "options"}
     dropped: list[str] = field(default_factory=list)     # what the plan asked for that cannot be done, in words
     cautions: dict[str, str] = field(default_factory=dict)   # column -> why it cannot be certain from these files
     remarks: list[str] = field(default_factory=list)     # what the reply has to say about how the plan was read
@@ -1428,19 +1429,36 @@ def second_thoughts(plan: Plan, request: str, frames: Sequence[Frame], ends: Any
 _TO_BE_FILLED = re.compile(r"\b(?:blank|empty|khaa?li|leave|chhod\w*|fill)\b|खाली", re.I)
 
 
+def _paid_twice(sheet: Sheet, request: str, shown: Sequence[Frame]) -> None:
+    """"Paid twice" is the same amount to the same party. The second time a bill often has another number, so a list that goes by the
+    number of the bill is not enough, unless the message names that column."""
+    from audit_agent.workpapers import asked
+    f = next((f for f in shown if f.name in sheet.tables), None)
+    if f is None or "paid_twice" not in asked.keys(request):
+        return
+    by, same = rules._repeated(sheet.only, f.kinds), rules._repeated("same Party and same Amount more than once", f.kinds)
+    if by and len(same) == 2 and set(by) != set(same) and not any(idkey(c) in idkey(request) for c in by if c not in same):
+        sheet.only = f"same {same[0]} and same {same[1]} more than once"
+
+
 def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, engagement_id: str = "", before: str = "", without: Sequence[str] = (),
-         log: Callable[[str], None] = lambda _: None) -> tuple[Plan, list[Frame]]:
-    """The plan for a request. ``without``: ready-made checks that cannot work on these files. GatewayError when no model can be asked."""
+         log: Callable[[str], None] = lambda _: None, may_ask: bool = False) -> tuple[Plan, list[Frame]]:
+    """The plan for a request. ``without``: ready-made checks that cannot work on these files. GatewayError when no model can be asked.
+    ``may_ask``: a request that can be meant in two ways comes back as a plan with nothing but the question; otherwise it stays open in the plan."""
     gateway = gateway or Gateway()
+    said = when.plain(request)
+    log("Reading your request against the files…")
+    heard = intent.hear(said, gateway, engagement_id)    # first of all: whether rows are to go decides how days and names are read
     dashes = blanks.dashes(list(evidence.frames.values()), request)
     files, shown = outline(evidence, request)
     ends, assumed = counted_to(evidence, request)
+    if may_ask and (open_question := removal.question(said, shown, ends)) is not None:
+        return Plan(request, question=open_question.text, asked={"words": open_question.words, "options": list(open_question.options)}), shown
     note = layout_for(request, shown)
     messages = _prompt(request, files + (f"\n{'No period is named; count up to' if assumed else 'The period ends on'} {ends:%d-%m-%Y}." if ends else ""),
                        f"USUAL LAYOUT of a working paper on this subject ({note.title}): {note.text}\n\n" if note else "", before, without)
     form = schema([f"Table {n}" for n in range(1, len(shown) + 1)], without)
     masked = Outline([{"headings": list(f.kinds), "rows": [[_show(r[c]) for c in f.kinds] for _, r in f.df.head(SAMPLE).iterrows()]} for f in shown])
-    log("Reading your request against the files…")
 
     def ask(turns: list[dict[str, str]]) -> Any:
         return gateway.ask(Call("planning", turns, engagement_id=engagement_id, schema=form, timeout=180, prefer_local=False, outline=masked, instruction=messages[0]["content"], request=request,
@@ -1474,6 +1492,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             _two_sides(sheet)
             _entry_by_entry(sheet, shown, request)
             _only_late(sheet, request)
+            _paid_twice(sheet, request, shown)
             _answering(sheet, request)
             _only_wrong(sheet, request, plan)
             _each_beside(sheet, request, shown)
@@ -1486,6 +1505,7 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
             removal.into(sheet, plan, shown, ends)
             groups.from_all(sheet, plan, shown, ends)
             groups.as_figures(sheet, shown, ends)
+            recount.own_condition(sheet, plan, shown)
             _in_time_order(sheet, request, shown)
             if sheet.order and (first := _BY_TIME.search(request)):        # the order answers these words
                 plan.uncovered = [x for x in plan.uncovered if not set(_bare(x)) <= set(_bare(first.group()))]
@@ -1546,6 +1566,8 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
     for sheet in plan.sheets:
         removal.into(sheet, plan, shown, ends)
     plan.remarks += dashes
+    if heard is None or len(said) > intent.MOST:
+        plan.doubts.append("whether your message wants some rows left out could not be read" + (" to its end, because it is very long" if heard is not None else ""))
     return plan, shown
 
 
@@ -1792,6 +1814,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         return gateway.ask(Call("planning", turns, engagement_id=engagement_id, schema=form, timeout=180, prefer_local=False, outline=masked, instruction=_REVISE, request=message,
                                 options={"temperature": 0, "num_predict": 900, "num_ctx": 8192}))
 
+    intent.hear(when.plain(message), gateway, engagement_id, later=True)
     said = {checker._stem(w) for w in _bare(" ".join([message, *(a.means for a in wishes)]))}
     reader = removal.Reader(gateway, ends, engagement_id)
 
@@ -1832,6 +1855,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
             groups.from_all(new_one, plan, shown, ends)
             if sheet not in old.sheets:
                 groups.as_figures(new_one, shown, ends)
+                recount.own_condition(new_one, plan, shown)
             plan.sheets[n] = sheet if new_one == sheet else new_one
         plan.already = [f"“{c['column']}” is already {c['rule']}" for c in changes if c.get("do") == "work out differently" and _applied(before, [c]) == before]
         there = {s.name for s in plan.sheets}

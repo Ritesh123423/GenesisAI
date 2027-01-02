@@ -72,6 +72,7 @@ class Change:
     words: str
     means: str
     part: str = ""            # the words of the message that ask for just this
+    asked: dict[str, Any] = field(default_factory=dict)      # the question put about it: the message, the words it is about, and the answer
 
 
 @dataclass
@@ -985,6 +986,11 @@ def chosen(answer: str, options: Sequence[str]) -> int | None:
 _DROP = re.compile(r"(?:no|nothing|none(?:\s+of\s+(?:these|them))?|cancel(?:\s+(?:it|that))?|leave(?:\s+(?:it|them|that))?|never\s*mind|forget(?:\s+it)?|skip(?:\s+it)?|stop|not\s+needed)(?:\s+(?:thanks?|please|as\s+is))?")
 
 
+def let_go(message: str) -> bool:
+    """Whether the user drops what was asked or left open ("forget it", "no, thanks"), as typed or with its spelling put right."""
+    return any(_DROP.fullmatch(words.casefold().strip(" .!")) for words in (message, plain(message)))
+
+
 def to_data(wish: Any) -> dict[str, Any]:
     """A wish as plain data, to be kept with the conversation while its question waits for an answer."""
     data = {f.name: getattr(wish, f.name) for f in fields(wish)}
@@ -1004,6 +1010,8 @@ def from_data(data: dict[str, Any]) -> Any:
 def complete(asked: Unclear, message: str, known: Known) -> list[Wish] | None:
     """The wish a question was about, with the answer to it. An empty list when the user drops it; None when the message is no answer."""
     held = replace(asked.held) if asked.held is not None else None
+    if isinstance(held, Change) and held.asked:            # which rows, or whether they are to go: read where the plan is changed
+        return [] if let_go(message) else [replace(held, asked={**held.asked, "answer": message.strip()})]
     n = chosen(message, asked.options)
     if n is None and asked.choices and len(asked.options) == 2:      # "yes, it is part of our cash management": the answer, and why
         n = chosen(re.split(r"[,.;:]|\s+(?:because|since|kyunki|as)\s+", message.strip(), maxsplit=1)[0], asked.options)
@@ -1013,7 +1021,7 @@ def complete(asked: Unclear, message: str, known: Known) -> list[Wish] | None:
         return [replace(held, **asked.choices[n])] if held is not None else []
     if n is not None:
         return read(asked.options[n], known) or None
-    if _DROP.fullmatch(plain(message).strip(" .!")):
+    if let_go(message):
         return []
     taken = take(message, known.words)
     wishes = read(message, known)

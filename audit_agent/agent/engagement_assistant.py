@@ -102,6 +102,8 @@ class PreparedTurn:
     looks: list[Any] = field(default_factory=list)                   # how the workbooks of this turn were asked to look (corrections.Look)
     looked: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))   # which of these looks are in the finished files, and which are not
     proofs: list[Any] = field(default_factory=list)                  # each finished workbook held against the attached files (checker.Proof)
+    about: str = ""                                                  # the finished workbook this turn is about, when it is about one
+    made_again: bool = False                                         # its tables were made and checked anew
     evidence: Any = None                                             # the attached files as tables, once somebody has read them
     _sources: Any = None
 
@@ -917,7 +919,9 @@ class EngagementAssistantService:
 
     def run_turn(self, prepared: PreparedTurn, prompt: str,
                  emit: Callable[[str, dict[str, Any]], None]) -> None:
+        from audit_agent.genesis import intent
         prompt = task_router.typed(prompt)
+        intent.begin()
         prepared.work = completion.Work(request=prompt)
 
         def settle(payload: dict[str, Any]) -> dict[str, Any]:
@@ -929,7 +933,11 @@ class EngagementAssistantService:
             if payload.get("status") == "COMPLETED" and prepared.turn_evidence_ids:
                 from audit_agent.agent import planned_work
                 prepared.work.faults += [line for line in planned_work.days_left_out(prepared) if line not in prepared.work.faults]
-            settled = completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids))
+            claims = payload.get("status") in completion._CLAIMS
+            others = completion.carry(prepared.session, prepared.work, prompt, prepared.about, prepared.made_again) if claims else []
+            settled = completion.with_others(completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids)), others)
+            made = next((str(a["artifact_id"]) for a in settled.get("artifacts") or [] if a.get("artifact_id")), "")
+            completion.keep(prepared.session, settled, prepared.work, prepared.about or made)
             if settled is not given:  # the conversation keeps what the user was told
                 for messages in (prepared.agent.messages, prepared.session.get("messages") or []):
                     if messages and messages[-1].get("role") == "assistant":

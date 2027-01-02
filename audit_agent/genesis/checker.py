@@ -26,7 +26,7 @@ from openpyxl import load_workbook
 from openpyxl.formula.translate import Translator
 from openpyxl.utils import get_column_letter, range_boundaries
 
-from audit_agent.genesis import amounts, blanks, cash_class, groups, removal, when, wording
+from audit_agent.genesis import amounts, blanks, cash_class, groups, recount, removal, when, wording
 from audit_agent.genesis.evidence import Evidence
 from audit_agent.genesis.gateway import Call, Gateway, GatewayError
 from audit_agent.genesis.xlformula import Evaluator, XLError, referenced_cells
@@ -491,7 +491,22 @@ def refused(made: Any, plan: Any, ends: Any, frames: Sequence[Any] = (), ties: S
     """Why a finished table may not be called Completed: a condition on days its rows do not keep, rows that were to be taken out, a group left
     empty that the file has rows for, empty cells looked for where the file says "No", figures nobody could work out, and what it does not do
     although the plan says so. No model is asked."""
-    return [*when.kept(made, plan, ends, frames), *removal.kept(made, plan, ends, frames), *groups.emptied(made, plan, ends, frames), *blanks.looked_past(made, plan), *made.part, *kept(made, ties)]
+    if nothing := nothing_left(made, plan, frames):
+        return [*nothing, *removal.kept(made, plan, ends, frames), *made.part]
+    return [*when.kept(made, plan, ends, frames), *recount.differences(made, ends, frames), *removal.kept(made, plan, ends, frames), *groups.emptied(made, plan, ends, frames), *blanks.looked_past(made, plan), *made.part, *kept(made, ties)]
+
+
+def nothing_left(made: Any, plan: Any, frames: Sequence[Any] = ()) -> list[str]:
+    """A table without a row although the file has some is a question and no result: the condition may have been read wrongly, or everything was
+    taken out. Only a form, in which no column takes anything from the file, is meant to be empty."""
+    sheet, table = made.sheet, made.table
+    f = made.main if made.main is not None else next((f for f in [*made.frames, *frames] if f.name in sheet.tables), None)
+    if table is None or len(table) or f is None or not len(f.df) or all(c.how == "leave blank" for c in sheet.columns):
+        return []
+    taken = [words for words, entry in plan.removed.items() if f.name in entry.get("tables", {})]
+    if taken:
+        return [f"“{sheet.name}” is empty: after {' and '.join(f'“{w}”' for w in taken)} was taken out, none of the {len(f.df)} rows of {f.source} is left. Is that what you want, or which rows should stay?"]
+    return [f"“{sheet.name}” is empty: none of the {len(f.df)} rows of {f.source} meets {sheet.only or made.none_found or 'its condition'}. Is that what you expect, or did you mean other rows?"]
 
 
 def kept(made: Any, ties: Sequence[dict[str, Any]] = ()) -> list[str]:

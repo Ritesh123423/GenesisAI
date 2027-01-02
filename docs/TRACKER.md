@@ -265,3 +265,27 @@ Causes, read after the scores and **not fixed**:
 | 45 | A ready-made check for bills paid twice goes by bill number. The message gave another test for it, and the reply did not say that it was not used |
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
+
+## Work order, phase 1: the five causes of a false Completed (2 Jan 2027)
+
+Commit: the one named “Fix the five causes of a false Completed” of 2 Jan 2027.  
+Tests: 1,133 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463). The type checker is no longer whole on this Mac, so types are checked on GitHub only.  
+Pattern count: planner 356 / 1,410 / 1,305, the same. Readers (`asked.py`, `when.py`, `blanks.py`, `removal.py`), counted for the first time: 70 / 516 / 3,361 on `7df9a56`, now 69 / 512 / 2,657; with the examples of the new `intent.py`, which are text for the model and no list, 69 / 512 / 3,073. The daily check fails when either group rises.
+
+What changed, by cause:
+
+1. **Totals are amounts.** "Quarter total", "sum of Q2" and "Q1 total" give no days. A quarter needs its year, or a word for a day in front of it ("before Q2"). `when.py`
+2. **Removals are read from the whole sentence by the local model**, in English, Hindi and a mix, in any spelling; the lists of removal verbs are gone. It says of every description of rows whether they stand in the finished list, and how sure it is. Where it wavers, the clause is read once more alone. About 1.5 seconds a message. `intent.py`, `removal.py`
+3. **Every amount is added up again under its own condition** from the client's rows before Completed, whoever wrote the program. A figure called "Eligible ITC" gets the condition "Eligible = Yes" when the plan forgot it. `recount.py`, `checker.py`
+4. **Open points are kept with the conversation** and carried into every later reply about that workbook until they are done, answered or let go. Other work names them and keeps its own status. `completion.py`
+5. **"Paid twice" is the same party and the same amount.** The bill number decides only when the message names it. `planner.py`, `audits.py`
+6. **An empty table is a question.** When the file has rows and the table has none, the reply is Partial and asks; a form to be filled in may be empty. `checker.py`
+7. **One question for a verb with two meanings** ("cash wale nikal do") or a pronoun without a name ("unhe hata do"), for a new request and for a follow-up. The answer holds for that conversation only.
+
+Also found and put right: "forget it" was corrected to "forgot it" and never understood as an answer.
+
+Changed expectations, because of point 6: `test_a_table_answers_when_the_ready_made_check_does_not_fit` wanted Completed for an empty list; it now wants Partial and the question. No other expectation was changed.
+
+8. Found in a trial with the model: "ab dinghy bhi dikha do" added nothing and said Completed. Rows a message wants to see, that the file has and no table holds, now refuse Completed. The small model still changes the condition the wrong way there; the reply is Partial and names the rows.
+
+Known limits: a ready-made check that tested all entries and found no exception still says Completed, because its table of what was tested is not empty. Without the local model nobody can read a removal, and the reply says so. The sealed sets were not asked again. What the model answers in the tests is a recording of its real answers (`tests/readings.json`); after a change of the prompt it has to be made anew with `GENESIS_RECORD=1`.

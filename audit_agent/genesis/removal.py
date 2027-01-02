@@ -1,10 +1,10 @@
 """Rows a message wants taken out: "remove the cash payments", "everything except Kiran", "5000 se kam wale hata do", "नकद को छोड़कर".
 
 A choice and a removal look alike once the verb is lost: a list limited to "Mode = Cash" is what "remove the cash payments" must not give.
-So the words that take rows out are read here, by themselves. ``phrases`` finds them, ``take`` turns what they speak of into tests on the
-columns of the file and keeps them with the plan, ``into`` writes the opposite of these tests into the condition of a sheet, whatever the
-model made of it, and ``kept`` compares every row of the finished table with them once more: no row that stands in it may meet one.
-What the program cannot read by itself is put to the model as a plain question ("which rows are these?"), never as a question of direction.
+Whether rows are to go or to stay is read by the local model from the whole sentence (intent.py); no list of verbs decides it. ``phrases``
+gives what is to go, ``take`` turns what it speaks of into tests on the columns of the file and keeps them with the plan, ``into`` writes the
+opposite of these tests into the condition of a sheet, whatever the model made of it, and ``kept`` compares every row of the finished table
+with them once more: no row that stands in it may meet one. Words that can mean both are put to the user as one question (``question``).
 """
 from __future__ import annotations
 
@@ -17,206 +17,141 @@ from typing import Any
 
 import numpy as np
 
-from audit_agent.genesis import wording
+from audit_agent.genesis import intent, wording
 from audit_agent.genesis.evidence import Frame, says_no
 
 
-# ---------------------------------------------------------------------------------------------- the words that take something out
-def _told(text: str) -> set[tuple[str, ...]]:
-    return {tuple(wording.split(p)) for p in text.split(",")}
-
-
-_IMPERATIVE = "remove exclude drop omit skip ignore delete eliminate discard disregard".split()
-_KEEP_OUT = "include show take count consider list want need add".split()
-_AFTER = _told("""remove, exclude, drop, omit, skip, ignore, delete, eliminate, discard, disregard, removing, excluding, dropping, omitting, skipping, ignoring, deleting, discarding, disregarding, excl,
- leave out, leave off, leave aside, filter out, weed out, strike off, strike out, throw out, keep out, get rid of, leaving out, leaving aside, filtering out, keeping out, not including, not counting, not considering,
- except, except for, excepting, excpet, exept, excep, other than, othr than, apart from, aside from, barring, all but, with the exception of, but not""") | {(*no, w) for no in (("do", "not"), ("dont",), ("don", "'", "t"), ("don", "’", "t")) for w in _KEEP_OUT}
-_LATER = _told("take out, take off, taking out")          # "take out a list" asks for one; said about a finished table it takes something from it
-_PARTED = {"leave", "leaving", "filter", "keep", "keeping", "throw", "strike", "weed", "cut"}
-_AWAY = {"out", "off", "aside"}
-_DONE = _told("removed, excluded, dropped, omitted, skipped, ignored, deleted, discarded, left out, taken out, filtered out, kept out, left aside")
-_NOT_WANTED = {(*a, *b) for a in _told("should not, shouldn t, must not, mustn t, not to, need not, not") for b in _told("be included, be shown, be counted, be considered, be listed, be taken, be there, appear, come, be in")}
-_AUX = set("do de dena dijiye dijie dijiyega ke kar kr karke dein den diya jaye jaaye jae karo karna karein karen kijiye kijie kare karde kardo krdo kro दो दें दे देना दीजिए दीजिये कर के करके करो करें करना कीजिए जाए जाएं".split())
-_TAKEN_OFF = set("""hata hatao hatado hataado hatake hatakar hatakr hatana hatane hataiye hataye hatwa hatwao hatvao htao hatado हटा हटाओ हटाएं हटाएँ हटाए हटाकर हटाइए हटाइये हटाना हटाके हटवा chhodkar chodkar chhodke chodke chhorkar chorkar
- chhodkr chodkr chhodo छोड़कर छोड़के छोडकर""".split())
-_LEFT = {"chhod", "chod", "chhor", "chor", "छोड़", "छोड"}      # with "kar", "do": left aside
-_FETCHED = set("nikal nikaal nikalo nikaalo nikalna nikaalna nikaliye nikaaliye nikalkar nikaalkar nikal nikaldo nikaaldo निकाल निकालो निकालें निकालना निकालिए निकालकर".split())      # "cash wale nikal do" may ask for them; "Kiran ko list se nikal do" takes Kiran out of it
-_PLACE = set("list sheet table register report statement workpaper workbook paper isme ismein usme usmein is us inme inmein unme unmein yahan total सूची लिस्ट शीट टेबल रिपोर्ट इसमें उसमें इस उस इनमें यहां यहाँ".split())
-_BESIDES = set("alawa alava ilawa elawa illawa siwa siva siwaye siwaay sivay siway atirikt अलावा अलावे सिवा सिवाय अतिरिक्त".split())
-_NO = {"mat", "na", "naa", "nahi", "nahin", "nhi", "मत", "न", "ना", "नहीं"}
-_TAKEN_IN = set("""lo lena le len lein lijiye dikhao dikhana dikhaye dikhaiye rakho rakhna rakhe rakhiye jodo jodna jode gino ginna gine dalo dalna daalo daalna likho likhna shamil include count add लो लें लेना लीजिए दिखाओ दिखाएं दिखाना रखो रखें रखना
- जोड़ो जोड़ें जोड़ना गिनो गिनें गिनना डालो डालें शामिल""".split())
-_WANTED = {"chahiye", "chahie", "chaiye", "chahiyen", "चाहिए", "चाहिये"}
-_NEVER = {"not", "dont", "don", "never", "without", "mat", "मत", "cannot", "t"}
-_EASY = {"to", "please", "just", "ever", "any", "be"}
-# where the words about the rows end and another order begins
-_ORDERS = set("""show give make prepare sort sorted arrange arranged order ordered calculate compute tell then also while highlight group grouped split summarise summarize separately banao banado banaiye dikhao dikhado dikhaiye batao batado batana
- nikalo phir fir tab uske lagao sorting बनाओ बनाएं दिखाओ बताओ निकालो फिर then so keep mark""".split())
-_STOP = set(";:?!|\n।()[]")
-_SHORT = {"rs", "no", "nos", "ltd", "pvt", "co", "dr", "mr", "mrs", "ms", "st", "inc", "sl", "sr", "smt", "shri", "sri", "m", "s", "bros", "corp", "excl"}
-_TOKEN = re.compile(rf"\d{{1,4}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|\d[\d,]*(?<!,)(?:\.\d+)?|{wording.LETTER}+|[^\s\w]|\n")
-
-
+# ---------------------------------------------------------------------------------------------- what is to go, in the user's words
 @dataclass(frozen=True)
 class Phrase:
-    """Words that take something out, with what they speak of."""
-    words: str                                             # as the user wrote it: "remove the cash payments"
-    text: str                                              # what is taken out: "the cash payments"
-    at: int                                                # where ``text`` stands in the message
-    behind: bool = False                                   # it stands before the verb, as in Hindi
-    lacking: bool = False                                  # "without": a name after it is left out, a heading after it only says what a row lacks
-    but: Phrase | None = None                              # "remove everything except Kiran": what is not to go
+    """Words that speak of rows which are to go."""
+    words: str                                             # as the user wrote them: "the cash payments"
+    text: str                                              # the same where it stands in the message
+    at: int
+    but: Phrase | None = None                              # "remove the cash bills other than those of Kiran": what of it is not to go
+    others: tuple[Phrase, ...] = ()                        # what else the message wants to see: with "everything" before it, that is all that stays
+    only: bool = False                                     # the other way round: the user has said that nothing but these rows is wanted
 
 
-def _words(text: str) -> list[tuple[str, int, int]]:
-    out = []
-    for m in _TOKEN.finditer(text):
-        w = m.group().casefold()
-        if len(w) >= 5 and w.isascii() and w.isalpha() and (w,) not in _AFTER | _DONE and not w.endswith(("ed", "s")):      # "remvoe", "exlude"
-            w = next((x for x in _IMPERATIVE if sorted(x) == sorted(w)), None) or next(iter(get_close_matches(w, _IMPERATIVE, 1, 0.84)), w)
-        out.append((w, m.start(), m.end()))
-    return out
+def _joined_by(between: str) -> bool:
+    """Whether nothing but "and" or a comma stands between two descriptions."""
+    return bool(_CUT.fullmatch(between.strip()) or _CUT.fullmatch(f" {between.strip()} "))
 
 
-def _longest(words: Sequence[str], at: int, of: Iterable[tuple[str, ...]]) -> int:
-    return max((len(p) for p in of if tuple(words[at:at + len(p)]) == p), default=0)
+def _heard(text: str, later: bool) -> list[intent.Said]:
+    """What the model has read. Of two descriptions with nothing but "and" between them the one it was not sure of shares the verb, and the fate, of the other. One that
+    probably goes and stands in one clause with what is to be shown is the exception from it ("cash ke siwa baaki sab dikhao")."""
+    found = list(intent.said(text, later or None))
+    for n, one in enumerate(found):
+        beside = [(found[k], text[min(one.to, found[k].to):max(one.at, found[k].at)]) for k in (n - 1, n + 1) if 0 <= k < len(found)]
+        if one.stands in (intent.IN, intent.OPEN) and one.sure < intent.FIRM and any(x.stands == intent.OUT and _joined_by(between) for x, between in beside) \
+                or one.stands == intent.OPEN and one.gone >= intent.LIKELY and any(x.stands == intent.IN and _one_clause(between) for x, between in beside):
+            found[n] = replace(one, stands=intent.OUT)
+    return found
 
 
-def _ends(words: Sequence[tuple[str, int, int]], n: int) -> bool:
-    """Whether a sentence or a clause ends at a sign."""
-    w = words[n][0]
-    if w == ".":
-        return not (n and words[n - 1][0] in _SHORT and n + 1 < len(words))
-    return w in _STOP
-
-
-def _verb(words: Sequence[str], n: int, later: bool) -> tuple[str, int, int] | None:
-    """(where the rows stand: after, behind or between, the first word of the verb, the word after its last one) for a verb that starts at a word."""
-    w, before = words[n], words[max(0, n - 3):n]
-    size = _longest(words, n, _AFTER) or (_longest(words, n, _LATER) if later else 0)
-    if size:
-        if before and (before[-1] in _NEVER or len(before) > 1 and before[-1] in _EASY and before[-2] in _NEVER) and words[n] != "except":      # "do not remove", "without leaving out"
-            return None
-        if w in ("drop", "skip") and (before and before[-1] in {"the", "a", "an", "any", "this", "that", "no", "of", "in", "price", "sales", "biggest", "largest", "big", "sharp", "highest", "sudden"} or words[n + 1:n + 2] and words[n + 1] in {"in", "of", "by", "down", "off", "between", "since"}):
-            return None                                    # "the biggest drop in sales"
-        end = n + size
-        if size == 1 and w in _IMPERATIVE and words[end:end + 1] and words[end] in _AUX | {"ho", "hone"}:      # "cash wale remove kar do"
-            while end < len(words) and words[end] in _AUX | {"ho", "hone"}:
-                end += 1
-            return "behind", n, end
-        return "after", n, end
-    if w == "without" and not (before and before[-1] in _NEVER):
-        return "without", n, n + 1
-    if size := _longest(words, n, _NOT_WANTED):
-        return "behind", n, n + size
-    if (size := _longest(words, n, _DONE)) and before and (before[-1] in {"be", "get", "being"} or "with" in words[max(0, n - 12):n] and before[-1] not in {"was", "were", "is", "are", "been", "the"}):
-        return "behind", n - (before[-1] in {"be", "get", "being"}), n + size
-    if w in _PARTED or later and w in ("take", "taking"):
-        for k in range(n + 2, min(n + 14, len(words))):
-            if words[k] in _STOP or words[k] in _ORDERS or words[k] in _PARTED:
-                break
-            if words[k] in _AWAY:
-                return "between", n, k
-    return _verb_behind(words, n, later)
-
-
-def _verb_behind(words: Sequence[str], n: int, later: bool) -> tuple[str, int, int] | None:
-    """The verbs of Hindi, which stand after the rows they speak of."""
-    w, last = words[n], words[n - 1] if n else ""
-    end = n + 1
-    while end < len(words) and words[end] in _AUX and end < n + 4:
-        end += 1
-    told = w in _TAKEN_OFF or w in _LEFT and end > n + 1 or w in ("bahar", "बाहर") and words[n + 1:n + 2] and words[n + 1] in {"nikal", "nikaal", "nikalo", "karo", "kar", "rakho", "निकाल", "निकालो", "करो", "रखो"}
-    if w in _FETCHED:
-        whom, place = n and set(words[max(0, n - 6):n]) & {"ko", "को"}, last in ("se", "से") and n > 1 and words[n - 2] in _PLACE
-        told = bool(place and (whom or later) or later and last in ("ko", "को"))
-    if told:
-        if last in ("mat", "मत", "na", "blank", "khali", "khaali", "empty", "खाली") or words[end:end + 1] and words[end] in ("mat", "मत", "nahi", "nahin", "नहीं", "blank", "khali", "khaali", "empty", "खाली"):
-            return None                                    # "mat hatao"; "khali chhod do" leaves a column blank
-        return "behind", n, end
-    if w in _BESIDES:
-        return "behind", n - (last in ("ke", "k", "के")), n + 1
-    if w in _NO and words[n + 1:n + 2] and (words[n + 1] in _WANTED or words[n + 1] in _TAKEN_IN):
-        return "behind", n, n + 2
-    if w in _WANTED and words[n + 1:n + 2] and words[n + 1] in _NO or w in ("shamil", "शामिल") and words[n + 1:n + 2] and words[n + 1] in _NO:
-        return "behind", n, n + 2
-    return None
+def _one_clause(between: str) -> bool:
+    return not _CUT.search(between) and not any(c in between for c in ",.;:?!|\n।")
 
 
 def phrases(text: str, later: bool = False) -> list[Phrase]:
-    """Everything a message wants taken out. ``later``: it is about a finished table."""
-    words = _words(text)
-    bare = [w for w, _, _ in words]
-    found: list[tuple[str, int, int]] = []
-    n = 0
-    while n < len(words):
-        got = _verb(bare, n, later)
-        if got:
-            found.append(got)
-        n = got[2] if got else n + 1
-    out: list[Phrase] = []
-    spared: list[int] = []                                 # the exceptions among them, by number
-    for i, (side, first, end) in enumerate(found):
-        low, high = found[i - 1][2] if i else 0, found[i + 1][1] if i + 1 < len(found) else len(words)
-        behind = side == "behind"
-        a, b = first, end
-        if side == "between":
-            a, b = first + 1, end
-        elif not behind:
-            b = end + (end < high and bare[end] in (":", "-", "–"))
-            a = b
-            while b < high and b < a + 40 and not (_ends(words, b) or b > a and (bare[b] in _ORDERS or bare[b] == "list" and (bare[b - 1] in _JOINS or bare[b + 1:b + 2] and bare[b + 1] in {"all", "every", "each", "me", "only", "out"}))):
-                b += 1
-            behind = a == b                                # "the cash ones, please remove"
-        if behind and side != "between":
-            a = b = first
-            while a > low and a > first - 25 and not (_ends(words, a - 1) or bare[a - 1] in _ORDERS or bare[a - 1] in ("with", "do", "de") and side == "behind"):
-                a -= 1
-        while a < b and bare[a] in (",", ".", "-"):
-            a += 1
-        while a < b and bare[b - 1] in (",", ".", "-"):
-            b -= 1
-        exception = tuple(bare[first:end]) in _SPARES or bare[end - 1] in _BESIDES or bare[first] in _LEFT or bare[first] in _SPARED_BEHIND
-        close = bool(out) and i > 0 and not any(_ends(words, k) or bare[k] in _ORDERS or bare[k] == "," for k in range(found[i - 1][2], first))
-        if close and i - 1 in spared and not exception and side == "behind" and set(bare[found[i - 1][2]:first]) <= _ROWS | _ALL:      # "Kiran ke alawa sab hata do"
-            last = out.pop()
-            out.append(Phrase(" ".join(text[words[found[i - 1][1]][1] if not last.behind else last.at:words[end - 1][2]].split()), "", last.at, True, but=last))
+    """Everything a message wants taken out, as the model has read it; what belongs together stays together."""
+    found, out, n = _heard(text, later), [], 0
+
+    def phrase(at: int, to: int, **more: Any) -> Phrase:
+        return Phrase(" ".join(text[at:to].split()), text[at:to], at, **more)
+    shown = tuple(phrase(s.at, s.to) for s in found if s.stands == intent.IN)
+    while n < len(found):
+        first, n = found[n], n + 1
+        if first.stands == intent.ONLY:
+            out.append(phrase(first.at, first.to, only=True))
+        if first.stands != intent.OUT:
             continue
-        if close and exception and i - 1 not in spared and side == "after" and a < b:
-            last, whole = out.pop(), text[words[a][1]:words[b - 1][2]]
-            out.append(replace(last, words=" ".join(f"{last.words} {text[words[first][1]:words[b - 1][2]]}".split()), but=Phrase(whole, whole, words[a][1])))
-            continue
-        if exception:
-            spared.append(i)
-        if a >= b or all(w in _POINTERS for w in bare[a:b]) and side == "behind" and bare[first] in {"ke", "k", "के", *_BESIDES}:      # "iske alawa": besides this
-            continue
-        start, stop = words[a][1], words[b - 1][2]
-        whole = text[min(start, words[first][1]):max(stop, words[end - 1][2] if side != "between" else words[min(end, len(words) - 1)][2])]
-        out.append(Phrase(" ".join(whole.split()), text[start:stop], start, behind and side != "between", side == "without"))
+        to = first.to
+        while n < len(found) and found[n].stands == intent.OUT and _joined_by(text[to:found[n].at]):
+            to, n = found[n].to, n + 1
+        but, at = None, n
+        if at < len(found) and found[at].stands == intent.IN and _one_clause(text[to:found[at].at]):
+            end = found[at].to
+            while at + 1 < len(found) and found[at + 1].stands == intent.IN and _joined_by(text[end:found[at + 1].at]):
+                at, end = at + 1, found[at + 1].to
+            but = phrase(found[n].at, end)
+        out.append(phrase(first.at, to, but=but, others=shown))
     return out
-
-
-_SPARES = _told("except, except for, excepting, excpet, exept, excep, other than, othr than, apart from, aside from, barring, all but, with the exception of, but not")
-_SPARED_BEHIND = {"chhodkar", "chodkar", "chhodke", "chodke", "chhorkar", "chorkar", "chhodkr", "chodkr", "छोड़कर", "छोड़के", "छोडकर"}
-_ALL = set("sab sabhi saare saari sabko baaki baki kuch all everything rest others ko the सब सभी सबको बाकी कुछ को".split())
-_JOINS = {"and", ",", "aur", "और", "&"}
-_POINTERS = {"is", "us", "iske", "uske", "inke", "unke", "isko", "usko", "in", "un", "ye", "yeh", "wo", "woh", "it", "this", "that", "इस", "उस", "इसके", "उसके", "इन", "उन", "ये", "वो", "aur", "और"}
 
 
 def places(text: str, days: Sequence[tuple[int, int]]) -> dict[int, str]:
     """Which of the days in a text belong to something that is taken out: number of the day -> the words of the phrase."""
-    from audit_agent.genesis import planner
-    out: dict[int, str] = {}
-    for p in phrases(text) if days else ():
-        cuts = [m.span() for m in _CUT.finditer(p.text)]
-        ends = [*zip([0, *(b for _, b in cuts)], [*(a for a, _ in cuts), len(p.text)])]
-        for n, (a, b) in enumerate(reversed(ends) if p.behind else ends):
-            mine = [k for k, (x, y) in enumerate(days) if x < p.at + b and p.at + a < y]
-            rest = "".join(" " if any(x <= p.at + i < y for x, y in (days[k] for k in mine)) else p.text[i] for i in range(a, b))
-            if n and (not mine or any(w not in planner._LITTLE and w not in _ROWS for w in wording.split(rest))):
-                break                                      # "remove the March bills and list those of April"
-            out.update({k: p.words for k in mine})
-    return out
+    return {k: p.words for p in phrases(text) for k, (x, y) in enumerate(days) if x < p.at + len(p.text) and p.at < y}
+
+
+@dataclass(frozen=True)
+class Question:
+    """What only the user can say about a message, asked once."""
+    words: str                                             # the words it is about
+    text: str
+    options: tuple[str, ...] = ()
+
+
+TAKE_OUT, SHOW_ONLY = "Take them out of the list", "Show only them"
+
+
+def question(text: str, frames: Sequence[Frame], ends: Any = None, later: bool = False) -> Question | None:
+    """What has to be asked before the work starts: words that can mean "take these out" as well as "give me these", or rows that are to go and are
+    not named. Words that speak of no row of the files are no reason to ask."""
+    whom = "Which rows should I take out? “{}” does not say it."
+    for s in unsure(text, frames, ends, later):
+        if all(_every(Phrase(s.words, s.words, s.at), f, ends) for f in frames):
+            return Question(s.words, whom.format(s.words))
+        return Question(s.words, f"“{s.words}”: should I take these rows out of the list, or show only these?", (TAKE_OUT, SHOW_ONLY))
+    for p in phrases(text, later):
+        if frames and all(_every(p, f, ends) and not _spared(p, f, ends) and _item(p.text, 0, f, _values(f), ends, ()).noun for f in frames):
+            return Question(p.words, whom.format(p.words))
+    return None
+
+
+def unsure(text: str, frames: Sequence[Frame], ends: Any = None, later: bool = False) -> list[intent.Said]:
+    """Descriptions of rows of which nobody can tell whether they are to go or are the only ones wanted."""
+    return [s for s in _heard(text, later) if s.stands == intent.OPEN and any(_speaks_of_rows(s, f, ends) for f in frames)]
+
+
+def _speaks_of_rows(s: intent.Said, f: Frame, ends: Any) -> bool:
+    one = _item(s.words, 0, f, _values(f), ends, ())
+    if one.tests and not one.left or one.days:
+        return True
+    return one.noun and not set(wording.split(s.words)) & _NOT_ROWS and not (one.left and set(one.left) <= _TAXES) and (s.gone > 0.5 or not one.left and s.sure >= intent.LIKELY)
+
+
+def answer(text: str, words: str, said: str, gateway: Any = None, engagement_id: str = "", later: bool = False) -> bool:
+    """Takes the answer to ``question``; False when it is none."""
+    from audit_agent.workpapers import corrections
+    n = corrections.chosen(said, (TAKE_OUT, SHOW_ONLY))
+    if n is None and gateway is not None:                  # "haan, hata do"
+        both = f"{words}: {said.strip()}"
+        heard = [s.stands for s in intent.hear(both, gateway, engagement_id, True) or () if s.stands in (intent.IN, intent.OUT)]
+        n = None if len(set(heard)) != 1 else 0 if heard[0] == intent.OUT else 1
+    if n is not None:
+        intent.settle(text, words, intent.ONLY if n else intent.OUT, later)
+    return n is not None
+
+
+def _every(p: Phrase, f: Frame, ends: Any) -> bool:
+    """Whether words pick no rows: "everything", "them"."""
+    one = _item(p.text, 0, f, _values(f), ends, ())
+    return not (one.tests or one.left or one.days or one.twice)
+
+
+def _spared(p: Phrase, f: Frame, ends: Any) -> list[Phrase]:
+    """What stays when everything is to go: "remove all but cash", "show the cash ones and drop the rest"."""
+    return [x for x in dict.fromkeys([*([p.but] if p.but else []), *p.others]) if not _every(x, f, ends) and not (p.but and x is not p.but and p.but.at <= x.at < p.but.at + len(p.but.text))]
+
+
+def names_rows(text: str, frames: Sequence[Frame]) -> str:
+    """Words of a text that pick rows of a file by a name or a figure, for when no model can say what is wanted of them."""
+    for f in frames:
+        if not f.hidden and (found := _named(text, f, _values(f))):
+            return text[found[0][0]:found[0][1]]
+    return next((text[m.start():m.end()].strip() for _, p in _COMPARED[:-2] for m in [p.search(text)] if m), "")
 
 
 # ---------------------------------------------------------------------------------------------- what they speak of, as tests
@@ -492,12 +427,20 @@ def _apart(a: Test, b: Test) -> bool:
 
 def read(phrase: Phrase, f: Frame, ends: Any = None, only: Sequence[str] = (), ask: Callable[[str, Frame], list[Line]] | None = None) -> Reading | None:
     """What a phrase speaks of in one table; None when it speaks of no rows (a column, the look, a tax left out of a total)."""
-    if phrase.but is None:
-        return _read(phrase, f, ends, only, ask)
-    spared = _read(phrase.but, f, ends, only, ask)         # "remove the cash bills other than those of Kiran"
-    whole = _item(phrase.text, 0, f, _values(f), ends, only)
-    every = not (whole.tests or whole.left or whole.days)  # "all the donors"
-    gone = Reading([[]]) if every else _read(replace(phrase, but=None), f, ends, only, ask)
+    if phrase.only:
+        wanted = _read(phrase, f, ends, only, ask)
+        if wanted is None or wanted.why or not wanted.lines:
+            return Reading(why="unread") if wanted is None or not wanted.days else wanted
+        return replace(wanted, lines=[list(way) for way in product(*([Test(t.column, _FLIP[t.sign], t.of) for t in line] for line in wanted.lines))])
+    every = _every(phrase, f, ends)                        # "everything", "all the donors"
+    stay = _spared(phrase, f, ends) if every else [phrase.but] if phrase.but and not _every(phrase.but, f, ends) else []
+    if not stay:
+        return Reading(why="whom") if every and _item(phrase.text, 0, f, _values(f), ends, only).noun else _read(phrase, f, ends, only, ask)
+    each = [_read(x, f, ends, only, ask) for x in stay]    # "remove the cash bills other than those of Kiran"
+    known = [r for r in each if r is not None]
+    spared = Reading([line for r in known for line in r.lines], any(r.days for r in known), [c for r in known for c in r.cut], next((r.why for r in known if r.why), ""),
+                     next((r.doubt for r in known if r.doubt), ""), any(r.asked for r in known)) if known else None
+    gone = Reading([[]]) if every else _read(phrase, f, ends, only, ask)
     if spared is None or gone is None:
         return None
     if spared.why or gone.why or spared.days or gone.days:
@@ -510,17 +453,12 @@ def _read(phrase: Phrase, f: Frame, ends: Any, only: Sequence[str], ask: Callabl
     values = _values(f)
     text = _FROM_LIST.sub(lambda m: " " * len(m.group()), phrase.text)
     parts = _split(text, f, values)
-    if phrase.behind:                                      # the part beside the verb belongs to it whatever the others are
-        parts = [(words, at, parts[n + 1][2] if n + 1 < len(parts) else "") for n, (words, at, _) in enumerate(parts)][::-1]
     out = Reading()
     first = min(parts, key=lambda x: x[1])[0] if parts else ""
     heads = _heads(f)
     for n, (words, at, joined) in enumerate(parts):
         one = _item(words, phrase.at + at, f, values, ends, only)
-        figures = [t for t in one.tests if t.sign not in ("in", "blank")]
         if n == 0:
-            if phrase.lacking and not (one.tests and all(t.sign == "in" for t in one.tests) and not one.left):
-                return None
             if one.twice:
                 return Reading(why="twice")
             if one.left or not one.tests and not one.days:
@@ -536,13 +474,14 @@ def _read(phrase: Phrase, f: Frame, ends: Any, only: Sequence[str], ask: Callabl
                 return out
             out.lines, out.days, out.cut = [one.tests] if one.tests else [], one.days, one.cut
             continue
-        if one.left or one.twice or not (one.tests or one.days):
-            break
+        if not one.tests and (set(wording.split(words)) & _NOT_ROWS or one.left and set(one.left) <= _TAXES):
+            continue                                       # "… and the column Fee"
+        if one.left or one.twice or not (one.tests or one.days):      # "the cash ones and the doubtful ones": half of it is not enough
+            whole = ask(text.strip(), f) if ask is not None and not one.twice else []
+            return Reading(whole, cut=[*out.cut, *one.cut], asked=True) if whole else Reading(why="unread", cut=[*out.cut, *one.cut])
         if one.days:
             out.days = True
-        elif figures and (joined == "," or not out.lines) and not one.noun:
-            break
-        elif out.lines and _both(one, words, joined, first, _merged(out.lines)[-1], heads, phrase.behind):
+        elif out.lines and _both(one, words, joined, first, _merged(out.lines)[-1], heads):
             out.lines = _merged(out.lines)
             out.lines[-1] = out.lines[-1] + one.tests
         else:
@@ -555,21 +494,19 @@ _EITHER = {"or", "ya", "या", "nor", "/"}
 _WHICH = {"that", "which", "who", "whose", "where", "jo", "jin", "jinka", "jinki", "jinke", "jinhe", "jinhone", "जो", "जिन", "जिनका", "जिनकी", "जिनके"}
 
 
-def _both(one: _Item, words: str, joined: str, first: str, line: Line, heads: dict[str, set[str]], behind: bool) -> bool:
+def _both(one: _Item, words: str, joined: str, first: str, line: Line, heads: dict[str, set[str]]) -> bool:
     """Whether the next part narrows the rows named before ("bills that are unpaid and above 5,000") or names more of them ("cash and those above 5,000")."""
     figure = next((t for t in one.tests if t.sign not in ("in", "blank")), None)
     if joined in _EITHER:
         return False
     if (last := next((t for t in line if figure and t.column == figure.column and t.sign not in ("in", "blank")), None)) is not None and figure is not None:
         return not _apart(last, figure)                    # "above 5,000 and below 9,000"
-    if any(t.column == x.column for t in one.tests for x in line) or one.noun and not (behind and words == first):
+    if any(t.column == x.column for t in one.tests for x in line) or one.noun:
         return False
     start = [w for w in wording.split(first) if w not in {"the", "all", "any", "every", "those", "these", "ones"}]
     if set(start) & _WHICH:
         return True
     noun = bool(start) and (start[0] in _ROWS or start != wording.split(first) and wording.split(first)[-1 - len(start)] in {"those", "these", "ones"})
-    if behind and words == first:                          # "receipts in cash and below 5,000 should be excluded" is read from its end
-        figure = next((t for t in line if t.sign not in ("in", "blank")), None)
     return noun and (figure is not None or any(_plain(w) & heads[t.column] for w in wording.split(words) for t in one.tests))
 
 
@@ -670,6 +607,8 @@ def take(plan: Any, message: str, frames: Sequence[Frame], ends: Any, ask: Calla
     if not used:
         return False
     found, cut = False, []
+    for s in unsure(text, used, ends, later):
+        found, plan.removed[s.words] = True, {"tables": {}, "text": s.words, "why": "open"}
     for p in phrases(text, later):
         only = [s.only for s in plan.sheets if s.only]
         got = {f.name: r for f in used if (r := read(p, f, ends, only, ask)) is not None}
@@ -694,7 +633,7 @@ def take(plan: Any, message: str, frames: Sequence[Frame], ends: Any, ask: Calla
             if r.asked and r.lines and not all(_speaks_of(p.text, line, f) for line in r.lines):
                 entry["doubt"] = f"I took these to be the rows where {_told_as(r.lines)}"
             cut += r.cut
-        plan.removed[p.words] = entry
+        plan.removed[p.words] = {**entry, "only": True} if p.only else entry
     if cut and plan.days:                                  # "cash payments of March": March is a part of that test, no limit on the rows by itself
         for a, b in cut:
             text = text[:a] + " " * (b - a) + text[b:]
@@ -748,12 +687,12 @@ def _about(part: str, lines: list[Line], gone: set[int] | None, f: Frame, ends: 
     return False
 
 
-def _outside(request: str) -> str:
-    """The message without what it wants taken out."""
+def _outside(plan: Any) -> str:
+    """The request without what it wants taken out."""
     from audit_agent.genesis import when
-    text = when.plain(request)
-    for p in phrases(text, True):
-        text = text[:p.at] + " " * len(p.text) + text[p.at + len(p.text):]
+    text = when.plain(plan.request)
+    for entry in plan.removed.values():
+        text = text.replace(str(entry.get("text") or "\0"), " ", 1)
     return text
 
 
@@ -762,7 +701,7 @@ def _of_the_removed(sheet: Any, plan: Any, lines: list[Line], gone: set[int], f:
     from audit_agent.genesis import rules
     if len(plan.sheets) < 2 or not sheet.only or not gone or not set(rules.rows_met(sheet.only, f, ends, "") or range(len(f.df))) <= gone:
         return False
-    said = _outside(plan.request)
+    said = _outside(plan)
     return any(_names(said, str(v)) if isinstance(v, str) else re.search(rf"(?<!\d){v:g}(?!\d)", said.replace(",", "")) for line in lines for t in line for v in t.of)
 
 
@@ -804,17 +743,17 @@ def answered(plan: Any, wish: str) -> bool:
     return bool(mine) and {w for w in wording.split(wish) if w not in planner._LITTLE} <= mine
 
 
-_BACK = _told("only, just, sirf, keval, केवल, सिर्फ, instead, put back, add back, bring back, include again, add again, show again, back, wapas, vapas, phir se, dobara, वापस, फिर से, दोबारा, include, shamil, शामिल, bhi, भी, also")
-
-
 def follow(before: dict[str, Any], message: str) -> tuple[dict[str, Any], list[str]]:
     """What stays taken out after a follow-up, and the conditions that go because the message wants the rows back ("add Kiran again")."""
-    said = _outside(message)
+    from audit_agent.genesis import when
+    said = " . ".join(s.words for s in intent.said(when.plain(message), True) if s.stands == intent.IN)
     words = wording.split(said)
-    if not any(_longest(words, n, _BACK) for n in range(len(words))):
+    if not words:
         return dict(before), []
     stays, undone = {}, []
     for k, entry in before.items():
+        if entry.get("only"):                              # "show only them" was a limit; the message that names rows to be shown may widen it, so it stands in the plan like any other
+            continue
         tests = [Test(c, sign, tuple(of)) for lines in entry.get("tables", {}).values() for line in lines for c, sign, of in line]
         if tests and any(t.sign == "in" and any(_names(said, str(v)) or set(wording.split(str(v))) & set(words) - _ROWS - _OWN for v in t.of) for t in tests):
             undone += [t._with(_FLIP[t.sign]) for t in tests]
@@ -840,6 +779,9 @@ def kept(made: Any, plan: Any, ends: Any, frames: Sequence[Frame] = ()) -> list[
             n = entry.get("count")
             out.append(f"“{words}”: {f'{n} rows of your file stand there more than once' if n else 'rows that stand there more than once'} are still in “{sheet.name}”. The file does not show which of them is the true one, so please tell me which to take out")
             continue
+        if entry.get("why") == "open":
+            out.append(f"“{words}”: this can mean that these rows are to go, or that only they are wanted. Nothing was taken out of “{sheet.name}” for it. Which of the two do you mean?")
+            continue
         if entry.get("why"):
             out.append(f"“{words}”: I could not tell which rows are meant, so they were not taken out of “{sheet.name}”")
             continue
@@ -856,6 +798,24 @@ def kept(made: Any, plan: Any, ends: Any, frames: Sequence[Frame] = ()) -> list[
         if entry.get("doubt"):
             out.append(f"“{words}”: {entry['doubt']}. Please confirm that these are the rows you mean")
         out += _left_in(made, words, lines, gone, f, ends, {x for e in plan.removed.values() for line in _lines(e, f) for t in line for x in t.opposite(f)})
+    return list(dict.fromkeys(out))
+
+
+def not_shown(tables: Sequence[Any], text: str, frames: Sequence[Frame], ends: Any, later: bool = False) -> list[str]:
+    """Rows a message wants to see that the file has and no finished table holds ("show the ferries as well", and no ferry is there)."""
+    from audit_agent.genesis import recount, when
+    out = []
+    for s in intent.said(when.plain(text), later or None):
+        if s.stands != intent.IN:
+            continue
+        for f in frames:
+            held = [m for m in tables if m.table is not None and len(m.table) and (m.main.name if m.main is not None else "") == f.name]
+            one = _item(s.words, 0, f, _values(f), ends, ())
+            if not held or not one.tests or not (wanted := rows([one.tests], f, ends)):
+                continue                                   # words nothing explains can only make them fewer
+            behind = [recount.behind(m, f, ends) for m in held]
+            if all(behind) and not wanted & {n for of in behind for line in of for n in line}:
+                out.append(f"“{s.words}”: your file has {len(wanted)} such rows ({_told_as([one.tests])}), and none of them is in the table")
     return list(dict.fromkeys(out))
 
 
@@ -921,6 +881,8 @@ def outside(frames: Iterable[Frame], request: str, ends: Any) -> list[str]:
     from audit_agent.genesis import when
     out = []
     held = [f for f in frames if not f.hidden]
+    for s in unsure(when.plain(request), held, ends):
+        out.append(f"“{s.words}”: this can mean that these rows are to go, or that only they are wanted. Every row was looked at, also these. Which of the two do you mean?")
     for p in phrases(when.plain(request)):
         for f in held:
             got = read(p, f, ends)

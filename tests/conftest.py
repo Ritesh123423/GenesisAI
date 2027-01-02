@@ -1,10 +1,18 @@
 """What a test needs, and a record of what really happened to it.
 
+Whether a message wants rows shown or taken out is read by the local model (genesis/intent.py). The tests hold its real answers in
+readings.json, so that they run everywhere. A message that is not in there fails its test. To ask the model for the missing ones:
+
+    GENESIS_RECORD=1 python -m pytest tests/test_taken_out.py
+
+After a change of the question put to the model the whole file is made anew: delete it and record with every test.
+
 ``@pytest.mark.needs("model")`` says a test cannot run without something. Where that is missing the test is Blocked,
 with the reason, and never counted as passed. With CHECK_RESULTS set, every outcome is written there for the daily report."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import socket
@@ -17,6 +25,38 @@ os.environ["GENESIS_FIRM_FILE"] = str(Path(__file__).parent / "no-firm.json")   
 os.environ["GENESIS_PLANNER"] = "0"   # no test reaches the real model by itself; the tests of the planner switch it on with a scripted one
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+try:
+    from audit_agent.genesis import intent  # noqa: E402
+except ModuleNotFoundError:                                # this file is also tried out in a folder of its own, without the program
+    intent = None
+
+READINGS = Path(__file__).parent / "readings.json"
+asks_the_model = intent._ask if intent else None                               # the real way, for the test that compares the recorded answers with the model
+
+
+def _recorded(text: str, gateway: object, engagement_id: str, later: bool) -> tuple[dict, list[dict]]:
+    key = ("later: " if later else "") + text
+    held = json.loads(READINGS.read_text(encoding="utf-8")) if READINGS.exists() else {}
+    if key not in held:
+        if not os.environ.get("GENESIS_RECORD"):
+            print(f"no recorded reading of {key!r}; see tests/conftest.py", file=sys.stderr)      # the server of a chat test swallows the error
+            raise AssertionError(f"no recorded reading of {key!r}; see tests/conftest.py")
+        from audit_agent.genesis.gateway import Gateway
+        found = asks_the_model(text, Gateway(), "", later)
+        if found is None:
+            raise AssertionError("the local model could not be asked")
+        answer = [[one["entries"], one["in_list"], {k: round(v, 3) for k, v in how.items()}] for one, how in zip(found[0].get("said") or [], found[1], strict=True)]
+        with open(READINGS.with_suffix(".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = json.loads(READINGS.read_text(encoding="utf-8")) if READINGS.exists() else {}
+            held[key] = answer
+            READINGS.write_text("{\n" + ",\n".join(f"{json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}" for k, v in sorted(held.items())) + "\n}\n", encoding="utf-8")
+    return {"said": [{"entries": e, "in_list": s} for e, s, _ in held[key]]}, [how for _, _, how in held[key]]
+
+
+if intent:
+    intent._ask = _recorded
 ORDER = ("Passed", "Blocked", "Failed")
 _seen: dict[str, dict] = {}
 

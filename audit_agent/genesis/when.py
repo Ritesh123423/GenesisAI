@@ -254,12 +254,31 @@ def _up_to_break(tokens: list[str], back: bool = False) -> list[str]:
     return tokens if not cut else tokens[cut[-1] + 1:] if back else tokens[:cut[0]]
 
 
+def _of_an_amount(text: str, at: int, to: int) -> bool:
+    """Whether a word for an amount stands beside a stretch of a text: "quarter total", "sum of Q2". That is a figure and no day."""
+    from audit_agent.genesis import rules
+    from audit_agent.workpapers import corrections
+
+    def beside(words: list[str]) -> str:                   # the next word that is not one of the small ones between them
+        return next((w for w in words if (w,) not in _IN_FRONT and (w,) not in _BEHIND and w not in _WORDS_OF_TIME), "")
+    near = [beside(_up_to_break(_tokens(text[:at]), back=True)[::-1]), beside(_up_to_break(_tokens("." if "," in text[at:to] else text[to:])))]
+    return any(w and rules._MONEY.fullmatch(corrections.in_english(w)) for w in near)
+
+
+def loosely(text: str) -> str:
+    """Words for a time nobody can put a day to ("last month", "Q2" without a year); empty when there are none, or when they belong to an amount."""
+    text = plain(text)
+    found = [m.span() for m in _LOOSE.finditer(text)] + [(p.at, p.to) for p in points(text) if p.what == "quarter" and not p.dated]
+    return next((text[a:b] for a, b in sorted(found) if not _of_an_amount(text, a, b)), "")
+
+
 def read(request: str, ends: Any = None) -> list[Span]:
-    """Every stretch of days in a message. ``ends``: the end of the period, for a month nobody gave a year."""
+    """Every stretch of days in a message. ``ends``: the end of the period, for a month nobody gave a year. A quarter without a year is a day
+    only when a word says so ("before Q3", "in the second quarter"); beside "total" or "sum" it is an amount."""
     text = plain(request)
     near = ends if isinstance(ends, date) or ends is None else pd.Timestamp(ends).date()
     near = near.date() if isinstance(near, pd.Timestamp) else near
-    found = points(text, near)
+    found = [p for p in points(text, near) if p.dated or p.what != "quarter" or not _of_an_amount(text, p.at, p.to)]
     out: list[Span] = []
     n = 0
     while n < len(found):
@@ -276,6 +295,9 @@ def read(request: str, ends: Any = None) -> list[Span]:
             tail = _said_behind(behind)
             sign = "in" if between or joined[0] in ("se", "से") or said in (*_LIMITS, "in") or tail[0] == "in" else "named"
             told = (used if said not in ("ended", "day") else 0, tail[1] + (2 if _BETWEEN & set(behind[:3]) else 0))
+            if p.what == q.what == "quarter" and not p.dated and not q.dated and sign != "in":
+                n += 2                                     # "the difference from Q1 to Q2" names no year
+                continue
             if first <= q.last:
                 out.append(_span(text, p.at, q.to, front, behind, told, first, q.last, "limit" if sign == "in" else "named", "range"))
                 n += 2
@@ -301,7 +323,7 @@ def read(request: str, ends: Any = None) -> list[Span]:
             sign = "named"                                 # "April bills", "the bills of … and May"
         if p.what == "range":
             sign = "in" if sign not in ("", "named") else "named"
-        if p.what == "month" and not p.dated and not sign or p.what == "year" and p.first.month == 1 and not sign:
+        if p.what in ("month", "quarter") and not p.dated and (not sign or sign == "named" and p.what == "quarter") or p.what == "year" and p.first.month == 1 and not sign:
             n += 1                                         # "may" is a verb, 2025 a number
             continue
         if sign in ("", "named") and p.what == "day":
@@ -312,7 +334,7 @@ def read(request: str, ends: Any = None) -> list[Span]:
         since, until = {"<": (None, p.first - timedelta(days=1)), "<=": (None, p.last), "until": (None, p.last), ">": (p.last + timedelta(days=1), None), ">=": (p.first, None)}.get(sign, (p.first, p.last))
         out.append(_span(text, p.at, p.to, front, behind, (used, more), since, until, kind, p.what, (p.last if sign in (">", "<=", "until") else p.first,)))
         n += 1
-    gone = removal.places(text, [(s.at, s.to) for s in out])       # "remove the bills dated before 1 April": everything but these days
+    gone = removal.places(text, [(s.at, s.to) for s in out]) if out else {}       # "remove the bills dated before 1 April": everything but these days
     return [replace(s, words=gone[n], kind="limit", outside=True) if n in gone and s.kind != "day" and not s.outside else s for n, s in enumerate(out)]
 
 
@@ -557,10 +579,10 @@ def uses(sheet: Any, frames: Sequence[Frame], said: str | Sequence[str], ends: A
         beside = [x for x in out if x.how == "column" and x is not u and x.span.what == u.span.what]
         if u.how == "rows" and beside and any(b.span.last and u.span.first and b.span.last < u.span.first or u.span.last and b.span.first and u.span.last < b.span.first for b in beside):
             u.how, u.why = "open", f"the table has a column for “{beside[0].span.words}” and none for this"
-    if not spans and (loose := next((m for text in _texts(said) if (m := _LOOSE.search(plain(text)))), None)) is not None and of and columns_of_days(of[0], ends):
+    if not spans and (loose := next((m for text in _texts(said) if (m := loosely(text))), "")) and of and columns_of_days(of[0], ends):
         dates = columns_of_days(of[0], ends)
         if not days(sheet.only, near) and not any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", x, re.I) for k in dates for x in [sheet.only, *(c.rule for c in sheet.columns)]):
-            out.append(Use(Span(loose.group(), None, None, "named"), "open", dates[0], why=f"no row was picked by “{dates[0]}”"))
+            out.append(Use(Span(loose, None, None, "named"), "open", dates[0], why=f"no row was picked by “{dates[0]}”"))
     return out
 
 

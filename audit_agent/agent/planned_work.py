@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
-from audit_agent.genesis import amend, cash_class, checker, paper, planner, removal, runner, sandbox, when
+from audit_agent.genesis import amend, cash_class, checker, intent, paper, planner, removal, runner, sandbox, when
 from audit_agent.genesis.gateway import Gateway, GatewayError
 from audit_agent.workpapers import asked, corrections
 
@@ -97,12 +97,21 @@ def days_left_out(prepared: Any) -> list[str]:
     """The days a message limits the work to ("after 31 March") and the rows it wants left out ("except Kiran") when the engine that answered looked at
     every row of the files and says nothing about them."""
     work = prepared.work
-    if work.days_held or work.exempt or not work.request or completion.wants_to_know(work.request) or not (any(s.kind == "limit" for s in when.read(work.request)) or removal.phrases(work.request)):
+    if work.days_held or work.exempt or not work.request or completion.wants_to_know(work.request) or not _attached(prepared):
         return []
     if all(Path(str(r["file"])).suffix.lower() in prepared.service.PROSE_EXTENSIONS for r in _attached(prepared)) or sources(prepared) is None:
         return []
-    frames, ends = list(prepared.evidence.frames.values()), planner.counted_to(prepared.evidence, work.request)[0]
-    return [*when.outside(frames, work.request, ends, periods=True), *removal.outside(frames, work.request, ends)]
+    frames = list(prepared.evidence.frames.values())
+    heard = intent.hear(when.plain(work.request), Gateway(), str(prepared.engagement_id)) if os.environ.get("GENESIS_PLANNER", "1") != "0" else None
+    ends = planner.counted_to(prepared.evidence, work.request)[0]
+    out = [*when.outside(frames, work.request, ends, periods=True), *removal.outside(frames, work.request, ends)]
+    if heard is None:                                      # nobody could read whether rows are to be left out: a name or a figure the check does not explain is said
+        rest = work.request
+        for topic in asked.parts(rest):
+            rest = topic.pattern.sub(lambda m: " " * len(m.group()), rest)
+        if words := removal.names_rows(rest, frames):
+            out.append(f"“{words}”: every row was looked at. Whether your message wants these rows left out, or only these, needs the local model, and it could not be asked")
+    return out
 
 
 def _folder(service: Any, prepared: Any, rows: list[dict[str, Any]] | None = None) -> Path:
@@ -122,7 +131,7 @@ def run(service: Any, prepared: Any, prompt: str, references: list[dict[str, Any
     from audit_agent.genesis.evidence import Evidence
 
     asked_before = prepared.session.pop("pending_request", None)
-    request = f"{asked_before['request']}. {prompt.strip()}" if asked_before else prompt.strip()
+    request, about = prompt.strip(), (asked_before or {}).get("asked") or {}
     folder = _folder(service, prepared)
 
     def log(message: str) -> None:
@@ -130,15 +139,29 @@ def run(service: Any, prepared: Any, prompt: str, references: list[dict[str, Any
     try:
         log("Reading your files…")
         evidence = prepared.evidence = Evidence(folder, quick=True)
-        plan, shown = planner.make(request, evidence, gateway=Gateway(), engagement_id=str(prepared.engagement_id), before=str(prepared.session.get("last_request") or ""), log=log)
+        if asked_before:
+            request = _with_the_answer(asked_before["request"], about, prompt.strip(), str(prepared.engagement_id))
+        plan, shown = planner.make(request, evidence, gateway=Gateway(), engagement_id=str(prepared.engagement_id), before=str(prepared.session.get("last_request") or ""), log=log,
+                                   may_ask=not asked_before or bool(about) and not about["options"])      # which rows, and then whether they are to go: two things, each asked once
     except (GatewayError, OSError, ValueError) as problem:
         logging.getLogger(__name__).warning("No plan could be made: %s", problem)
         shutil.rmtree(folder, ignore_errors=True)
         return False
     try:
-        return _carry_out(service, prepared, prompt, request, references, stream, plan, shown, evidence, bool(asked_before))
+        return _carry_out(service, prepared, prompt, request, references, stream, plan, shown, evidence, bool(asked_before) and not plan.asked)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def _with_the_answer(request: str, about: dict[str, Any], said: str, engagement_id: str) -> str:
+    """The request a question was about, with the answer to it."""
+    if about.get("options"):                               # are these rows to go, or are only they wanted?
+        text, gateway = when.plain(request), Gateway()
+        if intent.hear(text, gateway, engagement_id) is not None and removal.answer(text, about["words"], said, gateway, engagement_id):
+            return request
+    elif about and about["words"] in request and len(said.split()) < 12:
+        return request.replace(about["words"], said.rstrip(" ."), 1)      # "remove them" and "the cash ones"
+    return f"{request}. {said}"
 
 
 def _carry_out(service: Any, prepared: Any, prompt: str, request: str, references: list[dict[str, Any]], stream: Any, plan: planner.Plan, shown: list[Any], evidence: Any, answered: bool) -> bool:
@@ -151,10 +174,10 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         if answered:       # one question is enough; the other engines try the request as it stands
             return False
         plan.question = plan.question.strip() or "I could not tell what to do with that. What should I make or change, and in which of your files or workbooks?"
-        prepared.session["pending_request"] = {"request": request, "question": plan.question}
+        prepared.session["pending_request"] = {"request": request, "question": plan.question, **({"asked": plan.asked} if plan.asked else {})}
         prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
         prepared.work.exempt = True
-        service._finish_assistant_turn(prepared, plan.question, "NEEDS_INPUT", references, stream, extra={"clarification": {"question": plan.question, "options": [], "field": "request"}})
+        service._finish_assistant_turn(prepared, plan.question, "NEEDS_INPUT", references, stream, extra={"clarification": {"question": plan.question, "options": plan.asked.get("options") or [], "field": "request"}})
         return True
     stream.publish("tool_result", {"step": 1, "ok": True, "tool": "plan_request", "preview": {
         "understood": plan.wants, "checks": plan.procedures, "sheets": [{"name": s.name, "columns": [c.name for c in s.columns]} for s in plan.sheets], "looks": len(plan.looks)}})
@@ -163,6 +186,7 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
     said = len(prepared.agent.messages)
     texts: list[str] = []
     missing: list[str] = []
+    checked: list[str] = []
     files: list[dict[str, Any]] = []
     extra: dict[str, Any] = {}
     for name in plan.procedures:
@@ -193,6 +217,7 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         texts.append(text)
         files += made
         missing += left
+        checked = left
     missing += [f"{line}: this could not be carried out" for line in prepared.looked[1] if line not in prepared.looked[0]]
     if plan.charts and sum(proof.charts for proof in prepared.proofs) < len(plan.charts):
         missing += [f"“{chart.words}”: the chart is not in the workbook" for chart in plan.charts]
@@ -211,6 +236,7 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
     prepared.work.did_all("carried out from the plan")
     prepared.work.days_held = True                        # each table and each check has said what it did with them
     prepared.work.faults = list(dict.fromkeys(missing))
+    prepared.work.checked = checked
     status = extra.pop("status", "COMPLETED")
     service._finish_assistant_turn(prepared, "\n\n".join(t for t in texts if t), status, references, stream, extra={**extra, "artifacts": files})
     return True
@@ -300,6 +326,7 @@ def _sheets(service: Any, prepared: Any, plan: planner.Plan, shown: list[Any], e
         return "No workbook was made.", [], missing
     missing += paper.verify(book)
     missing += [line for one in made for line in checker.refused(one, plan, ends, shown, book.ties)]
+    missing += removal.not_shown(made, request, shown, ends)
     stream.publish("tool_result", {"step": 2, "ok": True, "tool": "make_workpaper", "preview": {"sheets": [p.sheet for _, p in book.placed], "tries": sum(m.tries for m in made), "open": len(missing)}})
     title = plan.sheets[0].name if len(plan.sheets) == 1 else plan.wants or plan.sheets[0].name
     state = amend.remembered(plan, made, book, request=request, evidence=prepared.turn_evidence_ids, ends=ends, client=client, period=period)

@@ -13,7 +13,7 @@ sys.path[:0] = [str(Path(__file__).parent)]
 from test_checks_and_status import book  # noqa: E402
 from test_planner import Scripted, ask, column, files, plan, sheet  # noqa: E402
 
-from audit_agent.genesis import checker, groups, planner, removal, rules, runner, when, wording  # noqa: E402
+from audit_agent.genesis import checker, groups, intent, planner, removal, rules, runner, when, wording  # noqa: E402
 from audit_agent.genesis.evidence import Evidence  # noqa: E402
 from audit_agent.genesis.planner import Ask  # noqa: E402
 
@@ -38,6 +38,7 @@ class OnMadeUpFiles(unittest.TestCase):
     def gone(self, text, later=False, of=None):
         """The rows a sentence takes out, counted from 1; None when it speaks of no rows."""
         f, out = of or self.gift, set()
+        intent.hear(when.plain(text), None, later=later)
         found = [r for p in removal.phrases(when.plain(text), later) if (r := removal.read(p, f, END)) is not None]
         for r in found:
             self.assertEqual(r.why, "", text)
@@ -265,6 +266,7 @@ class ASplitStartsFromAllRows(OnMadeUpFiles):
 
 class ReadyMadeChecksSayWhatTheyDidNotLeaveOut(OnMadeUpFiles):
     def test_a_check_of_the_whole_file(self):
+        intent.hear("check these receipts except the cash ones", None)
         self.assertIn("also the 3 where Mode is Cash", " ".join(removal.outside([self.gift], "check these receipts except the cash ones", END)))
         self.assertEqual(removal.outside([self.gift], "check these receipts", END), [])
 

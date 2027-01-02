@@ -43,6 +43,7 @@ class Work:
     known: str = ""                                           # words for what the engine did beyond the known pieces
     vouched: str = ""                                         # which engine stands behind the reply; empty means nobody does
     exempt: bool = False                                      # greetings, help, saved lessons: nothing was asked to be done
+    checked: list[str] = field(default_factory=list)          # the faults a check of the finished tables found: it finds them again, or not, when they are made anew
     days_held: bool = False                                   # the engine has held its rows against the days the message names ("after 31 March")
 
     def did(self, pieces: Iterable[str], how: str = "") -> None:
@@ -118,3 +119,74 @@ def settle(payload: dict[str, Any], work: Work, files: bool = False) -> dict[str
         content = ("**Not done yet:**" if nothing else "**Not finished. Still missing:**") + "\n" + \
             "\n".join(f"- {line[0].upper()}{line[1:]}" for line in shown) + ("\n\n" + content if content else "")
     return {**payload, "status": "PARTIAL", "content": content, "missing": left or _from_payload(payload)}
+
+
+# ------------------------------------------------------------------------------------ what stays open from one message to the next
+_HELD, _EARLIER, _MOST_HELD = "open_points", "open_points_before", 20
+_FROM_BEFORE = "still open from before: "
+
+
+def _means(text: str) -> set[str]:
+    from audit_agent.genesis import checker, wording
+    return {checker._stem(w) for w in wording.split(text) if len(w) > 2}
+
+
+def _spoken_of(point: str, prompt: str) -> bool:
+    """Whether a message takes an open point up: it holds most of the words the point quotes, or of the point itself."""
+    quoted = " ".join(re.findall(r"“([^”]+)”", point)) or point
+    words = _means(quoted)
+    return bool(words) and 2 * len(words & _means(prompt)) > len(words)
+
+
+def carry(session: dict[str, Any], work: Work, prompt: str, about: str = "", again: bool = False) -> list[str]:
+    """Puts what earlier replies left open into the work of this turn, before its status is settled; gives the points that belong to other work.
+
+    ``about``: the workbook this turn is about. ``again``: its tables were made and checked anew, so what was wrong with them has just been
+    looked for once more. A point is resolved by that, by a message that takes it up and is carried out, or by the user letting it go."""
+    from audit_agent.workpapers import corrections
+    held = list(session.get(_HELD) or [])
+    if not held:
+        return []
+    if corrections.let_go(prompt):
+        session[_HELD] = []
+        return []
+    yes = corrections.chosen(prompt, ("yes", "no")) == 0
+    stays = []
+    for point in held:
+        text = point["text"]
+        still = any(text in fault or fault in text for fault in work.faults)
+        mine = bool(about) and point["about"] == about
+        if still or mine and again and point.get("checked") or _spoken_of(text, prompt) and not work.exempt and not work.faults or yes and text.endswith("?"):
+            continue                                       # said again by this turn itself, or resolved
+        stays.append(point)
+    session[_HELD] = stays
+    if about:
+        work.faults += [_FROM_BEFORE + p["text"] for p in stays if p["about"] == about]
+    return [] if work.exempt else [p["text"] for p in stays if not about or p["about"] != about]
+
+
+def keep(session: dict[str, Any], payload: dict[str, Any], work: Work, about: str = "") -> None:
+    """Keeps the open points of a reply with the conversation."""
+    left = payload.get("missing") if payload.get("status") == "PARTIAL" else work.faults if payload.get("status") == "NEEDS_INPUT" else []
+    held = list(session.get(_HELD) or [])
+    told = {p["text"] for p in held}
+    held += [{"text": line, "about": about, "checked": line in work.checked} for line in dict.fromkeys(left or []) if not line.startswith(_FROM_BEFORE) and line not in told]
+    session[_HELD] = held[-_MOST_HELD:]
+
+
+def changed(session: dict[str, Any]) -> None:
+    """A workbook is about to change: what is open now is what will be open again after an "undo"."""
+    session[_EARLIER] = [*(session.get(_EARLIER) or []), list(session.get(_HELD) or [])][-10:]
+
+
+def undone(session: dict[str, Any]) -> None:
+    earlier = list(session.get(_EARLIER) or [])
+    if earlier:
+        session[_HELD], session[_EARLIER] = earlier[-1], earlier[:-1]
+
+
+def with_others(payload: dict[str, Any], others: list[str]) -> dict[str, Any]:
+    """The reply to new work with what an earlier message still leaves open. The status is that of the new work."""
+    if not others or payload.get("status") not in _CLAIMS:
+        return payload
+    return {**payload, "content": f"{payload.get('content') or ''}\n\n**Still open from your earlier messages:**\n" + "\n".join(f"- {line}" for line in others[:5]) + (f"\n- and {len(others) - 5} more" if len(others) > 5 else "")}

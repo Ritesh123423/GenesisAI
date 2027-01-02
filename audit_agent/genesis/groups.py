@@ -155,7 +155,7 @@ def _grouped_by(sheet: Any, f: Frame) -> list[str]:
 def _spoken(plan: Any, values: Any) -> list[str]:
     """The names of a column the message speaks of, without those it wants taken out."""
     from audit_agent.genesis import removal
-    said = removal._outside(plan.request)
+    said = removal._outside(plan)
     return [v for v in dict.fromkeys(values) if len(v) > 2 and re.search(rf"(?<!\w){re.escape(v)}(?!\w)", said, re.I)]
 
 

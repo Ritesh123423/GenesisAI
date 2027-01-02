@@ -79,3 +79,6 @@ node_modules/
 # The texts of the sealed requests stay on this computer; the repository holds their SHA-256
 /benchmark/sealed_requests.local.md
 /benchmark/sealed_requests_2.local.md
+
+# Written while the readings of the tests are recorded
+/tests/readings.lock

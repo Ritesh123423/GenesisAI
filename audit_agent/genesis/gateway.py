@@ -466,13 +466,16 @@ class OllamaProvider(Provider):
             body["format"] = options.get("schema") or "json"
         if model.startswith("qwen3"):
             body["think"] = False
+        if options.get("chances"):                       # how sure the model is of each word
+            body |= {"logprobs": True, "top_logprobs": 8}
         where = self.base_url
         with _one:
             data = _post(f"{where}/api/chat", _ready(body, where), {}, timeout)
         text = (data.get("message") or {}).get("content")
         if not isinstance(text, str):
             raise GatewayError("empty_reply")
-        return text, {"prompt_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count"), **({"ended": data["done_reason"]} if data.get("done_reason") else {})}
+        return text, {"prompt_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count"), **({"ended": data["done_reason"]} if data.get("done_reason") else {}),
+                      **({"chances": data["logprobs"]} if options.get("chances") and data.get("logprobs") else {})}
 
 
 class OpenAICompatibleProvider(Provider):
@@ -629,6 +632,7 @@ class Reply:
     model: str
     seconds: float
     usage: dict[str, Any]
+    chances: list[dict[str, Any]] = field(default_factory=list)      # the words of the answer with the chances of the others, when the call asks for them
 
 
 class Gateway:
@@ -716,6 +720,7 @@ class Gateway:
                 try:
                     text, usage = provider.chat(model["model"], call.messages if provider.local else outgoing(call),
                                                 timeout=call.timeout, json_mode=bool(call.json_keys), options=call.options)
+                    chances = usage.pop("chances", [])   # words of the answer: never into the record of calls
                     data = None
                     if call.json_keys:
                         data = parse_json(text)
@@ -724,7 +729,7 @@ class Gateway:
                             raise GatewayError(f"structured reply missing {missing}")
                     seconds = time.monotonic() - start
                     self._log(provider, model["model"], call, seconds, "ok", usage)
-                    return Reply(text, data, provider.name, model["model"], seconds, usage)
+                    return Reply(text, data, provider.name, model["model"], seconds, usage, chances)
                 except NotPermitted as exc:  # asking again changes nothing
                     self._log(provider, model["model"], call, 0.0, "not_permitted", {})
                     errors.append(str(exc))

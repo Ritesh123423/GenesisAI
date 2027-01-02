@@ -541,7 +541,7 @@ def _same(text: str) -> str:
 
 
 def double_payments(t: Table, data: Inputs) -> Procedure | None:
-    """The same bill paid more than once, by its reference; and without references, the same amount to the same party within 45 days."""
+    """The same bill paid more than once, by its reference; and the same amount paid to the same party more than once, whatever the bills are called."""
     book = _Book(t)
     pays = book.double_entry or book.cash_book or book.payment_list or book.bank_book
     if not book.date or not (pays or book.bill and book.party and book.bill_list):
@@ -564,7 +564,7 @@ def double_payments(t: Table, data: Inputs) -> Procedure | None:
                 billed[key] += credit
                 if any((num(x[book.debit]) or 0) > 0 and _BANK.search(_text(x, book.account)) for x in book.voucher_of(r)):
                     returned.add(key)   # the money came back: a returned cheque or a refund
-    rows, findings, extra_paid = [], [], 0.0
+    rows, findings, extra_paid, told = [], [], 0.0, set()
     for key, group in by_bill.items():
         if len(group) < 2 or key in returned or len({(p["voucher"], p["date"], p["cheque"]) for p in group}) < 2:
             continue
@@ -576,28 +576,33 @@ def double_payments(t: Table, data: Inputs) -> Procedure | None:
             continue  # parts of one bill
         group.sort(key=lambda p: (p["date"] or dt.date.min, p["row"]["_row"]))
         extra_paid += over
+        told |= {p["row"]["_row"] for p in group}
         first = group[0]
         for p in group:
             rows.append(_row([p["reference"], p["party"] or _label(t, p["row"]), _day(p["date"]), p["voucher"], p["cheque"], p["amount"]], t, p["row"]))
         findings.append(f"Bill {first['reference']}" + (f" of {first['party']}" if first["party"] else "") + f" {was} {'twice' if len(group) == 2 else str(len(group)) + ' times'}: "
                         + " and again ".join(f"{_money(p['amount'])} on {book.where(p)}" for p in group) + f". {too_much}: {_money(over)}.")
     seen: dict[tuple[str, float], list[dict]] = defaultdict(list)
+    suppliers = {_same(_text(r, book.account)) for r in t.records if book.double_entry and (_figure(r, book.credit) or 0) > 0}      # an account of expenses is no party
     for p in paid:
-        if not p["reference"] and p["party"] and not re.search(r"salar|wages|rent|emi|interest|tax|gst|tds|bank|loan|electric", p["party"], re.I):
+        if p["party"] and (_same(p["party"]), _same(p["reference"])) not in returned and (not book.double_entry or _same(p["party"]) in suppliers) and not re.search(r"salar|wages|rent|emi|interest|tax|gst|tds|bank|loan|electric", p["party"], re.I):
             seen[(_same(p["party"]), round(p["amount"], 2))].append(p)
     for group in seen.values():
-        group.sort(key=lambda p: p["date"] or dt.date.min)
-        for a, b in zip(group, group[1:]):
-            if a["date"] and b["date"] and (b["date"] - a["date"]).days <= 45 and a["amount"] >= 1000 and not book.double_entry:
-                findings.append(f"Possible: {_money(a['amount'])} to {a['party']} on {book.where(a)} and again on {book.where(b)}; no bill number is given, so see the bills.")
-                rows += [_row(["no bill number", p["party"], _day(p["date"]), p["voucher"], p["cheque"], p["amount"]], t, p["row"]) for p in (a, b)]
+        if len(group) < 2 or len([p for p in group if p["row"]["_row"] not in told]) == 0 or len({(p["voucher"], p["date"], p["cheque"], p["reference"]) for p in group}) < 2:
+            continue
+        group.sort(key=lambda p: (p["date"] or dt.date.min, p["row"]["_row"]))
+        bills = list(dict.fromkeys(p["reference"] or "none" for p in group))
+        shown = group if len(group) < 5 else [group[0], group[-1]]
+        findings.append(f"Possible: {_money(group[0]['amount'])} {'to' if pays else 'of'} {group[0]['party']} " + (" and again ".join(f"on {book.where(p)}" for p in shown) if shown is group else f"{len(group)} times, from {book.where(shown[0])} to {book.where(shown[1])}")
+                        + "; " + ("no bill number is given" if bills == ["none"] else f"the bill numbers are {', '.join(bills[:6])}" + (" …" if len(bills) > 6 else "")) + ", so see the bills.")
+        rows += [_row([p["reference"] or "no bill number", p["party"], _day(p["date"]), p["voucher"], p["cheque"], p["amount"]], t, p["row"]) for p in group if p["row"]["_row"] not in told]
     if extra_paid:
         findings.append(f"In total {_money(extra_paid)} {was} more than once.")
     referenced = sum(bool(p["reference"]) for p in paid)
     return Procedure("payments", f"Bills {'paid' if pays else 'entered'} more than once: {_name(t)}", t.name, ["Bill", "Paid to", "Date", "Voucher", "Cheque / reference", "Amount"], rows, findings,
                      {"payments": len(paid), "paid_twice": extra_paid}, [6], covers=("paid_twice",), only_if_asked=True,
-                     clear=f"No bill {was} more than once among the {len(paid)} {'payments' if pays else 'bills'}.",
-                     basis=f"{len(paid)} {'payments' if pays else 'bills'} compared, {referenced} of them by bill number. Part payments of one bill and returned payments are not counted.")
+                     clear=f"No bill {was} more than once among the {len(paid)} {'payments' if pays else 'bills'}, and no amount stands there twice for the same party.",
+                     basis=f"{len(paid)} {'payments' if pays else 'bills'} compared by party and amount, {referenced} of them by bill number too. Part payments of one bill and returned payments are not counted.")
 
 
 CASH_LIMIT, CARRIER_LIMIT = 10000.0, 35000.0

@@ -310,8 +310,9 @@ class InTheChat(base.PhaseAServer):
                                 names=("trips.xlsx",))
         self.assertEqual(len(model.calls), 2)
         self.assertEqual(model.calls[1].schema["properties"]["procedures"]["maxItems"], 0)
-        self.assertEqual(final["status"], "COMPLETED", final["content"])
+        self.assertEqual(final["status"], "PARTIAL", final["content"])      # an empty list is never Completed: the user is asked whether it can be so
         self.assertIn("nothing found", final["content"])
+        self.assertIn("did you mean other rows?", final["content"])
 
     def test_a_check_the_files_cannot_feed_is_not_called_done(self):
         final, _ = self.say("ghisawat ka hisaab dekho", plan(asks=[ask("ghisawat ka hisaab dekho")], procedures=["depreciation"]))
