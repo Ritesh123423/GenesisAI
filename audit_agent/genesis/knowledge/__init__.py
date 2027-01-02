@@ -23,13 +23,13 @@ from typing import Any
 
 from audit_agent.agent.knowledge import STOPWORDS, telling
 from audit_agent.agent.rag import bm25
+from audit_agent.genesis.amounts import figures
 
 CATALOGUE: dict[str, Any] = json.loads((Path(__file__).parent.parent / "standards_catalogue.json").read_text(encoding="utf-8"))
 NO_SOURCE = "No source was found"
 _WEB = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _OFFICIAL = re.compile(r"^(?:https?://)?(?:[\w-]+\.)*(?:gov\.in|nic\.in|gov\.np|icai\.org|ifrs\.org|rbi\.org\.in)(?:[/:]|$)", re.I)
 _PROVISION = re.compile(r"\b(?:sections?|sec\.?|u/s|rules?|regulations?|articles?)\s*(?:no\.?\s*)?\d|\b(?:notifications?|circulars?)\s*(?:no\.?\s*)?[\w.\s/()-]{0,20}?\d", re.I)
-_LAWMAKER = re.compile(r"\bAct\b|\bRules\b|\bRegulations\b|\bCode\b|\b(?:CBDT|CBIC|MCA|SEBI|RBI|ICAI|NFRA)\b|(?i:\bsections?\s*\d{2,3}[A-Z]{1,2}\b)")      # "rule 3 of our manual" is none
 
 
 @dataclass
@@ -52,10 +52,12 @@ class Note:
 
     @property
     def primary(self) -> bool:
-        """Whether the note says which Act, standard, rule, notification or circular it comes from. Without it, or with a page of somebody's
-        on the web, it is somebody's word: useful, but no proof."""
-        said = _WEB.sub(lambda m: m.group() if _OFFICIAL.search(m.group()) else " ", f"{self.source} | {self.text if self.authority == 'approved' else ''}")
-        return bool(named(said) or _PROVISION.search(said) and _LAWMAKER.search(said))
+        """Whether the source of the note is a standard or provision of the catalogue, or a provision on the site of a lawmaker. Only the source
+        is read: what a note says of itself in its text proves nothing, and a page of somebody's on the web is somebody's word."""
+        words = re.split(r"[\s|<>()\[\],;]+", self.source)
+        said = " ".join(w for w in words if not (_WEB.match(w) and not _OFFICIAL.search(w)))
+        held = {ref for ref in _catalogued() & set(named(said)) if not ref.startswith("section") or re.search(r"\bact\b", said, re.I)}      # "section 188 of our manual" is none
+        return bool(held or _PROVISION.search(said) and any("." in w and _OFFICIAL.search(w) for w in words))
 
     def shown(self) -> str:
         return f"- {self.title}{f' ({self.source})' if self.source else ''}: {self.text}"
@@ -194,11 +196,17 @@ def _accounting() -> tuple[Note, ...]:
 
 
 @lru_cache(maxsize=1)
+def _catalogued() -> frozenset[str]:
+    """Every standard and provision the catalogue holds, as ``named`` writes it."""
+    return frozenset(ref for n in (*_audit(), *_accounting()) for ref in n.called)
+
+
+@lru_cache(maxsize=1)
 def _audit() -> tuple[Note, ...]:
     book, order = CATALOGUE["audit"], json.loads((Path(__file__).parent / "caro_2020.json").read_text(encoding="utf-8"))
     says = {f"caro {number}": text for number, text in order["clauses"].items()}
     return tuple(Note(f"{e['reference']}: {e['title']}", says.get(e["called"], ""), "method" if e["called"] in says else "standard",
-                      order["source"] if e["called"] in says else f"{book['issuers'][e['body']]}; number and title only", f"{e['body']} {e['title']} {e['words']}",
+                      f"{e['reference'].rpartition(', ')[2]} of CARO 2020, {order['source']}" if e["called"] in says else f"{book['issuers'][e['body']]}; number and title only", f"{e['body']} {e['title']} {e['words']}",
                       book["jurisdiction"], called=(e["called"],)) for e in book["entries"])
 
 
@@ -310,32 +318,79 @@ def _statements(answer: str) -> list[tuple[int, int, str, str]]:
     return out
 
 
-def _says_so(text: str, above: str, note: set[str]) -> bool:
-    """Whether a note has at least two words in common with a statement. An item of one word ("- GST [1]") is read with the line above its list."""
+_LAW_OF = re.compile(r"\b([a-z]+)\)?,?\s*\(?((?:19|20)\d\d)\b(?!-)", re.I)                # "Companies Act, 2013", "CARO 2020": the year is part of a name
+_COUNTED_OFF = re.compile(r"\b(?:schedules?|chapters?|parts?)\s+([ivx]+)\b", re.I)       # "Schedule VII"
+_LETTER = r"\(([a-z]{1,2}|[ivx]+)\)"                                                  # "(h)" of section 43B(h)
+
+
+def _figures(text: str) -> dict[tuple[str, float | str], str]:
+    """Every figure of a text. What numbers a clause, a section or a schedule, in Roman letters or not, is a figure of its own kind, and so is "135(5)"."""
+    out = figures(text)
+    for _, m in [*_names(text), *(("", m) for m in (*_CARO.finditer(text), *_COUNTED_OFF.finditer(text)))]:
+        for w in re.findall(r"\d+|\b[ivx]+\b", m.group(1).casefold()):
+            if number := float(w) if w.isdigit() else float(_ROMAN.get(w, 0)):
+                out[("clause", number)] = m.group().strip()
+    return {**out, **{("code", f"{a}({b})".casefold()): f"{a}({b})" for a, b in re.findall(r"(\d+(?:-?[A-Z]{1,3})?)\s?\((\d{1,3})\)", text)}}
+
+
+@lru_cache(maxsize=1)
+def _laws() -> frozenset[tuple[str, str]]:
+    """The laws the catalogue names, each as the last word of its name and its year: ("act", "2013")."""
+    names = [*(e["reference"] for e in CATALOGUE["audit"]["entries"]), *CATALOGUE["audit"]["issuers"].values(), *(f["issuer"] for f in CATALOGUE["frameworks"].values())]
+    return frozenset((a.casefold(), b) for name in names for a, b in _LAW_OF.findall(name))
+
+
+def _not_given(text: str, above: str, note: Note) -> list[str]:
+    """The figures of a statement that the text of its note does not give, as the statement writes them: numbers, amounts, percentages, periods, and the
+    numbers of sections and clauses. The note's own number ("clause (vii) of CARO") and the year of a law in its name are names. Of the line above a
+    list all but a bare number counts: "the 3 points are:" counts the list."""
+    own = {*note.called, *named(f"{note.title} | {note.source}")}
+    laws = _laws() | {(a.casefold(), b) for a, b in _LAW_OF.findall(f"{note.title} {note.source} {note.text}")}
+
+    def bare(said: str) -> str:
+        said = re.sub(r"(?<=[ivx])\(", " (", re.sub(rf"(?m)^{_ITEM.pattern}|{_CITED}", " ", said), flags=re.I)
+        said = _LAW_OF.sub(lambda m: m.group(1) if (m.group(1).casefold(), m.group(2)) in laws else m.group(), said)
+        for kind, m in sorted([*_names(said), *(("caro", m) for m in _CARO.finditer(said))], key=lambda x: -x[1].start()):
+            numbers = [int(w) if w.isdigit() else _ROMAN.get(w, 0) for w in re.findall(r"\d+|\b[ivx]+\b", m.group(1).casefold())]
+            if all(f"{kind} {n}" in own for n in numbers):
+                said = f"{said[:m.start()]}{' ' * (m.end() - m.start())}{said[m.end():]}"
+        return said
+    says = bare(text)
+    wanted = {**{k: v for k, v in _figures(bare(above)).items() if k[0] != "number"}, **_figures(says)}
+    given = {*_figures(note.text), *(("letter", x) for x in re.findall(_LETTER, note.text))}
+    given |= {("clause", n) for kind, n in given if kind == "number"}
+    wanted.update({("letter", x): f"({x})" for x in re.findall(rf"(?<=[\dA-Z)]){_LETTER}", says)})
+    return list(dict.fromkeys(words for figure, words in wanted.items() if figure not in given and not (figure[0] == "number" and ("clause", figure[1]) in wanted)))
+
+
+def _says_so(text: str, above: str, terms: set[str], missing: list[str]) -> bool:
+    """Whether a note stands behind a statement: every figure of the statement is in the note, and at least two of its words are. An item of one word
+    ("- GST [1]") is read with the line above its list."""
     own = _terms(text)
-    return len(own & note) >= 2 or len(own) == 1 and own <= note and len(_terms(above) & note | own) >= 2
+    return not missing and (len(own & terms) >= 2 or len(own) == 1 and own <= terms and len(_terms(above) & terms | own) >= 2)
 
 
-def _weighed(answer: str, found: list[Note]) -> tuple[str, set[int], set[int], dict[int, set[int]]]:
+def _weighed(answer: str, found: list[Note]) -> tuple[str, set[int], set[int], dict[int, dict[int, list[str]]]]:
     """The answer with its numbers written in one way, the sources it merely cites, those whose content stands behind a statement, and by the
-    place of a run the numbers that do not belong there."""
+    place of a run the numbers that do not belong there, each with the figures its note does not give."""
     answer = _numbered(answer, len(found))
     marked, backing = set(), set()
-    wrong: dict[int, set[int]] = {}
+    wrong: dict[int, dict[int, list[str]]] = {}
     has = {i: _terms(n.text) for i, n in enumerate(found, 1) if n.text.strip()}
     code = [m.span() for m in _CODE.finditer(answer)]
     for start, end, text, above in _statements(answer):
         marks = [m for m in re.finditer(_CITED, answer[start:end]) if not any(a <= start + m.start() < b for a, b in code)]
         listed = re.match(rf"(?:{_ITEM.pattern})?\s*{_CITED}", text)        # a line of the model's own list of sources says nothing
         only_title = {i for i in has if listed and _terms(text) <= _terms(f"{found[i - 1].title} {found[i - 1].source}")}
-        for m in marks:
+        for n, m in enumerate(marks):                       # "six months [1] and ten per cent [2]": each source answers for its own part
+            part = text[marks[n - 1].end() if n else 0:m.start() if n + 1 < len(marks) else None]
             for i in map(int, re.findall(r"\d+", m.group())):
                 if i not in has or i in only_title:
                     marked.add(i)
-                elif _says_so(text, above, has[i]):
+                elif _says_so(text, above, has[i], missing := _not_given(part, above, found[i - 1])):
                     backing.add(i)
                 else:
-                    wrong.setdefault(start + m.start(), set()).add(i)
+                    wrong.setdefault(start + m.start(), {})[i] = missing
     return answer, marked, backing, wrong
 
 
@@ -344,9 +399,14 @@ def behind(answer: str, found: list[Note]) -> list[Note]:
     return [found[i - 1] for i in sorted(_weighed(answer, found)[2])]
 
 
+def refused(answer: str, found: list[Note]) -> list[Note]:
+    """The notes a statement of the answer cites although they do not say it. One of them is enough to make the answer doubtful."""
+    return [found[i - 1] for i in sorted({i for notes in _weighed(answer, found)[3].values() for i in notes})]
+
+
 def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
     """The answer with its sources written under it, whether it cites one of them, and whether the content of one stands behind it: a statement
-    with its number that has at least two words in common with the note. Neither the title of a standard nor its mere name does. Whatever the
+    with its number that has at least two words in common with the note and no figure the note does not give. Neither the title of a standard nor its mere name does. Whatever the
     model claims, a number that stands for no source is taken out, so is one whose note says nothing of the kind, and a standard named from
     memory is shown with its real title."""
     answer, marked, backing, wrong = _weighed(answer, found)
@@ -356,7 +416,10 @@ def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
         kept = [n for n in re.findall(r"\d+", m.group(2)) if int(n) not in wrong.get(m.start(2), ())]
         return f"{m.group(1)}[{', '.join(kept)}]" if kept else ""
     answer = re.sub(rf"([ \t]*)({_CITED})", lambda m: right(m) if m.start(2) in wrong else m.group(), answer)
-    refused = {i for numbers in wrong.values() for i in numbers}
+    refused: dict[int, list[str]] = {}
+    for notes in wrong.values():
+        for i, missing in notes.items():
+            refused[i] = list(dict.fromkeys([*refused.get(i, []), *missing]))
     cited = [i for i, n in enumerate(found, 1) if i in backing or i not in refused and (i in marked or set(n.called) & set(names))]
     line = {i: f"[{i}] {n.title}" + (f" ({n.source})" if n.source else "") for i, n in enumerate(found, 1)}
     known = {ref: n for n in (*_audit(), *_accounting()) for ref in n.called}
@@ -380,7 +443,7 @@ def sourced(answer: str, found: list[Note]) -> tuple[str, bool, bool]:
             "\n\nThis is the model's general knowledge, so check it before you rely on it."
     if refused:
         out += "\n\n**Cited but not supported** (a statement cited this note, but the note says nothing of the kind, so its number was taken out there)\n" + \
-            "\n".join(f"- {line[i].split('] ', 1)[1]}" for i in sorted(refused))
+            "\n".join(f"- {line[i].split('] ', 1)[1]}" + (f". Not in the note: {', '.join(f'“{w}”' for w in refused[i])}" if refused[i] else "") for i in sorted(refused))
     if others:
         out += "\n\nAlso named, with the real title so you can see whether it fits: " + "; ".join(dict.fromkeys(others)) + "."
     if unknown:

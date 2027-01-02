@@ -1,6 +1,7 @@
 """What the library knows about auditing, how it finds it, and that an answer without a file cites it or says that nothing was found."""
 
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -42,7 +43,8 @@ class Catalogue(unittest.TestCase):
         self.assertEqual({c for c, note in clauses.items() if note.text}, {f"caro {n}" for n in range(1, 22)})
         for n in range(1, 22):
             note = clauses[f"caro {n}"]
-            self.assertEqual((note.authority, note.source), ("method", "MCA notification S.O. 849(E), 25 Feb 2020"), n)
+            self.assertEqual(note.authority, "method", n)
+            self.assertRegex(note.source, r"^clause \([ivx]+\) of CARO 2020, MCA notification S\.O\. 849\(E\), 25 Feb 2020$", n)
             self.assertTrue(20 < len(note.text.split()) and len(note.text) <= 900, n)          # the model is shown 900 letters of a note
         for n, letters in {1: "abcde", 2: "ab", 3: "abcdef", 7: "ab", 9: "abcdef", 10: "ab", 11: "abc", 12: "abc", 14: "ab", 16: "abcd", 20: "ab"}.items():
             self.assertEqual("".join(x for x in "abcdefg" if f"({x})" in clauses[f"caro {n}"].text), letters, n)
@@ -177,7 +179,7 @@ class UnderTheAnswer(unittest.TestCase):
     def test_the_content_of_a_note_backs_an_answer_and_a_title_does_not(self):
         for answer, want in (("Undisputed statutory dues must be deposited regularly [1].", (True, True)), ("Arrears of undisputed dues are reported. [1] It is a duty.", (True, True)),
                              ("Clause (vii) of CARO asks whether statutory dues were deposited.", (True, False)), ("See clause (vii) of CARO.", (True, False)),          # named, but no statement carries its number
-                             ("The auditor reports [1]:\n\n- arrears of statutory dues\n- the forum of a dispute", (True, True)), ("It is more than Rs. 5 crore of dues in dispute at a forum [1].", (True, True)),
+                             ("The auditor reports [1]:\n\n- arrears of statutory dues\n- the forum of a dispute", (True, True)), ("It names, acc. to cl. (b), the dues in dispute and the forum [1].", (True, True)),
                              ("Ask the client.\n\nSources:\n[1] CARO 2020, paragraph 3, clause (vii): Statutory dues", (True, False)),          # the model's own list says nothing
                              ("Ask the client.\n\n1. [1] CARO 2020, paragraph 3, clause (vii): Statutory dues", (True, False))):
             text, *flags = knowledge.sourced(answer, self.dues)
@@ -221,6 +223,36 @@ class UnderTheAnswer(unittest.TestCase):
         self.assertNotIn("Not in the program's list", text)
         self.assertIn("SECTION 999", knowledge.sourced("The amount unspent under section 999 goes to the special account [1].", knowledge.passages("clause (xx) of CARO"))[0])
 
+    def test_every_figure_of_a_cited_statement_is_in_its_note(self):
+        dues, csr, stock = self.dues[0], knowledge.passages("clause (xx) of CARO")[0], knowledge.passages("clause (ii) of CARO")[0]
+        for note, good, wrong in (
+                (dues, "six months|6 months|a 6-month period|half a year|six (6) months|6 mahine", "one year|a year|12 months|six years|60 months|ek saal|a financial year|7 months"),
+                (stock, "10% or more|ten per cent or more|10 percent or more", "5% or more|ten or more|one per cent or more"),):
+            for words, want in [*((w, True) for w in good.split("|")), *((w, False) for w in wrong.split("|"))]:
+                said = f"Undisputed statutory dues in arrears for more than {words} are reported [1]." if note is dues else f"Discrepancies of {words} for a class of inventory are looked at [1]."
+                text, _, backed = knowledge.sourced(said, [note])
+                self.assertEqual((backed, self.refusal in text), (want, not want), said)
+        for said, want in (("Working capital limits above Rs. 5,00,00,000 from banks [1].", True), ("Working capital limits above 5 crore from banks [1].", True), ("Working capital limits above Rs 50 crore from banks [1].", False)):
+            self.assertEqual(knowledge.sourced(said, [stock])[2], want, said)
+        for said, want in (("The unspent amount goes to the special account, section 135(6) of the Companies Act, 2013 [1].", True), ("The unspent amount goes to a fund of Schedule VII [1].", True), ("Clause (xx) of CARO 2020 asks about the unspent amount and the fund [1].", True),
+                           ("The unspent amount goes to the special account, section 136 [1].", False), ("The unspent amount goes to the special account, section 135(7) [1].", False), ("The unspent amount goes to a fund of Schedule III [1].", False),
+                           ("Clause (xix) of CARO 2020 asks about the unspent amount and the fund [1].", False), ("The unspent amount of 7 projects goes to the special account [1].", False), ("The unspent amount goes to a fund under the Companies Act, 1956 [1].", False)):
+            self.assertEqual(knowledge.sourced(said, [csr])[2], want, said)
+
+    def test_the_figure_that_is_not_in_the_note_is_named(self):
+        text, *_ = knowledge.sourced("Undisputed statutory dues in arrears for more than one year are reported [1].", self.dues)
+        self.assertIn("Not in the note: “one year”", text.split(self.refusal)[1])
+        self.assertIn("more than one year are reported.", text)                          # the statement stays, without its number
+
+    def test_a_list_and_two_sources_in_one_sentence(self):
+        csr = knowledge.passages("clause (xx) of CARO")[0]
+        for said, refused in (("The Order asks for [1]:\n1. undisputed statutory dues over six months\n2. disputed dues and the forum", []), ("The Order asks for [1]:\n1. undisputed statutory dues over one year\n2. disputed dues and the forum", ["clause (vii)"]),
+                              ("In arrears for more than one year:\n- undisputed statutory dues [1]", ["clause (vii)"]), ("There are 2 points:\n- undisputed statutory dues [1]", []),
+                              ("Undisputed statutory dues over six months are reported [1] and the unspent amount goes to a fund under section 135(5) [2].", []),
+                              ("Undisputed statutory dues over six months are reported [1] and the unspent amount goes to a fund under section 145(5) [2].", ["clause (xx)"]),
+                              ("Undisputed statutory dues are reported [1] when older than one year.", ["clause (vii)"])):
+            self.assertEqual([n.title.rpartition(", ")[2].partition(":")[0] for n in knowledge.refused(said, [self.dues[0], csr])], refused, said)
+
     def test_what_is_no_source_number_stays(self):
         for answer in ("Write `rows[0]` for the first.", "```\nprint(rows[7])\n```", "The limit is [2,500] rupees.", "- [ ] ask the bank", "It is due in (7) days."):
             self.assertTrue(knowledge.sourced(answer, self.found)[0].startswith(answer), answer)
@@ -231,8 +263,13 @@ class APrimarySource(unittest.TestCase):
 
     def test_what_names_the_law_is_primary_and_what_does_not_is_not(self):
         for source, text, authority, primary in (
-                ("Ind AS 37; AS 29 under Indian GAAP", "x", "method", True), ("Income-tax Act 1961, section 194A(3)", "x", "approved", True), ("CBDT notification No. 61/2019", "x", "approved", True),
-                ("MCA notification S.O. 849(E), 25 Feb 2020", "x", "method", True), ("", "Under section 40A(3) of the Income-tax Act a cash payment above the limit is disallowed.", "approved", True),
+                ("Ind AS 37; AS 29 under Indian GAAP", "x", "method", True), ("SA 230", "x", "approved", True), ("Companies Act, 2013, section 188", "x", "approved", True), ("clause (vii) of CARO 2020", "x", "method", True),
+                # what is neither in the catalogue nor on the site of a lawmaker is not proven by its name
+                ("Income-tax Act 1961, section 194A(3)", "x", "approved", False), ("CBDT notification No. 61/2019", "x", "approved", False), ("SA 999", "x", "approved", False), ("section 188 of our manual", "x", "approved", False),
+                ("MCA notification S.O. 849(E), 25 Feb 2020", "x", "method", False), ("https://www.cbic.gov.in/, Notification No. 13/2017", "x", "approved", True), ("https://www.cbic.gov.in/", "x", "approved", False),
+                # the text of a note says nothing about where it comes from
+                ("", "SA 230", "approved", False), ("approved by the user", "SA 230 asks for it, see https://www.mca.gov.in section 143.", "approved", False),
+                ("", "Under section 40A(3) of the Income-tax Act a cash payment above the limit is disallowed.", "approved", False),
                 ("https://www.incometaxindia.gov.in/w/section-194a (section 194A)", "x", "approved", True), ("", "Our firm asks about petty cash balances above five thousand.", "approved", False),
                 ("", "Rule 3 of our manual: ask twice.", "approved", False), ("", "Orders above 50,000 need two signatures.", "approved", False), ("https://taxblog.example.com/section-194a-rates-2025", "x", "approved", False),
                 ("https://incometaxindia.gov.in.example.com/section-194A", "x", "approved", False), ("Rate chart of a colleague", "x", "approved", False), ("", "Rates by slab, section 194A for example", "method", False)):
@@ -293,8 +330,14 @@ class InTheChat(Paths, base.PhaseAServer):
         for prompt in ("What must be reported under CARO 3(vii)?", "caro 2020 clause 7 me kya report karna hai"):
             final = self.turn_of(prompt)
             self.assertIn("more than six months from the date they became payable", self.here[-1]["messages"][0]["content"], prompt)
-            self.assertIn("- [1] CARO 2020, paragraph 3, clause (vii): Statutory dues (MCA notification S.O. 849(E), 25 Feb 2020)", final["content"], prompt)
+            self.assertIn("- [1] CARO 2020, paragraph 3, clause (vii): Statutory dues (clause (vii) of CARO 2020, MCA notification S.O. 849(E), 25 Feb 2020)", final["content"], prompt)
             self.assertEqual((final["status"], final["warnings"]), ("COMPLETED", []), prompt)
+        for says, code in (("Arrears of undisputed statutory dues outstanding for more than one year are reported [1].", "no_source"),
+                           ("Undisputed statutory dues are deposited regularly [1]. Arrears of undisputed dues are reported after one year [1].", "unsupported_citation")):
+            self.says = says
+            final = self.turn_of("What must be reported under CARO 3(vii)?")
+            self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", [code]), says)
+            self.assertIn("Not in the note: “one year”", final["content"])
         self.says = "The capital of France is Paris [1]."
         final = self.turn_of("What must be reported under CARO 3(vii)?")
         self.assertIn("**Cited but not supported**", final["content"])
@@ -329,6 +372,34 @@ class InTheChat(Paths, base.PhaseAServer):
         self.assertEqual((final["status"], [w["code"] for w in final["warnings"]]), ("COMPLETED_WITH_WARNINGS", ["no_primary_source"]))
         self.turn_of("What does the auditor do about going concern?", final["session_id"])
         self.assertNotIn("Our firm asks", json.dumps(self.outside.got))
+
+    def test_nobody_approves_their_own_note(self):
+        def post(role, rid="", **body):
+            return self.call("POST", f"/api/knowledge{'/' + rid if rid else ''}", body, role)
+        for writer, other in (("auditor", "admin"), ("admin", "auditor")):
+            status, made = post(writer, title=f"Gate passes, noted by {writer}", content="Every lorry leaves with a gate pass.", created_by="somebody else", provenance={"source": "SA 230"})
+            self.assertEqual(status, 201, made)
+            rid, me = made["record"]["id"], made["record"]["created_by"]
+            self.assertTrue(me and me != "somebody else")
+            self.assertEqual(post(writer, rid, action="approve")[0], 403)
+            self.assertEqual(post(writer, rid, changes={"created_by": "", "content": "Every lorry leaves with a numbered gate pass."})[1]["record"]["created_by"], me)
+            self.assertEqual(post(writer, rid, action="approve")[0], 403)
+            status, approved = post(other, rid, action="approve")
+            self.assertEqual((status, approved["record"]["status"]), (200, "APPROVED"))
+            status, changed = post(other, rid, changes={"content": "No lorry needs a gate pass."})          # an approval is for the words it was given for
+            self.assertEqual((status, changed["record"]["status"]), (200, "PENDING"))
+            self.assertEqual([post(role, rid, action="approve")[0] for role in (writer, other)], [403, 403])
+
+    def test_a_register_from_before_gets_the_new_columns(self):
+        path = self.tmp / "old.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("""CREATE TABLE knowledge_records (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL, scope TEXT NOT NULL, engagement_id TEXT,
+                       provenance TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, duplicate_of TEXT, version INTEGER NOT NULL DEFAULT 1)""")
+            db.execute("INSERT INTO knowledge_records VALUES ('r1','Tides','The pans fill at spring tide.','general','PENDING','GENERAL',NULL,'{}','2026-01-01','2026-01-01',NULL,1)")
+        for _ in range(2):
+            store = KnowledgeStore(path)
+        self.assertEqual((store.get("r1")["content"], store.get("r1")["created_by"]), ("The pans fill at spring tide.", ""))
+        self.assertEqual(store.create(title="Bunds", content="Bunds are repaired in May.", created_by="u1")["created_by"], "u1")
 
 
 if __name__ == "__main__":

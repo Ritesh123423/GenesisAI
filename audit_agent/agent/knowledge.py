@@ -49,7 +49,8 @@ class KnowledgeStore:
                     category TEXT NOT NULL, status TEXT NOT NULL, scope TEXT NOT NULL,
                     engagement_id TEXT, provenance TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                    duplicate_of TEXT, version INTEGER NOT NULL DEFAULT 1
+                    duplicate_of TEXT, version INTEGER NOT NULL DEFAULT 1,
+                    created_by TEXT NOT NULL DEFAULT '', edited_by TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS knowledge_versions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL,
@@ -68,6 +69,11 @@ class KnowledgeStore:
                 );
             """)
 
+            there = {row["name"] for row in db.execute("PRAGMA table_info(knowledge_records)")}
+            for column in ("created_by", "edited_by"):       # a register made before anybody's name was kept
+                if column not in there:
+                    db.execute(f"ALTER TABLE knowledge_records ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.db_path, timeout=10)
         db.row_factory = sqlite3.Row
@@ -82,7 +88,7 @@ class KnowledgeStore:
 
     def create(self, *, title: str, content: str, category: str = "general", status: str = "PENDING",
                scope: str = "GENERAL", engagement_id: str | None = None,
-               provenance: dict[str, Any] | None = None) -> dict[str, Any]:
+               provenance: dict[str, Any] | None = None, created_by: str = "") -> dict[str, Any]:
         title, content = title.strip(), content.strip()
         status, scope = status.upper(), scope.upper()
         if not title or not content:
@@ -99,8 +105,9 @@ class KnowledgeStore:
                 AND COALESCE(engagement_id,'')=COALESCE(?,'') LIMIT 1""",
                 (title, content, category, scope, engagement_id)).fetchone()
             duplicate_of = dup["id"] if dup else None
-            db.execute("""INSERT INTO knowledge_records VALUES (?,?,?,?,?,?,?,?,?,?,?,1)""",
-                       (rid,title,content,category,status,scope,engagement_id,prov,now,now,duplicate_of))
+            db.execute("""INSERT INTO knowledge_records(id,title,content,category,status,scope,engagement_id,provenance,created_at,updated_at,duplicate_of,version,created_by)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)""",
+                       (rid,title,content,category,status,scope,engagement_id,prov,now,now,duplicate_of,created_by))
             db.execute("INSERT INTO knowledge_versions(record_id,version,title,content,category,status,scope,engagement_id,provenance,changed_at,change_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (rid,1,title,content,category,status,scope,engagement_id,prov,now,"created"))
             db.execute("INSERT INTO knowledge_fts(record_id,title,content,category) VALUES (?,?,?,?)",(rid,title,content,category))
@@ -135,7 +142,8 @@ class KnowledgeStore:
             params.append(max(1,min(int(limit),500)))
             return [self._record(r) for r in db.execute(sql,params).fetchall()]
 
-    def update(self, record_id: str, changes: dict[str, Any], change_note: str = "updated") -> dict[str, Any] | None:
+    def update(self, record_id: str, changes: dict[str, Any], change_note: str = "updated", by: str = "") -> dict[str, Any] | None:
+        """Change a record. Who wrote it first stays; ``by`` is kept as the last one to change its words, and a note changed after its approval waits for another."""
         allowed={"title","content","category","status","scope","engagement_id","provenance"}
         changes={k:v for k,v in changes.items() if k in allowed}
         if "status" in changes: changes["status"]=str(changes["status"]).upper()
@@ -146,11 +154,14 @@ class KnowledgeStore:
             row=db.execute("SELECT * FROM knowledge_records WHERE id=?",(record_id,)).fetchone()
             if not row: return None
             old=self._record(row); new={**old,**changes}
+            if any(new[k] != old[k] for k in allowed - {"status"}):
+                new["edited_by"] = by
+                if old["status"] == "APPROVED" and "status" not in changes: new["status"] = "PENDING"
             if not new["title"].strip() or not new["content"].strip(): raise ValueError("title and content are required")
             if new["scope"]=="ENGAGEMENT" and not new.get("engagement_id"): raise ValueError("engagement_id is required for engagement-scoped knowledge")
             version=old["version"]+1; now=_now(); prov=json.dumps(new["provenance"],sort_keys=True)
-            db.execute("""UPDATE knowledge_records SET title=?,content=?,category=?,status=?,scope=?,engagement_id=?,provenance=?,updated_at=?,version=? WHERE id=?""",
-                       (new["title"],new["content"],new["category"],new["status"],new["scope"],new.get("engagement_id"),prov,now,version,record_id))
+            db.execute("""UPDATE knowledge_records SET title=?,content=?,category=?,status=?,scope=?,engagement_id=?,provenance=?,updated_at=?,version=?,edited_by=? WHERE id=?""",
+                       (new["title"],new["content"],new["category"],new["status"],new["scope"],new.get("engagement_id"),prov,now,version,new["edited_by"],record_id))
             db.execute("INSERT INTO knowledge_versions(record_id,version,title,content,category,status,scope,engagement_id,provenance,changed_at,change_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (record_id,version,new["title"],new["content"],new["category"],new["status"],new["scope"],new.get("engagement_id"),prov,now,change_note))
             db.execute("DELETE FROM knowledge_fts WHERE record_id=?",(record_id,))

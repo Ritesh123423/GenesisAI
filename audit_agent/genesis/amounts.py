@@ -49,3 +49,88 @@ def in_figures(text: str) -> str:
     for words, value in sorted(said(text).items(), key=lambda x: -len(x[0])):
         text = text.replace(words, f"{value:.10g}")
     return text
+
+
+# ------------------------------------------------------------------------------------------- every figure of a text
+_PIECES = re.compile(r"\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?|[\u0900-\u0965\u0970-\u097f]+|[^\W\d_]+|\S")
+_PERIODS = ((re.compile(r"days?|din|दिन\w*", re.I), "days", 1), (re.compile(r"week(?:s|ly)?|haft[ae]|हफ़?्त\S*", re.I), "days", 7), (re.compile(r"month(?:s|ly)?|mahin\w+|maah|महीन\S*|माह", re.I), "months", 1),
+            (re.compile(r"quarter(?:s|ly)?|timahi|तिमाही", re.I), "months", 3), (re.compile(r"year(?:s|ly)?|yrs?|saal|साल\S*|वर्ष\S*", re.I), "months", 12))
+_PERCENT = re.compile(r"%|percent|pct|pratishat|प्रतिशत", re.I)
+_COUNTING = frozenset([*_ENGLISH, *_TENS.values(), "hundred"])
+
+
+def _number(pieces: list[str], i: int) -> tuple[float, int, bool] | None:
+    """The number that starts at a piece, where it ends, and whether it is one by itself: "two" is, "do" and "one" are only before a unit."""
+    total = part = 0.0
+    at, sure = i, False
+    while at < len(pieces):
+        word = pieces[at].casefold()
+        fits = part == 0 or part % 100 == 0
+        if word[0].isdigit() and not part:
+            part, sure = float(word.replace(",", "")), True
+        elif word in _SAID and (fits and _SAID[word] < 100 or part % 10 == 0 and part % 100 >= 20 and _SAID[word] < 10) and (at == i or word in _COUNTING):
+            part, sure = part + _SAID[word], sure or word in _COUNTING and word != "one"
+        elif word in _UNITS and (part or at > i and not total):
+            if word == "hundred":
+                part *= 100
+            else:
+                total, part = total + part * _UNITS[word], 0.0
+            sure = True
+        elif at > i and [p.casefold() for p in pieces[at:at + 3]] == ["and", "a", "half"]:
+            part, at = part + 0.5, at + 2
+        elif not (at > i and word in ("-", "and") and at + 1 < len(pieces) and pieces[at + 1].casefold() in _COUNTING and (part >= 20 if word == "-" else total or part >= 100)):
+            break
+        at += 1
+    return (total + part, at, sure) if at > i else None
+
+
+def figures(text: str) -> dict[tuple[str, float | str], str]:
+    """Every figure of a text, whichever way it is written, and the words it stands in: "six months", "a 6-month" and "half a year" are one figure, so are
+    "5 lakh" and "5,00,000", "ten per cent" and "10%". A number with letters of its own ("43B", "45-IA") is one of its kind. "One" by itself ("one of them") and "first" are no figures."""
+    text = _plain(text)
+    found = [(m.group(), m.start(), m.end()) for m in _PIECES.finditer(text)]
+    pieces = [p for p, _, _ in found]
+    out: dict[tuple[str, float | str], str] = {}
+    waiting: tuple[float, int, str] | None = None           # the "3" of "3 to 5 years"
+    i = 0
+    while i < len(pieces):
+        read = _number(pieces, i)
+        if read is None:
+            i += 1
+            continue
+        value, at, sure = read
+        start, ends = found[i][1], found[at - 1][2]
+        close = re.match(r"-?([A-Z]{1,3})(?![^\W_])|([A-Za-z]{1,3})(?![^\W_])", text[ends:]) if pieces[at - 1][0].isdigit() else None
+        if close and not (close.group().casefold() in _UNITS or any(p.fullmatch(close.group().lstrip("-")) for p, _, _ in _PERIODS) or _PERCENT.fullmatch(close.group())):
+            letters = (close[1] or close[2]).casefold()
+            if letters in ("st", "nd", "rd", "th"):
+                out[("number", value)] = text[start:ends + 2]
+            else:
+                out[("code", f"{value:.10g}{letters}")] = text[start:ends + len(close.group())]
+            i, waiting = at + (2 if close.group().startswith("-") else 1), None
+            continue
+        if pieces[at:at + 1] == ["("] and pieces[at + 2:at + 3] == [")"] and (again := _number(pieces, at + 1)) and again[0] == value:
+            at += 3                                          # "six (6) months"
+        while at < len(pieces) and pieces[at] in "-–'’":
+            at += 1
+        rest = pieces[at:at + 3]
+        kind, size, used = "number", 1, 0
+        if rest and _PERCENT.fullmatch(rest[0]) or [r.casefold() for r in rest[:2]] == ["per", "cent"]:
+            kind, used = "percent", 1 if _PERCENT.fullmatch(rest[0]) else 2
+        else:
+            for n, piece in enumerate(rest[:2]):           # "six months", "six calendar months", "half a year"
+                unit = next(((k, s) for p, k, s in _PERIODS if p.fullmatch(piece)), None)
+                if unit and piece.casefold().endswith("ly") and value == 1:
+                    break                                    # "a monthly list"
+                if unit and (n == 0 or value == 0.5 and rest[0].casefold() in ("a", "an") or sure | (value == 1) and rest[0].isalpha() and len(rest[0]) > 3 and rest[0].casefold() not in _SAID and (value == 1 or piece.casefold().endswith("s"))):
+                    (kind, size), used = unit, n + 1
+                    break
+        last = found[at + used - 1][2] if used else ends
+        if waiting and kind != "number" and re.fullmatch(r"\s*(?:-|–|/|to|or|and|se)\s*", text[waiting[1]:start], re.I):
+            out.pop(("number", waiting[0]), None)
+            out[(kind, round(waiting[0] * size, 6))] = text[waiting[1] - len(waiting[2]):last]
+        if kind != "number" or sure:
+            out[(kind, round(value * size, 6))] = text[start:last]
+        waiting = (value, ends, text[start:ends]) if kind == "number" else None
+        i = at + used if used else read[1]
+    return out

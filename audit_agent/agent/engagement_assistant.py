@@ -2054,7 +2054,9 @@ class EngagementAssistantService:
                     if sources and said.get("content") == user_message:
                         said["content"] = self._bare_question(prepared, prompt)
             supported = content_backed = primary = True
+            doubted: list[knowledge.Note] = []
             if sources is not None:
+                doubted = knowledge.refused(answer, sources)
                 primary = any(n.primary for n in knowledge.behind(answer, sources))
                 answer, supported, content_backed = knowledge.sourced(answer, sources)
             by = prepared.agent.client.answered_by
@@ -2092,12 +2094,15 @@ class EngagementAssistantService:
             elif not content_backed:
                 warnings.append({"code": "title_only_source", "evidence_id": None, "message": "The answer is backed only by the number and title of what it cites. "
                                  "What it says about the content is the model's general knowledge, so read the standard itself."})
+            elif doubted:
+                warnings.append({"code": "unsupported_citation", "evidence_id": None, "message": "A statement of the answer cites a note that does not say it: "
+                                 f"{'; '.join(n.title for n in doubted)}. Check that statement before you rely on it."})
             elif not primary:
                 warnings.append({"code": "no_primary_source", "evidence_id": None, "message": "The note behind the answer names no Act, standard, rule or notification it comes from, "
                                  "so compare it with one before you rely on it."})
             final_payload = {
                 "content": _scrub(answer, prepared.workspace.parent), "session_id": prepared.session_id,
-                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported and content_backed and primary else "COMPLETED_WITH_WARNINGS",
+                "status": "PARTIAL" if omitted or shortened or usage.get("answer_cut_short") else "COMPLETED" if supported and content_backed and primary and not doubted else "COMPLETED_WITH_WARNINGS",
                 "evidence_references": references,
                 "context_truncated": shortened or any(row.get("context_truncated") for row in prepared.inventory),
                 "coverage": {"complete": not coverage_rows, "documents": coverage_rows},

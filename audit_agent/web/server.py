@@ -473,6 +473,11 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
+        def _signed_in(self) -> str:
+            """Who is asking, by the id of the account; empty in the standalone local workspace, which knows no accounts."""
+            user = state.platform.current_user(self.headers) if state.platform else None
+            return str(user["id"]) if user else ""
+
         def _authorize_local_fallback(self, path: str) -> bool:
             """Protect the legacy global workspace routes when platform auth is enabled."""
             platform = state.platform
@@ -911,11 +916,11 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                     record = state.clarity.rag.knowledge.create(
                         title=str(body.get("title", "")), content=str(body.get("content", "")),
                         category=str(body.get("category", "general")), status="PENDING", scope=scope,
-                        engagement_id=engagement_id, provenance=body.get("provenance") or {},
+                        engagement_id=engagement_id, provenance=body.get("provenance") or {}, created_by=self._signed_in(),
                     )
                     AuditTrailLogger(state.output_dir / "audit_trail.jsonl").log(
                         "knowledge_created", {"record_id": record["id"], "status": record["status"],
-                                              "scope": record["scope"], "duplicate_of": record["duplicate_of"]})
+                                              "scope": record["scope"], "duplicate_of": record["duplicate_of"], "by": record["created_by"]})
                     self._send_json({"ok": True, "record": record}, HTTPStatus.CREATED)
                 except (ValueError, TypeError) as exc:
                     self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
@@ -931,6 +936,10 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                 if not self._knowledge_access(current.get("engagement_id") if current.get("scope") == "ENGAGEMENT" else None):
                     return
                 body = self._read_json()
+                by = self._signed_in()
+                if body.get("action") == "approve" and by and by in (current["created_by"], current["edited_by"]):
+                    self._send_json({"error": "You wrote this note, so somebody else of the audit team has to approve it."}, HTTPStatus.FORBIDDEN)
+                    return
                 try:
                     if body.get("action") == "delete":
                         ok = store.delete(rid)
@@ -943,12 +952,12 @@ def make_handler(state: WebAppState) -> type[BaseHTTPRequestHandler]:
                     elif "status" in changes:
                         self._send_json({"error": "Use an explicit approve, reject or deprecate action to change knowledge status."}, HTTPStatus.BAD_REQUEST)
                         return
-                    record = store.update(rid, changes, str(body.get("change_note", body.get("action", "updated"))))
+                    record = store.update(rid, changes, str(body.get("change_note", body.get("action", "updated"))), by=by)
                     if not record:
                         self._send_json({"error":"Knowledge record not found"}, HTTPStatus.NOT_FOUND)
                     else:
                         AuditTrailLogger(state.output_dir / "audit_trail.jsonl").log(
-                            "knowledge_updated", {"record_id": rid, "status": record["status"], "version": record["version"]})
+                            "knowledge_updated", {"record_id": rid, "status": record["status"], "version": record["version"], "by": by})
                         self._send_json({"ok":True, "record":record})
                 except (ValueError, TypeError) as exc:
                     self._send_json({"error":str(exc)}, HTTPStatus.BAD_REQUEST)
