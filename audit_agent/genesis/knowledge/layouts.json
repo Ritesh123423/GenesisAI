@@ -22,13 +22,13 @@
     "remarks"
    ],
    "rules": {
-    "Ind AS 7 class": "'Cash and cash equivalents' for cash in hand, current and savings accounts and for deposits of 3 months or less; 'Other bank balances' for deposits of more than 3 months and earmarked balances; 'Borrowings' for overdrafts and cash credit"
+    "Ind AS 7 class": "'Cash and cash equivalents' for cash in hand, current and savings accounts and for deposits with an original maturity of 3 months or less; 'Bank balances other than cash and cash equivalents' for deposits of more than 3 and up to 12 months, earmarked balances and unpaid dividend accounts; 'Other financial assets (non-current)' for deposits of more than 12 months; 'Borrowings' for overdrafts and cash credit; 'Other financial liabilities - book overdraft' for any other balance below nil"
    },
    "cautions": [
     {
      "column": "Ind AS 7 class",
      "unless": "opened|opening date|deposit date|placed|start|date of deposit|from|tenure|period",
-     "say": "For a deposit the class depends on its original period. Your file gives no date on which the deposits were made, so the maturity date was counted from the period end. Please check the class of each deposit."
+     "say": "For a deposit the class depends on its original maturity (Ind AS 7 para 7, Schedule III). Your file has no column with the date on which the deposits were made, so a deposit whose period stands nowhere in the file is left blank and asked."
     }
    ]
   },

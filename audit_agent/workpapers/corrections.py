@@ -1013,6 +1013,10 @@ def complete(asked: Unclear, message: str, known: Known) -> list[Wish] | None:
     if isinstance(held, Change) and held.asked:            # which rows, or whether they are to go: read where the plan is changed
         return [] if let_go(message) else [replace(held, asked={**held.asked, "answer": message.strip()})]
     n = chosen(message, asked.options)
+    if asked.lacks == "term":                                # "it was made for 6 months", "1 Oct 2025 to 1 Apr 2026"
+        from audit_agent.genesis import cash_class
+        said = cash_class.option(message)
+        n = said if said is not None else n
     if n is None and asked.choices and len(asked.options) == 2:      # "yes, it is part of our cash management": the answer, and why
         n = chosen(re.split(r"[,.;:]|\s+(?:because|since|kyunki|as)\s+", message.strip(), maxsplit=1)[0], asked.options)
     if n is not None and asked.choices:

@@ -276,7 +276,7 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     """Read the message, carry it out on the draft, put the draft in the place of the workbook, and answer."""
     known = work.known
     known.files = files
-    wishes = None
+    wishes, answer = None, ""
     if waiting:
         prepared.session.pop("pending_correction", None)
         wishes = corrections.complete(corrections.from_data(waiting["wish"]), prompt, known)
@@ -287,6 +287,7 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
             return True
         if wishes and _planned(state) and all(getattr(w, "words", "") == prompt.strip() for w in wishes):
             wishes = None                                # no answer to the question but another wish: read like any other message
+        answer = str(waiting["wish"].get("question") or "") if wishes else ""
         wishes = [*wishes, *rest] if wishes is not None else None
         for wish in wishes or []:   # the log shows the request and the answer that completed it
             if wish.words != prompt.strip() and wish not in rest:
@@ -330,6 +331,8 @@ def _changed(service: Any, prepared: Any, prompt: str, references: list[dict[str
     prepared.made_again = bool(getattr(work, "remade", ran))
     if result.changed:
         completion.changed(prepared.session)
+        if waiting and answer and not result.open:
+            completion.answered(prepared.session, record["id"], answer)
         changed = service.platform.artifacts.revise(prepared.engagement_id, record["id"], lambda target: shutil.copyfile(draft, target))
         files_out = data_tools.publish_artifacts(service, prepared, stream, [changed])
         remember(prepared, files_out[0], work.state)

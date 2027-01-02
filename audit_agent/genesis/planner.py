@@ -331,7 +331,8 @@ def _put_back(plan: Plan, note: Any, frames: Sequence[Frame] = ()) -> None:
         there = named(bare)
         if there is not None:
             at = min(at, there)
-            if bare in note.rules and sheet.columns[there].how != "copy":
+            mark, source = telling(bare)[-1], telling(sheet.columns[there].source)
+            if bare in note.rules and (sheet.columns[there].how != "copy" or not any(w.startswith(mark) for w in source)):      # a copy of "Type of account" is no class
                 sheet.columns[there].how, sheet.columns[there].rule = "work out", note.rules[bare]
         elif bare in note.blank:
             sheet.columns.insert(at, Column(_titled(bare), "leave blank"))

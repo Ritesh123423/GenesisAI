@@ -143,6 +143,7 @@ class Made:
     words: dict[tuple[str, int], str] = field(default_factory=dict)     # (column, row of the table) -> "No" or "-" that stands there among dates or figures
     part: list[str] = field(default_factory=list)             # rows of a column that could not be worked out, in words
     settled: set[tuple[str, int]] = field(default_factory=set)          # classes a standard settles until the user says otherwise (cash_class.py)
+    asked: dict[tuple[str, int], tuple[str, str]] = field(default_factory=dict)     # of these the ones the user is asked about -> what is asked, and why the cell is blank
 
 
 class Stopped(Exception):
@@ -349,7 +350,7 @@ def _tried(plan: Plan, sheet: Sheet, code: str, frames: Sequence[Frame], files: 
     made.written, made.decided = list(written), dict(decided or {})
     tracing.trace(made)
     wrong += blanks.not_worked_out(made, " ".join([plan.request, given]))
-    cash_class.put_right(made)
+    cash_class.put_right(made, plan.request)
     made.words = blanks.as_in_the_file(made)
     wrong += made.faults
     made.faults = list(wrong)

@@ -179,6 +179,11 @@ def changed(session: dict[str, Any]) -> None:
     session[_EARLIER] = [*(session.get(_EARLIER) or []), list(session.get(_HELD) or [])][-10:]
 
 
+def answered(session: dict[str, Any], about: str, question: str) -> None:
+    """The question an open point of a workbook ends with has its answer, and the answer was carried out."""
+    session[_HELD] = [p for p in session.get(_HELD) or [] if not (question and p["about"] == about and p["text"].endswith(question))]
+
+
 def undone(session: dict[str, Any]) -> None:
     earlier = list(session.get(_EARLIER) or [])
     if earlier:

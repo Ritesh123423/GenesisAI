@@ -495,7 +495,7 @@ def refused(made: Any, plan: Any, ends: Any, frames: Sequence[Any] = (), ties: S
     although the plan says so. No model is asked."""
     if nothing := nothing_left(made, plan, frames):
         return [*nothing, *removal.kept(made, plan, ends, frames), *made.part]
-    return [*when.kept(made, plan, ends, frames), *recount.differences(made, ends, frames), *removal.kept(made, plan, ends, frames), *groups.emptied(made, plan, ends, frames), *blanks.looked_past(made, plan), *made.part, *kept(made, ties)]
+    return [*when.kept(made, plan, ends, frames), *recount.differences(made, ends, frames), *removal.kept(made, plan, ends, frames), *groups.emptied(made, plan, ends, frames), *blanks.looked_past(made, plan), *made.part, *cash_class.missing(made), *kept(made, ties)]
 
 
 def nothing_left(made: Any, plan: Any, frames: Sequence[Any] = ()) -> list[str]:
