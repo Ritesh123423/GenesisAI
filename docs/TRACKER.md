@@ -266,6 +266,31 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Work order, phase 7: last corrections and final scoring (2 Jan 2027)
+
+Commit: `2824a57`.  
+Tests: 1,257 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+What changed:
+
+1. **Deposits go by the time left** (`genesis/cash_class.py`). The original maturity only decides whether a deposit is a cash equivalent (3 months or less, Ind AS 7 para 7). Any other one goes by the time from the balance sheet date to its maturity: 12 months or less is "Bank balances other than cash and cash equivalents", more is "Other financial assets (non-current)". A missing maturity date or balance sheet date is asked for in one question, and the answer completes the same workbook without the model. The program no longer assumes a balance sheet date for this.
+2. **A figure on the other side is another statement** (`genesis/knowledge/__init__.py`). "Less than six months [1]" is not backed by CARO 3(vii), which says "more than six months". Read for every figure: more, less, at least, not exceeding, within, beyond, above, below, "or more", negations ("not deposited within"), and the same in Hinglish.
+3. **Only notes that apply to the engagement.** `passages()` and `search()` take jurisdiction, framework and date, and leave out shipped, approved and catalogue notes that do not apply. An engagement has two new fields, Country and Reporting framework; blank means India, Ind AS and, without a reporting period, today. The form for a note has Country, Framework, In force from and In force until.
+4. **Long notes are split by heading,** not cut at 1,200 characters. Each part is found and cited by its own heading ("Branch manual: Vehicle log books").
+5. **"Which clause of CARO asks about fraud, and which form is filed?"** is answered from clause (xi): Form ADT-4, section 143(12). A question that names a law without a number is looked up by subject in the content of that law.
+
+Found while testing and fixed: in a chat that held a file, "What must be reported under CARO 3(vii)?" was answered with rows of that file and marked Completed. A pure question on a law or standard is now answered from the library there too, unless a word of it heads a column or names a sheet. "²" in a text stopped the reader of figures.
+
+Changed expectations in existing tests, from point 1: the made-up bank list of `test_honest_checker.py` got a maturity date for its deposit, and the list without one is now a test of its own that must ask.
+
+Limits:
+
+- "FD 6 months" without a maturity date is asked about, as ordered, although it cannot have more than 12 months left.
+- "At least" and "more than" count as the same side, and a statement that gives a figure without a side is accepted.
+- In a chat with files, a Hinglish question on a law still goes to the plan for the files.
+- Notes recorded before have no country or dates, so they apply everywhere until someone fills them in.
+
 ## Work order, phase 6: SA 230 workpaper revisions (2 Jan 2027)
 
 Commit: `c4ce49b` (and `a5db416` for what GitHub found in phase 5, see below).  
