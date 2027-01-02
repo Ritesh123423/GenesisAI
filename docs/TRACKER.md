@@ -266,6 +266,30 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Work order, phase 3: Indian documents (2 Jan 2027)
+
+Commit: `e7fcc35`.  
+Tests: 1,191 passed, 0 failed, 12 skipped (one of them, a real answer from the local model, was refused for lack of memory in the joint run and passed when run again by itself); labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+What changed:
+
+1. **Amounts and dates.** "Rs. 12,34,567.00", "INR 1,25,00,000.50" and "1,25,00,000" come out whole, as does western grouping. Before, "12,34,567.00" became "34,567.00" and "33800.00" became "800.00". A date is taken out of the text before amounts are looked for, so 31.03.2026 and 31.03 are never amounts. Dates are read as dd.mm.yyyy, dd-mm-yyyy, dd/mm/yyyy and dd-Mon-yyyy. The lines of a statement (`parse_unstructured_text`) use the same rules. `pdf_reader.py`, `parser.py`
+2. **OCR page by page.** Only pages without text or with under 40 characters go through OCR, and what it reads is merged into its page. `ocr_pages` and `pages_not_read` are recorded. An empty page is not reported. `pdf_reader.py`
+3. **A cut document is never completed.** Text over 100,000 characters sets `text_truncated` and a warning in the preview and in the run, whose status is then PARTIAL. `services.py`, `procedures.py`
+
+Found on the way and put right, because the third point would not have held without it:
+
+- The chat counted a document with unread pages as read in full. Answers, planned working papers, the assignment layer and the bank reconciliation now name the part that was not read and end as Partial.
+- The page showed every run that was not COMPLETED as an error. It now shows a partial run with its warning, without the button for a workpaper.
+- "Invoice references" and "Amounts found" on the page always said 0, because they were read from fields that do not exist.
+
+Limits:
+
+- A bare figure like "12.10", without a currency, can be a day and a month and is not reported as an amount. "31.03.26" is neither date nor amount.
+- The chat reads up to 200,000 characters of a text file and says so beyond that; the 100,000 are the limit of the preview and of the extraction run.
+- OCR was tried on made-up pages only.
+
 ## Work order, phase 2: privacy (2 Jan 2027)
 
 Commit: `6aa2041`.  
