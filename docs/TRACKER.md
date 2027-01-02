@@ -266,6 +266,32 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Work order, phase 4: knowledge citations (2 Jan 2027)
+
+Commits: `6bb327d`, `7f4330f`.  
+Tests: 1,196 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 460 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+What changed:
+
+1. **Every figure of a cited statement has to be in the note.** Besides two shared words, each number, amount, percentage, period and number of a section, clause or schedule is looked up in the text of the note. "six months", "6-month", "half a year" and "6 mahine" are one figure; "one year" is another. When one is missing, the source number is taken out, the reply names the figure ("Not in the note: “one year”") and ends COMPLETED_WITH_WARNINGS, also when another statement of the same answer is backed. `genesis/amounts.py` (`figures`, built on the number words it already had), `genesis/knowledge/__init__.py` (`_not_given`, `_says_so`, `_weighed`, `refused`), `engagement_assistant.py`
+2. **Primary only by its source.** `Note.primary` reads the source field alone: a standard or provision of `standards_catalogue.json`, or a provision on an official site. The text of a note no longer counts. The CARO notes now name their clause in the source, so they stay primary by the same rule.
+3. **Nobody approves a note of their own.** The register keeps `created_by`, taken from the signed-in account and never from what the page sends. Approving one's own note gives 403. Older registers get the column when they are opened. `agent/knowledge.py`, `web/server.py`
+
+Added, because the third point could be walked around without it: a note changed after its approval goes back to pending, and the one who changed its words (`edited_by`) cannot approve it either.
+
+Changed expectations in existing tests: "section 194A(3) of the Income-tax Act" and "CBDT notification No. 61/2019" without an official address are no longer primary, and "more than Rs. 5 crore" is no longer backed by the note on clause (vii), which names no amount. Both follow from the order.
+
+Tried with the real model on 7 questions about CARO. In the first round one true answer was refused, because "paragraph 3" in the name of the clause was taken for a figure; that is the second commit. Asked again it was backed, and so were 3 new ones.
+
+Limits:
+
+- The figure is checked, not its direction: "less than six months" still passes where the note says "more than".
+- A count the model makes itself ("two things must be reported") is a figure too and is refused when the note does not give it. Only the line above a list is spared.
+- Notes written before this change have no known author, so for them self-approval cannot be refused. The register on this Mac is empty.
+- With two accounts, a note one wrote and the other changed has to be changed once more by its author before the other can approve it.
+- "Which clause of CARO asks about fraud, and which form is filed?" is answered with a request for a file. Found in the trial, not part of this phase, not changed.
+
 ## Work order, phase 3: Indian documents (2 Jan 2027)
 
 Commit: `e7fcc35`.  
