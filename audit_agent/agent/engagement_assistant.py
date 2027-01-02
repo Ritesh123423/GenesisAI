@@ -901,8 +901,9 @@ class EngagementAssistantService:
                 agent.messages = list(self._trim_messages(session["messages"]))
                 if not agent.messages or agent.messages[0].get("role") != "system":
                     raise ScopedAssistantError(500, "Assistant session has no valid system context.")
+            agent.client.engagement_id = str(engagement_id)      # whatever is said in an engagement is the client's: nothing of it goes to another provider
             if inventory:
-                agent.client.confidential = True         # a file of the client is in this conversation: nothing of it goes to another provider
+                agent.client.confidential = True
             agent.client.instruction = SESSION_PROMPT
             session["evidence_ids"] = authorized_ids
             session["session_id"] = sid

@@ -422,10 +422,11 @@ def unanswered(plan: Any, gateway: Gateway, engagement_id: str = "") -> list[tup
     form = {"type": "object", "properties": {k: one for k in keys}, "required": keys}
     ask = f"Parts of the plan:\n{listed}\n\n" + "\n".join(f"{k}: {a.means} (in the user's words: {a.words})" for k, (a, _) in zip(keys, open_))
     try:
-        reply = gateway.ask(Call("checking", [{"role": "system", "content": _JUDGE}, {"role": "user", "content": ask}], engagement_id=engagement_id, timeout=90, prefer_local=False, schema=form, request=plan.request,
+        reply = gateway.ask(Call("checking", [{"role": "system", "content": _JUDGE}, {"role": "user", "content": ask}], engagement_id=engagement_id, timeout=90, prefer_local=False, avoid_model=plan.model, schema=form, request=plan.request,
                                  instruction=_JUDGE, options={"temperature": 0, "num_predict": 60 * len(keys) + 40, "num_ctx": 8192}))
     except GatewayError:
         return []
+    plan.checked_by = reply.model
     said = {k: str((v or {}).get("delivered_by") or "") for k, v in (reply.data or {}).items()}
     plan.answers |= {a.words: said[k] for k, (a, _) in zip(keys, open_) if said.get(k) not in (None, "", NOTHING)}
     return [(a, " ".join(lost)) for k, (a, lost) in zip(keys, open_) if said.get(k) == NOTHING]
@@ -448,10 +449,11 @@ def undone(plan: Any, changed: Sequence[tuple[str, str, Any, Any]], gateway: Gat
     ask = "Changes made to the workbook:\n" + "\n".join(f"- {x}" for x in lines) + "\n\n" + "\n".join(f"{k}: {a.means} (in the user's words: {a.words})" for k, a in zip(keys, open_))
     system = 'You check whether a workbook was changed as the user asked. For each wish name the change that does it, or "nothing" when none does. JSON only.'
     try:
-        reply = gateway.ask(Call("checking", [{"role": "system", "content": system}, {"role": "user", "content": ask}], engagement_id=engagement_id, timeout=90, prefer_local=False, request=plan.request, instruction=system,
+        reply = gateway.ask(Call("checking", [{"role": "system", "content": system}, {"role": "user", "content": ask}], engagement_id=engagement_id, timeout=90, prefer_local=False, avoid_model=plan.model, request=plan.request, instruction=system,
                                  schema={"type": "object", "properties": {k: one for k in keys}, "required": keys}, options={"temperature": 0, "num_predict": 60 * len(keys) + 40, "num_ctx": 8192}))
     except GatewayError:
         return []
+    plan.checked_by = reply.model
     said = {k: str((v or {}).get("done_by") or "") for k, v in (reply.data or {}).items()}
     plan.answers |= {a.words: said[k] for k, a in zip(keys, open_) if said.get(k) not in (None, "", NOTHING)}
     return [a for k, a in zip(keys, open_) if said.get(k) == NOTHING]

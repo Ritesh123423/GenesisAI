@@ -20,7 +20,7 @@ import time
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable
 
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError, set_runtime_options
 from audit_agent.genesis import gateway
@@ -102,6 +102,7 @@ class ModelRuntime:
         self.overrides = {key: value for key, value in
                           (("model", cli_model), ("base_url", cli_base_url)) if value}
         self.policy_path = self.config_path.with_name("model_policy.json")
+        self.names: Callable[[str], Iterable[str]] | None = None      # the names in the files of an engagement, set by the platform that keeps them
         self._write_lock = threading.Lock()
         self._test_lock = threading.Lock()
         self._last_test: dict[str, Any] | None = None
@@ -188,7 +189,7 @@ class ModelRuntime:
         active = self.active
         set_runtime_options(timeout=active["timeout"], num_ctx=active["num_ctx"],
                             keep_alive=active["keep_alive"])
-        gateway.configure(model=active["model"], base_url=active["base_url"], policy=self.policy_path)
+        gateway.configure(model=active["model"], base_url=active["base_url"], policy=self.policy_path, names=self.names)
         if state is None:
             return
         state.model = active["model"]

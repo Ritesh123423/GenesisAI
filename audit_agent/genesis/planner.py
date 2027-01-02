@@ -131,6 +131,7 @@ class Plan:
     already: list[str] = field(default_factory=list)            # what a follow-up asks for and the workbook has already
     answers: dict[str, str] = field(default_factory=dict)    # wish -> the part of the plan that answers it, where a second look was needed
     model: str = ""
+    checked_by: str = ""                                 # the model that looked whether every wish is delivered
     days: list[str] = field(default_factory=list)        # the messages whose days (before, after, in March) hold for the rows, see when.py
     removed: dict[str, dict[str, Any]] = field(default_factory=dict)      # "remove the cash payments" -> the tests of the rows that have to go, see removal.py
     seconds: float = 0.0
@@ -1538,23 +1539,24 @@ def make(request: str, evidence: Evidence, *, gateway: Gateway | None = None, en
         return [a for a, _ in checker.unanswered(plan, gateway, engagement_id) if not (grid and _ACROSS.search(a.words) or answered(plan, a.words))]
     reply = ask(messages)
     plan, wrong = check(reply.data or {}, request, shown, before)
+    plan.model, plan.seconds = reply.model, reply.seconds       # known before the plan is checked: another model has to do that
     doubts: dict[str, str] = {} if wrong else second_thoughts(finished(plan), request, shown, ends)
     wrong = wrong or list(doubts)
     lost = [] if wrong else missed(plan)
     wrong += [f'The user asks for "{a.words}" ({a.means}), but nothing in the plan delivers it. Add the sheet, column, condition, check or look that does.' for a in lost]
-    plan.model, plan.seconds = reply.model, reply.seconds
     if wrong:
         log("Checking the plan…")
         try:
             second = ask([*messages, {"role": "assistant", "content": reply.text}, {"role": "user", "content": "Correct the plan and give it again in full.\n- " + "\n- ".join(wrong[:6])}])
             better, still = check(second.data or {}, request, shown, before)
+            better.model = second.model
             open_ = {} if still else second_thoughts(finished(better), request, shown, ends)
             still = still or list(open_)
             if len(still) <= len(wrong) and (better.sheets or better.procedures or better.question):
                 lost = missed(finished(better))
                 doubts = open_
                 plan, seconds = better, plan.seconds + second.seconds
-                plan.model, plan.seconds = second.model, seconds
+                plan.seconds = seconds
         except GatewayError:
             pass
     plan.doubts = [x for x in doubts.values() if x]
@@ -1863,6 +1865,7 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         return plan, wrong, differences(old, plan)
     reply = ask(messages) if open_ else Reply("", {}, "", old.model, 0.0, {})
     plan, wrong, changed = settled(reply.data or {})
+    plan.model = reply.model
     wrong += _made_up(old, plan, message, wishes, shown)
 
     def undone(plan: Plan, changed: Sequence[Any]) -> list[Ask]:
@@ -1876,13 +1879,13 @@ def revise(old: Plan, message: str, wishes: Sequence[Ask], evidence: Evidence, *
         try:
             second = ask([*messages, {"role": "assistant", "content": reply.text}, {"role": "user", "content": "Correct the changes and give them again in full.\n- " + "\n- ".join(wrong[:6])}])
             better, _, other = settled(second.data or {})
+            better.model = second.model
             if other or not changed:
                 plan, changed, lost = better, other, undone(better, other)
         except GatewayError:
             pass
     plan.uncovered = list(dict.fromkeys([*(a.words for a in lost), *(a.words for a, _ in _limits_lost(plan, message))]))
     plan.uncovered = [x for x in plan.uncovered if not when.answered(plan, x, shown, ends) and not removal.answered(plan, x)]
-    plan.model = reply.model
     carried = {c.name for s in plan.sheets for c in s.columns}
     plan.cautions = {**{k: v for k, v in old.cautions.items() if k in carried}, **plan.cautions}
     plan.answers = {**old.answers, **plan.answers}

@@ -27,6 +27,7 @@ class AuditAgent:
     ) -> None:
         self.client = OllamaClient(model=model, base_url=base_url)
         self.registry = AuditToolRegistry(workspace_dir=workspace_dir, output_dir=Path(trail_path).expanduser().resolve().parent)
+        self.client.files = lambda: any(p.is_file() and not p.name.startswith(".") for p in self.registry.workspace_dir.rglob("*"))
         self.trail = AuditTrailLogger(trail_path)
         self.max_steps = max_steps
         self.on_step = on_step or (lambda msg: print(msg))

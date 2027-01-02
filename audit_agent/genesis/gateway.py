@@ -7,7 +7,9 @@
 * External providers (Gemini, Grok, any OpenAI-compatible endpoint) are off by default. One is used only when
   all of these hold: it is enabled in the policy file, its API key is in the environment, the zero-spend guard
   allows it, and — when the request carries client evidence — the engagement has been approved for it. Even then it
-  never receives a file: only column headings and up to five sample rows with the names masked (``Outline``).
+  never receives a file: only column headings and up to five sample rows with the names masked (``Outline``), and in
+  every word that goes out the names of all files of the engagement are replaced (``mask_names``).
+* No model checks its own plan while another one may be asked (``Call.avoid_model``).
 * Each call is timed, retried on transient faults, validated when structured output is asked for, and recorded
   in a usage log (no prompt text is logged, only sizes, model, latency and outcome).
 * When no reasoning engine is reachable the gateway says so plainly; callers fall back to deterministic work
@@ -17,6 +19,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -24,8 +27,10 @@ import socket
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -37,6 +42,7 @@ ROLES = ("chat", "reason", "code", "extract")
 DEFAULT_MODEL = "qwen2.5-coder:7b"            # the one model, unless the settings name another
 DEFAULT_BASE_URL = "http://localhost:11434"
 LARGEST_MODEL_B = 9.9                          # billions of parameters: a larger one does not run on a 16 GB Mac
+SMALLEST_CHECKER_B = 7.0                       # a smaller one is no judge of what this one plans, and loading it in between costs more than it tells
 MAX_CONTEXT = 8192
 KEEP_ALIVE_SECONDS = 300
 KEEP_ALIVE = "5m"
@@ -72,6 +78,7 @@ class _Local:
     used: str = ""                     # the address the model was called at since it was last unloaded
     jobs: int = 0
     policy: Path | None = None         # where the user's choice of an external provider is kept
+    names: Callable[[str], Iterable[str]] | None = None      # the names in the files of an engagement (names.py), asked for when something is about to go out
     looked: tuple[str, str, float] = ("", "", 0.0)
     freed: float = -1000.0             # when a model last left memory
 
@@ -81,11 +88,12 @@ _one = threading.RLock()               # one call at a time: a 16 GB Mac cannot 
 _count = threading.Lock()
 
 
-def configure(model: str | None = None, base_url: str | None = None, policy: Path | None = None) -> None:
+def configure(model: str | None = None, base_url: str | None = None, policy: Path | None = None, names: Callable[[str], Iterable[str]] | None = None) -> None:
     """What the settings say. Everything that uses a model reads it from here."""
     _local.model = model or DEFAULT_MODEL
     _local.base_url = (base_url or "").rstrip("/")
     _local.policy = policy
+    _local.names = names
 
 
 def local_model() -> str:
@@ -325,9 +333,74 @@ _IDS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"                       # e-mail
                   r"|\b[A-Z]{5}\d{4}[A-Z]\b"                             # PAN
                   r"|\b[A-Z]{4}0[A-Z\d]{6}\b"                            # IFSC
                   r"|(?<![\d,.])\+?\d(?:[ -]?\d){8,}(?![\d,.])", re.I)    # account, phone, Aadhaar and card numbers
-_COMPANY = re.compile(r"\b(?:[A-Z][\w&.'-]*\s+){1,6}(?:(?:Pvt|Private)\.?\s+)?(?:Ltd|Limited|LLP|Inc|Corp|Corporation|Bank|& Co)\b\.?")
+_COMPANY = re.compile(r"\b[A-Z][\w&.'-]*\s+(?:(?:[A-Z][\w&.'-]*|&)\s+){0,5}?(?:(?:Pvt|Private)\.?\s+)?(?:Ltd|(?P<word>Limited|Corporation|Bank)|LLP|Inc|Corp|& Co)\b\.?", re.I)
 _FIGURE = re.compile(r"\(?-?\s*(?:₹|rs\.?|inr)?\s*-?\d[\d,]*(?:\.\d+)?\s*%?\)?\s*(?:dr|cr)?\.?", re.I)
 _DAY = re.compile(r"\d{1,4}[-/. ](?:\d{1,2}|[a-z]{3,9})[-/. ]\d{2,4}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?", re.I)
+
+
+@functools.lru_cache(maxsize=1)
+def _ordinary() -> frozenset[str]:
+    """Words that name nobody by themselves: the everyday ones, and those by which the program tells one kind of document from another."""
+    from audit_agent.genesis.planner import _LITTLE
+    from audit_agent.tools.document_classifier import DOCUMENT_TYPES
+    from audit_agent.workpapers.corrections import _everyday
+    return _everyday() | _LITTLE | {w for kind in DOCUMENT_TYPES.values() for part in ("anchors", "strong", "weak") for said in kind[part] for w in said.split()}
+
+
+def _companies(text: str) -> list[tuple[int, int]]:
+    """Where companies stand in a text, in capitals or not. In small letters nothing shows where a name begins: everyday words in front do not
+    belong to it, and "the opening bank balance" names nobody."""
+    from audit_agent.genesis.planner import _LITTLE
+    out = []
+    for m in _COMPANY.finditer(text):
+        words = [(w.start() + m.start(), w.group()) for w in re.finditer(r"\S+", m.group())]
+        ends = next(n for n, (_, w) in enumerate(words) if re.fullmatch(r"(?:pvt|private|ltd|limited|corporation|bank|llp|inc|corp)\.?", w, re.I) or w == "&" and n == len(words) - 2)
+        first = ends
+        while first and (words[first - 1][1].casefold() not in _LITTLE or first > 1 and words[first - 2][1][0].isupper() and words[first][1][0].isupper()):
+            first -= 1                                     # "Steel Authority of India Ltd" is one name, "balance of sharma traders ltd" is none before "sharma"
+        named = [n for n in range(first, ends) if words[n][1][0].isupper() or words[n][1] != "&" and words[n][1].casefold() not in _ordinary()]
+        if not named and (m["word"] and len(words) == ends + 1 or first == ends):
+            continue
+        out.append((words[named[0] if named else first][0], m.end()))
+    return out
+
+
+def companies_in(text: str) -> list[str]:
+    return [text[a:b] for a, b in _companies(text)]
+
+
+def mask_names(text: str, names: Iterable[str] | Mapping[str, str], spared: Collection[str] | None = ()) -> str:
+    """A text in which each of these names, in any case and spacing, is replaced by "name N": the number of its place, or what ``names`` calls it.
+    Whole words only. A word that is only a part of a name ("Mehta" of "Mehta Textiles") goes as well, unless it is an everyday word or one of
+    ``spared``; None spares every part."""
+    from audit_agent.genesis import wording
+    called = names if isinstance(names, Mapping) else {n: f"name {k}" for k, n in enumerate(dict.fromkeys(names), 1)}
+    whole: dict[tuple[str, ...], str] = {}
+    for name, label in called.items():
+        for written in (name, name.replace("&", " and ")):
+            if words := tuple(wording.split(written)):
+                whole.setdefault(words, label)
+    if not whole:
+        return text
+    text = unicodedata.normalize("NFC", text)
+    there = [(m.start(), m.end(), m.group().casefold()) for m in wording._WORD.finditer(text)]
+    here = {w for _, _, w in there}
+    part: dict[str, str] = {}
+    for words, label in whole.items() if spared is not None else ():
+        for w in here.intersection(words):
+            if len(w) > 2 and not w.isdigit():
+                part[w] = label if part.get(w, label) == label else "(name)"      # a word of several names
+    part = {w: label for w, label in part.items() if w not in _ordinary() and w not in (spared or ())}
+    out: list[str] = []
+    longest, at, n = max(map(len, whole)), 0, 0
+    while n < len(there):
+        size = next((k for k in range(min(longest, len(there) - n), 0, -1) if tuple(w for _, _, w in there[n:n + k]) in whole), 0)
+        label = whole[tuple(w for _, _, w in there[n:n + size])] if size else part.get(there[n][2], "")
+        if label:
+            out += [text[at:there[n][0]], label]
+            at = there[n + max(size, 1) - 1][1]
+        n += max(size, 1)
+    return "".join([*out, text[at:]])
 
 
 @dataclass
@@ -342,6 +415,7 @@ class Outline:
         self.tables = [{"headings": [str(h) for h in t.get("headings", [])[:_MOST_COLUMNS]],
                         "rows": [list(r)[:_MOST_COLUMNS] for r in t.get("rows", [])[:SAMPLE_ROWS]]} for t in self.tables[:_MOST_TABLES]]
         self._names: dict[str, str] = {}
+        self._known: dict[str, str] = {}                   # every name of the engagement's files, also those in no row that is shown
 
     def _mask(self, value: Any) -> str:
         if value is None or value != value:
@@ -363,10 +437,24 @@ class Outline:
             self._names[key] = f"{kind} {sum(v.startswith(kind) for v in self._names.values()) + 1}"
         return self._names[key]
 
+    def called(self, names: Iterable[str]) -> dict[str, str]:
+        """What each name is called outside: as in the rows that are shown, or with a number of its own."""
+        self.shown()
+        kept = [" ".join(n.split()).casefold() for n in names]
+        new = [n for n in dict.fromkeys(kept) if n and n not in self._names]
+        first = sum(v.startswith("name") for v in self._names.values()) + 1
+        numbered = {**self._names, **{n: f"name {k}" for k, n in enumerate(new, first)}}
+        self._known = {n: numbered[n] for n in kept if n}
+        return numbered
+
+    def headings(self, n: int) -> list[str]:
+        """The headings of a table as they go out: one can be a name itself, where a table has a column for each party."""
+        return [mask_names(_IDS.sub("(id)", h), self._known, None) for h in self.tables[n]["headings"]]
+
     def shown(self) -> str:
         lines = []
         for n, table in enumerate(self.tables, 1):
-            lines.append(f"Table {n}. Columns: " + " | ".join(_IDS.sub("(id)", h) for h in table["headings"]))
+            lines.append(f"Table {n}. Columns: " + " | ".join(self.headings(n - 1)))
             lines += [f"  row {k}: " + " | ".join(self._mask(v) for v in row) for k, row in enumerate(table["rows"], 1)]
         return "\n".join(lines)
 
@@ -376,7 +464,10 @@ class Outline:
         for name in sorted(self._names, key=len, reverse=True):
             if len(name) > 2:
                 text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", self._names[name], text, flags=re.I)
-        return _COMPANY.sub("(name)", _IDS.sub("(id)", text))[:_MOST_REQUEST]
+        text = _IDS.sub("(id)", text)
+        for a, b in reversed(_companies(text)):
+            text = f"{text[:a]}(name){text[b:]}"
+        return text[:_MOST_REQUEST]
 
 
 def holds_rows(text: str) -> bool:
@@ -387,15 +478,18 @@ def holds_rows(text: str) -> bool:
 def outgoing(call: "Call") -> list[dict[str, str]]:
     """The messages of a call as an external provider gets them, or NotPermitted when they cannot be made safe.
     With an outline they are built anew from the program's own instruction, the user's covered words and the outline.
-    Without one only a short question goes, never text that holds rows of a file."""
+    Without one only a short question goes, never text that holds rows of a file. In both every name of the engagement's files is replaced."""
+    names = tuple(_local.names(call.engagement_id)) if _local.names is not None and call.engagement_id else ()      # NotPermitted when a file cannot be read
     if call.outline is not None:
+        called = call.outline.called(names)
+        headings = {w.casefold() for n in range(len(call.outline.tables)) for h in call.outline.headings(n) for w in re.findall(r"\w+", h)}
         return [{"role": "system", "content": call.instruction},
-                {"role": "user", "content": f"REQUEST: {call.outline.cover(call.request)}\n\nTABLES\n{call.outline.shown()}"}]
+                {"role": "user", "content": f"REQUEST: {call.outline.cover(mask_names(call.request, called, headings))}\n\nTABLES\n{call.outline.shown()}"}]
     own = [bool(call.instruction) and m.get("role") == "system" and m.get("content") == call.instruction for m in call.messages]     # the program's own words
     said = [m.get("content") or "" for m, ours in zip(call.messages, own) if not ours]
     if sum(map(len, said)) > _MOST_REQUEST or any(map(holds_rows, said)):
         raise NotPermitted("This request holds the contents of a file, and those never leave this computer.")
-    return [{"role": m["role"], "content": call.instruction if ours else Outline().cover(m.get("content") or "")} for m, ours in zip(call.messages, own)]
+    return [{"role": m["role"], "content": call.instruction if ours else Outline().cover(mask_names(m.get("content") or "", names))} for m, ours in zip(call.messages, own)]
 
 
 # ------------------------------------------------------------------------------------------------ providers
@@ -619,6 +713,7 @@ class Call:
     prefer_local: bool = True
     schema: dict[str, Any] | None = None  # when set, the reply is held to this JSON schema (as far as the provider can)
     model: str = ""                    # one model for a whole assignment, so a small Mac never swaps between two
+    avoid_model: str = ""              # the model whose work is checked: it is asked only when no other one may be, or none answers
     outline: Outline | None = None     # what an external provider gets in place of the messages, with the two below
     instruction: str = ""              # the program's own words, which hold nothing of the client
     request: str = ""                  # the user's words
@@ -682,7 +777,7 @@ class Gateway:
 
     def candidates(self, call: Call) -> list[tuple[Provider, dict[str, Any]]]:
         """The models this call may use, best first. Of the local ones that is the model in the settings; another one
-        stands in only when that one is not installed."""
+        stands in when that one is not installed, or is the one to be avoided and the other is no smaller than a 7B."""
         found: list[tuple[float, Provider, dict[str, Any]]] = []
         for provider in self.providers:
             if not self.permitted(provider, call)[0] or not provider.reachable()[0]:
@@ -692,6 +787,8 @@ class Gateway:
             chosen = [m for m in models if m["model"] == wanted] if provider.local and not getattr(provider, "_only", "") or call.model else models
             if call.model and not chosen:
                 continue
+            if chosen and provider.local and call.avoid_model == wanted and not call.model:
+                chosen += [m for m in models if m["model"] != wanted and billions(m["model"], str(m.get("parameters") or "")) >= SMALLEST_CHECKER_B]
             for model in chosen or models:
                 fit = _role_fit(model, call.role)
                 if fit <= 0 or (provider.local and not _fits_memory(model)):
@@ -701,7 +798,7 @@ class Gateway:
                 if provider.local and call.prefer_local:
                     score += 1000
                 found.append((score, provider, model))
-        found.sort(key=lambda x: -x[0])
+        found.sort(key=lambda x: (x[2]["model"] == call.avoid_model, -x[0]))
         return [(p, m) for _, p, m in found]
 
     # ------------------------------------------------------------------ calls
@@ -749,6 +846,7 @@ class Gateway:
     def _log(self, provider: Provider, model: str, call: Call, seconds: float, outcome: str, usage: dict) -> None:
         note(self.home, {"provider": provider.name, "model": model, "role": call.role, "local": provider.local,
                          "engagement": call.engagement_id, "seconds": round(seconds, 2), "outcome": outcome,
+                         **({"checks_work_of": call.avoid_model, "own_work": model == call.avoid_model} if call.avoid_model else {}),
                          "prompt_chars": sum(len(m.get("content") or "") for m in call.messages), **usage})
 
     # ------------------------------------------------------------------ benchmarks

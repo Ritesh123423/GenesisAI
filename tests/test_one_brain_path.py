@@ -1,5 +1,6 @@
 """Every question to a model takes one way. Without tools the gateway chooses who answers: a provider the user switched on may get a question
-that holds nothing of a file, and everything else stays with the local model. With tools the call stays here and is written down all the same."""
+that belongs to no engagement and no uploaded file, and everything else stays with the local model. With tools the call stays here and is written
+down all the same."""
 
 import json
 import sys
@@ -13,6 +14,7 @@ import test_phase_a as base  # noqa: E402
 from test_planner import PAGE  # noqa: E402
 
 from audit_agent.agent import answering, retrieval  # noqa: E402
+from audit_agent.agent.loop import AuditAgent  # noqa: E402
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError  # noqa: E402
 from audit_agent.genesis import gateway  # noqa: E402
 
@@ -88,6 +90,26 @@ class WhoAnswers(Paths):
         again, _ = self.ask("The lessee pays all taxes on the premises.", client=client)
         self.assertEqual((answer["message"]["content"], again["message"]["content"], self.outside.got), ("from here", "from here", []))
 
+    def test_an_engagement_or_an_uploaded_file_keeps_every_question_here(self):
+        """A figure and a name in a sentence look like no row of a table, and are the client's all the same."""
+        said = "Director Rakesh Bhandari took a loan of 4,50,000, is that allowed?"
+        policy = gateway.Policy({"outside": True}, {"outside": True}, {"outside": ["e1"]})            # not even with the engagement approved
+        policy.save(self.home / "model_policy.json")
+        in_engagement, with_file = OllamaClient(), OllamaClient()
+        in_engagement.engagement_id, with_file.files = "e1", lambda: True
+        for client in (in_engagement, with_file):
+            for asked in (None, False):                  # a caller who calls it harmless changes nothing
+                answer, _ = self.ask(said, client=client, confidential=asked)
+                self.assertEqual((answer["message"]["content"], client.answered_by, self.outside.got), ("from here", "ollama", []))
+
+    def test_the_agent_knows_of_the_files_in_its_folder(self):
+        folder = self.home / "work"
+        folder.mkdir()
+        agent = AuditAgent(workspace_dir=folder, trail_path=self.home / "trail.jsonl", on_step=lambda _: None)
+        self.assertFalse(agent.client.files())
+        (folder / "ledger.csv").write_text("Party,Amount\n", encoding="utf-8")
+        self.assertTrue(agent.client.files())
+
     def test_names_and_numbers_that_identify_someone_are_covered(self):
         self.ask("Is Meher Textiles Pvt Ltd with PAN ABCPM1234K a related party?")
         sent = json.dumps(self.outside.got)
@@ -116,7 +138,8 @@ class WhoAnswers(Paths):
         self.ask("What does substantive testing mean?", tools=TOOL)
         gateway.chat_local({"model": gateway.DEFAULT_MODEL, "messages": [{"role": "user", "content": "write a program"}]})
         lines = self.lines()
-        self.assertEqual([(x["provider"], x["role"]) for x in lines], [("outside", "chat"), ("ollama", "chat"), ("ollama", "tools"), ("ollama", "code")])
+        self.assertEqual([(x["provider"], x["role"], x["outcome"]) for x in lines], [("outside", "chat", "ok"), ("outside", "chat", "not_permitted"), ("ollama", "chat", "ok"), ("ollama", "tools", "ok"), ("ollama", "code", "ok")])
+        self.assertEqual(len(self.outside.got), 1)       # the rows were refused before anything was sent
         for word in ("substantive", "Meher", "45,000", "program", "outside from"):
             self.assertNotIn(word, json.dumps(lines))
 
@@ -152,14 +175,13 @@ class ThroughTheWholeChat(Paths, base.PhaseAServer):
         self.assertEqual(status, 200)
         return [json.loads(b.split("\n")[1][6:]) for b in data.decode().split("\n\n") if b.startswith("event: ")][-1]
 
-    def test_a_plain_question_goes_out_without_the_engagement_and_the_reply_says_so(self):
-        final = self.turn_of("What is the difference between a test of controls and a substantive test?")
-        self.assertIn("from outside", final["content"])
-        self.assertIn("Answered by outside, the external provider you switched on", final["content"])
-        sent = json.dumps(self.outside.got)
-        self.assertNotIn("Engagement context", sent)
-        self.assertNotIn("FY2026", sent)
-        self.assertNotIn("FY 2026", sent)
+    def test_nothing_said_in_an_engagement_goes_out(self):
+        """Every conversation belongs to an engagement, so the local model answers it, a plain question as well."""
+        for words in ("What is the difference between a test of controls and a substantive test?", "Director Rakesh Bhandari took a loan of 4,50,000, is that allowed?"):
+            final = self.turn_of(words)
+            self.assertIn("from here", final["content"])
+            self.assertNotIn("the external provider you switched on", final["content"])
+        self.assertEqual(self.outside.got, [])
         self.assertEqual([b for b in self.here if b.get("tools")], [])
 
     def test_a_question_about_a_file_stays_here(self):

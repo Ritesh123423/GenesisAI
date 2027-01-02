@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Callable
 
 from audit_agent.agent.context_budget import RESERVED_OUTPUT_TOKENS, estimate_request, overflow_counts
 from audit_agent.genesis import gateway
@@ -73,8 +73,9 @@ class OllamaClient:
         self.num_ctx = num_ctx if num_ctx is not None else _runtime_options["num_ctx"]
         self.keep_alive = keep_alive if keep_alive is not None else _runtime_options["keep_alive"]
         self.last_usage: dict[str, Any] | None = None
-        self.confidential: bool | None = None            # True: what is asked here holds client evidence; None: the messages are looked at
-        self.engagement_id = ""
+        self.confidential: bool | None = None            # True: what is asked here holds client evidence
+        self.engagement_id = ""                          # with an engagement, or a file the questions may be about, everything is client evidence,
+        self.files: Callable[[], bool] = lambda: False   # whatever it looks like: a name and a figure in a sentence are no row of a table
         self.instruction = ""                            # the program's own words in the system message, which hold nothing of a client
         self.answered_by = ""                            # "ollama", or the external provider that gave the last answer
 
@@ -222,10 +223,10 @@ class OllamaClient:
 
 
     def _ask(self, payload: dict[str, Any], wait: float, confidential: bool | None) -> dict[str, Any]:
-        """One question without tools, through the gateway. The answer has the shape of Ollama's."""
+        """One question without tools, through the gateway. The answer has the shape of Ollama's. What belongs to an engagement or stands beside an uploaded
+        file stays with the local model, also when the caller says otherwise."""
         messages, options = payload["messages"], {**payload["options"], "keep_alive": payload["keep_alive"]}
-        if confidential is None:
-            confidential = any(gateway.holds_rows(str(m.get("content") or "")) for m in messages if m.get("content") != self.instruction)
+        confidential = bool(confidential or self.engagement_id or self.files())
         call = gateway.Call("chat", messages, confidential=confidential, engagement_id=self.engagement_id, timeout=wait, retries=0,
                             options=options, prefer_local=confidential, schema=payload.get("format"), instruction=self.instruction)
         ways: list[gateway.Provider] = [gateway.OllamaProvider(self.base_url, self.model)]

@@ -44,6 +44,7 @@ from audit_agent.agent.context_budget import fit_json
 from audit_agent.agent.model_runtime import InferenceTestBusy, ModelRuntime
 from audit_agent.agent.ollama_client import OllamaClient, OllamaError
 from audit_agent.genesis import gateway
+from audit_agent.genesis.names import OfEngagements
 from audit_agent.platform.auth import AuthService, TooManyAttempts
 from audit_agent.platform.catalog import list_audit_procedures, list_workpaper_templates
 from audit_agent.platform.db import PlatformDB
@@ -214,6 +215,7 @@ class PlatformAPI:
         self.model_config_path = self.output_dir / "model_config.json"
         self.model_runtime = (getattr(app_state, "model_runtime", None)
                               or ModelRuntime(self.model_config_path))
+        self.model_runtime.names = OfEngagements(self.db)       # covered before anything goes out
         self._init_capability_schema()
 
     def _init_capability_schema(self) -> None:
