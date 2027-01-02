@@ -537,11 +537,17 @@ def _not_given(text: str, above: str, note: Note) -> list[str]:
     return list(dict.fromkeys(missing))
 
 
-def _says_so(text: str, above: str, terms: set[str], missing: list[str]) -> bool:
+def _says_so(text: str, above: str, terms: set[str], missing: list[str], title: str) -> bool:
     """Whether a note stands behind a statement: every figure of the statement is in the note, on the same side ("more than", "not exceeding"), and at least two of its words are. An item of one word
     ("- GST [1]") is read with the line above its list."""
     own = _terms(text)
-    return not missing and (len(own & terms) >= 2 or len(own) == 1 and own <= terms and len(_terms(above) & terms | own) >= 2)
+    if missing:
+        return False
+    if len(own & terms) >= 2 or len(own) == 1 and own <= terms and len(_terms(above) & terms | own) >= 2:
+        return True
+    name, _, subject = title.partition(": ")              # "Clause (xi) asks about fraud": its number, its subject and a verb
+    numbers = {w for w in own if w.isdigit() or w in _ROMAN}
+    return bool(numbers and _terms(subject) & own) and len(own - numbers - _terms(f"{name} {subject}") - terms) <= 1
 
 
 def _weighed(answer: str, found: list[Note]) -> tuple[str, set[int], set[int], dict[int, dict[int, list[str]]]]:
@@ -561,7 +567,7 @@ def _weighed(answer: str, found: list[Note]) -> tuple[str, set[int], set[int], d
             for i in map(int, re.findall(r"\d+", m.group())):
                 if i not in has or i in only_title:
                     marked.add(i)
-                elif _says_so(text, above, has[i], missing := _not_given(part, above, found[i - 1])):
+                elif _says_so(text, above, has[i], missing := _not_given(part, above, found[i - 1]), found[i - 1].title):
                     backing.add(i)
                 else:
                     wrong.setdefault(start + m.start(), {})[i] = missing

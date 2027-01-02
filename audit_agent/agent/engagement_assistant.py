@@ -2006,13 +2006,16 @@ class EngagementAssistantService:
             return knowledge.passages(question, **where)
 
     def _asks_the_law(self, prepared: PreparedTurn, prompt: str) -> bool:
-        """Whether a message in a chat with files only asks what a standard or law says that it names. Not when a file came with it, when it speaks of a file,
-        or when another word of it heads a column or names a sheet: "which dues are late under CARO 3(vii)?" is about the register of dues."""
-        if not prepared.inventory or prepared.sent_now or self._reading(prepared, prompt).kind != "question" or self._OF_A_FILE.search(prompt) or completion.of_these_files(prompt):
+        """Whether a message in a chat with files only asks what a standard or law says that it names. Not when it speaks of a file, or when another word of it
+        heads a column or names a sheet: "which dues are late under CARO 3(vii)?" is about the register of dues. Nor when a file came with it that is about
+        the subject of that provision."""
+        if not prepared.inventory or self._reading(prepared, prompt).kind != "question" or self._OF_A_FILE.search(prompt) or completion.of_these_files(prompt):
             return False
         words = knowledge.besides(prompt)
-        if words is None or not self._sources(prepared, prompt):
+        if words is None or not (sources := self._sources(prepared, prompt)):
             return False
+        if prepared.sent_now:
+            words |= knowledge.words_of(sources[0].title.partition(": ")[2])
         held = planned_work.sources(prepared)
         frames = prepared.evidence.frames.values() if held is not None else []
         return not words & knowledge.words_of(" ".join([*(f.source for f in frames), *(str(c) for f in frames for c in f.df.columns)]))

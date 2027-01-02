@@ -210,6 +210,14 @@ class UnderTheAnswer(unittest.TestCase):
             text, cited, backed = knowledge.sourced(answer, self.dues)
             self.assertEqual((cited, backed, self.refusal in text), (False, False, True), answer)
 
+    def test_the_number_of_a_clause_and_its_subject_are_what_the_note_is_called(self):
+        """"Clause (xi) asks about fraud" is all that "which clause asks about fraud?" wants to know."""
+        fraud = knowledge.passages("clause (xi) of CARO")
+        for answer, want in (("Clause (xi) asks about fraud [1].", True), ("The clause of CARO that asks about fraud is clause (xi) [1].", True), ("Fraud ke baare me clause (xi) hai [1].", True),
+                             ("Clause 11 of CARO 2020 deals with whistle-blowers [1].", True), ("Clause (ii) asks about fraud [1].", False), ("Clause (xi) asks about penguins [1].", False),
+                             ("Clause (xi) covers fraud in gold trading [1].", False), ("This asks about fraud [1].", False), ("See clause (xi) of CARO [1].", False)):
+            self.assertEqual(knowledge.sourced(answer, fraud)[2], want, answer)
+
     def test_a_number_that_stands_for_no_source_goes_however_it_is_written(self):
         for written, want in (("[1, 7]", "[1]"), ("[7, 1]", "[1]"), ("[1; 7]", "[1]"), ("[1 and 7]", "[1]"), ("[1-3]", "[1]"), ("[1][7]", "[1]"), ("[1], [7]", "[1]"), ("[source 1]", "[1]"), ("[Sources: 1, 7]", "[1]"), ("(source 1)", "[1]"),
                               ("[ 1 ]", "[1]"), ("[1, 1]", "[1]"), ("[sources 9]", ""), ("[7]", ""), ("[0]", ""), ("[7, 8]", ""), ("[7][8]", ""), ("(sources 7 and 8)", ""), ("[source]", ""), ("[]", "")):
@@ -480,6 +488,12 @@ class InTheChat(Paths, base.PhaseAServer):
         self.says = "Clause (xi) asks about fraud, and a report under section 143(12) is filed in Form ADT-4 [1]."
         final = self.turn_of("Which clause of CARO asks about fraud, and which form is filed?", session)
         self.assertEqual((final["status"], final["warnings"]), ("COMPLETED", []))
+        dues = self.upload("dues.csv", b"Statutory head,Amount\nESI,900\nPF,1500\n")
+        for evidence, law in (([self.upload("rent_2.csv", b"Party,Rent\nAsha,1300\nVimal,1600\n")], True), ([dues], False)):          # a file that comes with the question
+            self.says = "Arrears of undisputed statutory dues outstanding for more than six months are reported [1]."
+            status, _, data = self.raw("POST", f"/api/engagements/{self.engagement}/assistant/turn", {"prompt": "What must be reported under CARO 3(vii)?" + PAGE, "evidence_ids": evidence, "session_id": None})
+            final = [json.loads(b.split("\n")[1][6:]) for b in data.decode().split("\n\n") if b.startswith("event: ")][-1]
+            self.assertEqual("**Sources**" in final["content"] and final["status"] == "COMPLETED", law, final["content"])
         for about_the_file in ("Which dues must be reported under CARO 3(vii)?", "What does this file show for CARO 3(vii)?", "Check the rent list against section 186"):
             self.assertNotIn("**Sources**", self.turn_of(about_the_file, session)["content"], about_the_file)
 
