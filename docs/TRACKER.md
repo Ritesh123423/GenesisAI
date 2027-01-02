@@ -266,6 +266,34 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Work order, phase 6: SA 230 workpaper revisions (2 Jan 2027)
+
+Commit: `c4ce49b` (and `a5db416` for what GitHub found in phase 5, see below).  
+Tests: 1,242 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 458 (limit 463).  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+What changed:
+
+4. **By, When and Why on the workpaper.** The sheet "Revision log" has the columns By, When, What you said, Why and Evidence for every change made through the chat, an undo included. Where no reason was given it says so. A log written before is read as it stands and goes on in the new columns (`workpapers/pack.py`, `workpapers/revision.py`).
+5. **Every version is kept and can be opened.** `artifacts.revise` keeps each version with who, when, request, reason, evidence and review state; the single copy kept until now is taken over as a version. A kept file that was altered on the disk is not handed out. Routes: `GET …/artifacts/<id>/versions` and `…/versions/<n>/download`. On the page each file card has "Versions", and an engagement has a tab "Generated files", so that a second person can find the file.
+6. **A figure of the client is changed only with a reason and an evidence reference** (`workpapers/grounds.py`). Without them the old figure stays, the reply is Partial and asks for what is missing in one question; the answer completes the change. Evidence is a file of the engagement, a document with its number or date, or a file sent with the message. The file the wrong figure was taken from counts only if the new figure stands in it. Read by position in the sentence, no list of reasons. A blank cell, or a figure the user typed in themselves, needs none.
+7. **A change takes the sign-off away.** The file goes to Pending review, and the name and date in the workbook's sign-off block are cleared, also after an undo. Whoever made or changed a file cannot sign it off (403), and a version that changed since it was opened is not signed. The same holds for the papers of the workpaper register, whose edits now keep the old words; an approval can no longer change a conclusion that is already there.
+
+Found while testing and fixed: a file from any earlier message would have counted as evidence for a later correction; now only one sent with the message, or named. Undoing a correction asked for its evidence again.
+
+GitHub's run for phase 5 had failed although all tests passed on this Mac: two tests from phases 1B and 3 need the Mac sandbox and were not marked so (Linux reported Failed instead of Blocked), and one reused variable name gave 35 type errors. Both fixed in general: the tests are marked, the variable has its own name.
+
+Trial with the real model on a made-up payroll file: "Bharat ka PF galat hai, 1,620 hona chahiye" gave Partial with the question and the old figure; "register me ulta type ho gaya tha, challan CH-88 dekh lo" completed it in the same workbook.
+
+Changed expectations in existing tests, all from the order: a correction of a figure without grounds is Partial first (`test_corrections.py`, `test_amend.py`), the log column "Date" is "When", and the auditor who prepared a paper gets 403 where the same person could approve it (`test_platform_api.py`, `test_platform_phase3.py`, `test_stage1_2_procedures.py`).
+
+Limits:
+
+- The program records which document is named; it does not open it to see whether it shows the new figure. The log says whether it is a file of the engagement or only named by the user.
+- A change that is no figure (a colour, a name, a column) needs no reason; the log then says "No reason given".
+- A single account cannot sign off its own papers. A reviewer who changes a file becomes one of its preparers, and a third person has to sign.
+- A reviewer's name typed in the chat is only a name in the workbook. The sign-off that counts is the one under the reviewer's own account.
+
 ## Work order, phase 5: cash and bank classes (2 Jan 2027)
 
 Commit: `a041a7f`.  
