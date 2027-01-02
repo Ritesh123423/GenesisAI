@@ -266,6 +266,40 @@ Causes, read after the scores and **not fixed**:
 
 The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with the Mac on battery, where `caffeinate` does not keep it awake. 20 to 24 and 26 to 36 were asked while it slept and woke. None of those replies names a failure of the model, but an effect on them cannot be ruled out. 12, 16 and 45 were asked while it was awake.
 
+## Files that stopped a chat (2 Jan 2027)
+
+Commits: `5253ed6`, `d518769` and `81d6e09`.  
+Tests: 1,282 passed, 12 skipped, 0 failed; the three labs unchanged (176 of 176, 485 of 487, 51 of 51)  
+Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
+
+Reported from the app: "use this" and "use only the final sheet …" ended with "The assistant could not complete this turn.", and the first message of the chat was answered with "Please provide the document for analysis." although a file was attached.
+
+| Cause | What the program does now | Where |
+|---|---|---|
+| The workbook was saved as "Strict Open XML", a form of .xlsx the Excel library cannot open. A chat keeps its files, so every later message failed too | Excel, Word and PowerPoint files in this form are read like any other. The stored original is never changed | `tools/office_file.py` |
+| One file that cannot be opened (damaged, password) stopped the whole turn | It is set aside and named with the reason and what to do; the other files are worked on and the reply is Partial. When no file opens, nothing is started and the reply says why | `agent/engagement_assistant.py` |
+| An error in the program was not logged anywhere | The kind of error is told, the full cause stands in the window the app was started from | the same |
+| The planner's own line was passed on unread | The local model reads what the line wants: a decision, or documents, and for each document which attached file holds it. Only when nothing it asks for is missing, every check that fits the files is made instead; the reply says so and is never plain Completed. Any other question is still asked. File names do not go to an outside provider for this | `agent/planned_work.py` |
+| The model limited a list of accounts to "account number is not blank", which nobody asked for. Accounts with amounts but without a number were not in the paper, only its second sheet counted them, and the reply said Completed | Such a condition on the name or number the rows go by is taken out when a row it shuts out has an amount. The rows stay, and the reply says how many have no number. Who asks for only those with a number still gets only those | `genesis/blanks.py`, `genesis/planner.py` |
+| Found with its tests: "Locker No != ''" was read as "is empty", the opposite | Read the right way round, also as `<>` | `genesis/rules.py` |
+| A workbook with hundreds of sheets took minutes: it was opened again for every sheet, and the period was looked up again for every table | Opened once for its visible sheets, each period looked up once. The three files of the report (679 sheets): 34 seconds without the model, before more than 4 minutes | `genesis/evidence.py`, `workpapers/readers.py`, `workpapers/full_review.py` |
+
+Trial with the real model on 36 made-up lines: 34 read right. The other two asked for a file although it was attached, which is the harmless side. A first wording of the question read 17 of 20 right, and its three misses were of the harmful kind (a document that was not attached was taken as attached), so it was replaced.
+
+The messages of the report once more with the real model, on a local copy, counts only:
+
+| Message | Before | Now |
+|---|---|---|
+| "please analyse the following document ..." | "Please provide the document" | Partial, a working paper of 9 sheets, 32 open points named |
+| "use this" | stopped with an error | Asks what to make from the file |
+| "use only the final sheet and make the workpaper ..." | stopped with an error | Completed. Only the sheet with "final" in its name is used; all 325 accounts are in the paper and both amount columns add up to the sheet's own totals |
+
+Only rows, totals and sources were compared, not whether the layout is the one wanted. Sent alone in a new chat, before the last of the three commits, the third message gave a Partial with all 325 accounts and three open points named.
+
+Also corrected: the two errors GitHub's type check counted above its limit since `e120d88` (603 against 601).
+
+Limit: a file uploaded before this stays marked as failed in the Evidence Register until it is uploaded again; in a chat it is read.
+
 ## Work order, phase 7: last corrections and final scoring (2 Jan 2027)
 
 Commits: `2824a57`, `107f997` (what GitHub found in phases 6 and 7, see below) and `2b4f601` (what the real model showed).  
