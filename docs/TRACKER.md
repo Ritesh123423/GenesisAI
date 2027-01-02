@@ -268,8 +268,8 @@ The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with th
 
 ## Work order, phase 7: last corrections and final scoring (2 Jan 2027)
 
-Commit: `2824a57` (and `107f997` for what GitHub found in phases 6 and 7, see below).  
-Tests: 1,257 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463).  
+Commits: `2824a57`, `107f997` (what GitHub found in phases 6 and 7, see below) and `2b4f601` (what the real model showed).  
+Tests: 1,258 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463).  
 Pattern count: planner 356 / 1,410 / 1,305 and readers 69 / 512 / 3,063, both the same.
 
 What changed:
@@ -280,9 +280,11 @@ What changed:
 4. **Long notes are split by heading,** not cut at 1,200 characters. Each part is found and cited by its own heading ("Branch manual: Vehicle log books").
 5. **"Which clause of CARO asks about fraud, and which form is filed?"** is answered from clause (xi): Form ADT-4, section 143(12). A question that names a law without a number is looked up by subject in the content of that law.
 
-Found while testing and fixed: in a chat that held a file, "What must be reported under CARO 3(vii)?" was answered with rows of that file and marked Completed. A pure question on a law or standard is now answered from the library there too, unless a word of it heads a column or names a sheet. "²" in a text stopped the reader of figures.
+Found while testing and fixed: in a chat that held a file, "What must be reported under CARO 3(vii)?" was answered with rows of that file and marked Completed. A pure question on a law or standard is now answered from the library there too, unless a word of it heads a column or names a sheet, or a file about that very subject came with it. "Clause (xi) asks about fraud [1]" lost its source, because only one of its words stands in the text of the clause; its number and subject now count. "²" in a text stopped the reader of figures.
 
 GitHub's run for phase 6 passed all tests (Linux: 1,101 passed, 153 blocked) but ended Failed: 604 type errors, 3 over the limit of 601, from one variable name used for two things. Phase 7 added 5 from one line. Types are checked only there. Both corrected in `107f997`; no behaviour changed.
+
+Trial with the real model, a bank statement attached: "Which clause of CARO asks about fraud, and which form is filed?" gave clause (xi) and Form ADT-4 with the source, Completed, in 10 seconds.
 
 Changed expectations in existing tests, from point 1: the made-up bank list of `test_honest_checker.py` got a maturity date for its deposit, and the list without one is now a test of its own that must ask.
 
