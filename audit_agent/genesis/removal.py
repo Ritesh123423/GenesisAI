@@ -5,6 +5,8 @@ Whether rows are to go or to stay is read by the local model from the whole sent
 gives what is to go, ``take`` turns what it speaks of into tests on the columns of the file and keeps them with the plan, ``into`` writes the
 opposite of these tests into the condition of a sheet, whatever the model made of it, and ``kept`` compares every row of the finished table
 with them once more: no row that stands in it may meet one. Words that can mean both are put to the user as one question (``question``).
+So is a description the model took for rows to be shown while a word of removal stands next to it: ``tripwire`` is a second look that knows
+nothing of the model's. It is a reason to ask and never one to take anything out.
 """
 from __future__ import annotations
 
@@ -45,7 +47,7 @@ def _heard(text: str, later: bool) -> list[intent.Said]:
     for n, one in enumerate(found):
         beside = [(found[k], text[min(one.to, found[k].to):max(one.at, found[k].at)]) for k in (n - 1, n + 1) if 0 <= k < len(found)]
         if one.stands in (intent.IN, intent.OPEN) and one.sure < intent.FIRM and any(x.stands == intent.OUT and _joined_by(between) for x, between in beside) \
-                or one.stands == intent.OPEN and one.gone >= intent.LIKELY and any(x.stands == intent.IN and _one_clause(between) for x, between in beside):
+                or one.stands == intent.OPEN and one.sure and one.gone >= intent.LIKELY and any(x.stands == intent.IN and _one_clause(between) for x, between in beside):
             found[n] = replace(one, stands=intent.OUT)
     return found
 
@@ -111,8 +113,47 @@ def question(text: str, frames: Sequence[Frame], ends: Any = None, later: bool =
 
 
 def unsure(text: str, frames: Sequence[Frame], ends: Any = None, later: bool = False) -> list[intent.Said]:
-    """Descriptions of rows of which nobody can tell whether they are to go or are the only ones wanted."""
-    return [s for s in _heard(text, later) if s.stands == intent.OPEN and any(_speaks_of_rows(s, f, ends) for f in frames)]
+    """Descriptions of rows of which nobody can tell whether they are to go or are the only ones wanted: the model wavers, or a word of removal next to one speaks against it."""
+    open_ = [s for s in _heard(text, later) if s.stands == intent.OPEN and any(_speaks_of_rows(s, f, ends) for f in frames)]
+    return sorted([*open_, *crossed(text, frames, ends, later)], key=lambda s: s.at)
+
+
+# the rows stand behind the first ones and before the others, as a rule; "-": with any ending
+_AHEAD, _BEHIND = "remov- exclud- except drop-".split(), "hata- chhod- nikal- मत बिना".split()
+
+
+def tripwire(text: str) -> list[tuple[int, int, bool]]:
+    """Where a word of removal stands in a text, and whether the rows it means should stand behind it. Only ever a reason to ask."""
+    def is_one(word: str, of: Sequence[str]) -> bool:
+        return any(word.startswith(w[:-1]) if w.endswith("-") else word == w for w in of)
+    found = [(m.start(), m.end(), m.group().casefold()) for m in wording._WORD.finditer(text)]
+    return [(a, b, is_one(w, _AHEAD)) for a, b, w in found if is_one(w, _AHEAD) or is_one(w, _BEHIND)]
+
+
+def crossed(text: str, frames: Sequence[Frame], ends: Any = None, later: bool = False) -> list[intent.Said]:
+    """Descriptions of rows the model took for rows to be shown although a word of removal stands next to them, in the same clause, that belongs to no
+    other description and to no other thing ("remove the borders from the cash receipts")."""
+    out: list[intent.Said] = []
+    found = _heard(text, later)
+    for start, end, ahead in tripwire(text) if any(s.stands == intent.IN for s in found) else []:
+        if (around := next((s for s in found if s.at < end and start < s.to), None)) is not None:
+            halves = [h for h in (text[around.at:start], text[end:around.to]) if h.strip()]      # "the receipts except the cash ones", taken for one description
+            near = [around] if len(halves) == 2 and any((one := _item(h, 0, f, _values(f), ends, ())).tests and not one.left for h in halves for f in frames) else []
+        else:
+            before = [s for s in found if s.to <= start and _one_clause(text[s.to:start])][-1:]
+            after = [s for s in found if s.at >= end and _one_clause(text[end:s.at])][:1]
+            near = [*after, *before] if ahead else [*before, *after]
+        if near and all(s.stands == intent.IN for s in near) and not _another_thing(text[near[0].to:start] or text[end:near[0].at], frames) and near[0].words not in {s.words for s in out} \
+                and any(_speaks_of_rows(replace(near[0], gone=1.0), f, ends) for f in frames):
+            out.append(replace(near[0], stands=intent.OPEN))
+    return out
+
+
+def _another_thing(between: str, frames: Sequence[Frame]) -> bool:
+    """Whether the words between a word of removal and a description name what it is really about: the look, a tax, the list itself, a column."""
+    words = wording.split(_FROM_LIST.sub(" ", between))
+    it = {w for w, behind in zip(words, [*words[1:], ""]) if behind not in ("se", "से")}      # "ko total se hata do": out of the total
+    return bool(it & (_NOT_ROWS | _TAXES | {"list"})) or any(_names(between, c) for f in frames for c in f.kinds)
 
 
 def _speaks_of_rows(s: intent.Said, f: Frame, ends: Any) -> bool:
@@ -772,15 +813,18 @@ def put_back(sheet: Any, undone: Sequence[str]) -> None:
 # ---------------------------------------------------------------------------------------------- the finished table held against it
 def kept(made: Any, plan: Any, ends: Any, frames: Sequence[Frame] = ()) -> list[str]:
     """Why a finished table is not Completed: rows stand in it that were to be taken out, others were lost with them, or nobody could tell which are meant."""
+    from audit_agent.genesis import when
     sheet, table, out = made.sheet, made.table, []
     every = [*([made.main] if made.main is not None else []), *(f for f in [*made.frames, *frames] if f.name in sheet.tables)]
+    doubt = "this can mean that these rows are to go, or that only they are wanted. Nothing was taken out of “{}” for it. Which of the two do you mean?"
+    out += [f"“{s.words}”: {doubt.format(sheet.name)}" for s in crossed(when.plain(plan.request), every, ends) if s.words not in plan.removed]      # from the message itself, whatever the plan kept of it
     for words, entry in plan.removed.items():
         if entry.get("why") == "twice":
             n = entry.get("count")
             out.append(f"“{words}”: {f'{n} rows of your file stand there more than once' if n else 'rows that stand there more than once'} are still in “{sheet.name}”. The file does not show which of them is the true one, so please tell me which to take out")
             continue
         if entry.get("why") == "open":
-            out.append(f"“{words}”: this can mean that these rows are to go, or that only they are wanted. Nothing was taken out of “{sheet.name}” for it. Which of the two do you mean?")
+            out.append(f"“{words}”: {doubt.format(sheet.name)}")
             continue
         if entry.get("why"):
             out.append(f"“{words}”: I could not tell which rows are meant, so they were not taken out of “{sheet.name}”")

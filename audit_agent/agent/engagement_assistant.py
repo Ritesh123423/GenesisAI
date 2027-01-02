@@ -921,7 +921,7 @@ class EngagementAssistantService:
                  emit: Callable[[str, dict[str, Any]], None]) -> None:
         from audit_agent.genesis import intent
         prompt = task_router.typed(prompt)
-        intent.begin()
+        intent.begin(str(prepared.engagement_id))
         prepared.work = completion.Work(request=prompt)
 
         def settle(payload: dict[str, Any]) -> dict[str, Any]:

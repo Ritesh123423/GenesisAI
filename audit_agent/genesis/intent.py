@@ -81,59 +81,56 @@ class Said:
         return self.at + len(self.words)
 
 
-_held: OrderedDict[tuple[str, bool], tuple[Said, ...]] = OrderedDict()     # (the message, whether it is about a finished list) -> what it says
-_answered: ContextVar[dict[tuple[str, bool], tuple[Said, ...]]] = ContextVar("answered", default={})     # what the user has settled in this turn  # noqa: B039  # never changed in place
+_Key = tuple[str, str, bool]                               # the engagement, the message, whether it is about a finished list
+_held: OrderedDict[_Key, tuple[Said, ...]] = OrderedDict()
+_answered: ContextVar[dict[_Key, tuple[Said, ...]]] = ContextVar("answered", default={})     # what the user has settled in this turn  # noqa: B039  # never changed in place
+_whose: ContextVar[str] = ContextVar("whose", default="")  # the engagement that is worked on: what was read for another one is not there
 _KEPT = 400
 _one_at_a_time = threading.RLock()
 
 
-def remember(text: str, found: Iterable[Said], later: bool = False) -> tuple[Said, ...]:
+def remember(text: str, found: Iterable[Said], later: bool = False, engagement_id: str = "") -> tuple[Said, ...]:
+    key = (engagement_id, text, later)
     with _one_at_a_time:
-        _held[text, later] = tuple(found)
-        _held.move_to_end((text, later))
+        _held[key] = tuple(found)
+        _held.move_to_end(key)
         while len(_held) > _KEPT:
             _held.popitem(last=False)
-        return _held[text, later]
+        return _held[key]
 
 
-def _known(later: bool | None) -> list[tuple[str, tuple[Said, ...]]]:
+def _known(text: str, later: bool | None) -> tuple[str, tuple[Said, ...]] | None:
+    """The reading of this message, as it was read for the engagement that is worked on: what the user has settled first, then the last one."""
     with _one_at_a_time:
         held = list(reversed(_held.items()))
-    return [(text, found) for (text, of_list), found in [*_answered.get().items(), *held] if later is None or of_list == later]
+    return next(((its, found) for (whose, its, of_list), found in [*_answered.get().items(), *held]
+                 if whose == _whose.get() and its.strip() == text.strip() and (later is None or of_list == later)), None)
 
 
 def said(text: str, later: bool | None = None) -> tuple[Said, ...]:
-    """What was read in a message, in a part of one, or in several put behind each other; nothing when no model has read it.
+    """What was read in this very message for the engagement that is worked on; nothing when no model has read it. A part of a message says nothing by
+    itself: "cash" was read in many of them.
     ``later``: as a message about a finished list, as a new request, or whichever was read last."""
-    bare, known = text.strip(), _known(later)
-    lead = text.find(bare) if bare else 0
-    if (whole := next((found for held, found in known if held.strip() == bare), None)) is not None:
-        skip = lead - next(held.find(bare) for held, _ in known if held.strip() == bare)
-        return tuple(replace(s, at=s.at + skip) for s in whole)
-    if len(bare) > 3 and (around := next(((held, found) for held, found in known if bare in held), None)):
-        start = around[0].find(bare)
-        return tuple(replace(s, at=s.at - start + lead) for s in around[1] if start <= s.at and s.to <= start + len(bare))
-    out: list[Said] = []
-    for held, found in known:
-        at = text.find(held.strip()) if len(held.strip()) > 7 else -1
-        if at >= 0:
-            skip = at - held.find(held.strip())
-            out += [x for s in found if not any(o.at < (x := replace(s, at=s.at + skip)).to and x.at < o.to for o in out) for x in [replace(s, at=s.at + skip)]]
-    return tuple(sorted(out, key=lambda s: s.at))
+    known = _known(text, later) if text.strip() else None
+    if known is None:
+        return ()
+    skip = len(text) - len(text.lstrip()) - (len(known[0]) - len(known[0].lstrip()))
+    return tuple(replace(s, at=s.at + skip) for s in known[1])
 
 
 def read_already(text: str, later: bool = False) -> bool:
-    return any(held.strip() == text.strip() for held, _ in _known(later))
+    return _known(text, later) is not None
 
 
 def settle(text: str, words: str, stands: str, later: bool = False) -> None:
     """The user has answered what was open. The answer holds for this turn only: the same message of somebody else is asked about again."""
-    _answered.set({**_answered.get(), (text, later): tuple(replace(s, stands=stands, sure=1.0) if s.words == words else s for s in said(text, later))})
+    _answered.set({**_answered.get(), (_whose.get(), text, later): tuple(replace(s, stands=stands, sure=1.0) if s.words == words else s for s in said(text, later))})
 
 
-def begin() -> None:
-    """A turn starts: no answer of an earlier one holds any more."""
+def begin(engagement_id: str = "") -> None:
+    """A turn of an engagement starts: no answer of an earlier one holds any more, and nothing that was read for another engagement."""
     _answered.set({})
+    _whose.set(engagement_id)
 
 
 def messages(text: str, later: bool = False) -> list[dict[str, str]]:
@@ -143,18 +140,19 @@ def messages(text: str, later: bool = False) -> list[dict[str, str]]:
 
 def hear(text: str, gateway: Any, engagement_id: str = "", later: bool = False) -> tuple[Said, ...] | None:
     """What a message says of its entries. None when no model can be asked. ``later``: it is about a finished list."""
+    _whose.set(engagement_id)
     if read_already(text, later):
         with _one_at_a_time:
-            if (text, later) in _held:
-                _held.move_to_end((text, later))           # the message that is worked on is the one looked at first when a part of it is read
+            if (engagement_id, text, later) in _held:
+                _held.move_to_end((engagement_id, text, later))      # as a new request and as a follow-up: the one that is worked on counts
         return said(text, later)
     if not text.strip():
         return ()
     answer = _ask(text[:MOST], gateway, engagement_id, later)
     if answer is None:
         return None
-    found, looks = taken(text[:MOST], *answer), 0
-    for one in [s for s in found if s.stands == IN and s.sure < FIRM and len(s.words.split()) > 2 and len(s.words) < len(text.strip())][:LOOKS]:
+    found, looks = taken(text[:MOST], *answer), 0 if answer[1] else LOOKS      # a second look needs to know how sure the first one was
+    for one in [s for s in found if s.stands == IN and s.sure < FIRM and len(s.words.split()) > 2 and len(s.words) < len(text.strip())][:LOOKS - looks]:
         inside = _ask(one.words, gateway, engagement_id, False)      # "everything except cash" may have been copied as one description
         parts = taken(one.words, *inside) if inside else []
         if any(s.stands == OUT and s.gone >= CERTAIN for s in parts) and any(s.stands == IN for s in parts):
@@ -173,7 +171,7 @@ def hear(text: str, gateway: Any, engagement_id: str = "", later: bool = False) 
         bare = _ask(text[:MOST], gateway, engagement_id, False)
         both = [s for s in taken(text[:MOST], *bare) if s.stands == OPEN and s.sure >= LIKELY and s.gone < HARDLY] if bare else []
         found = [replace(s, stands=OPEN) if s.stands == OUT and any(o.at < s.to and s.at < o.to for o in both) else s for s in found]
-    return remember(text, found, later)
+    return remember(text, found, later, engagement_id)
 
 
 def _clause(text: str, one: Said) -> tuple[int, int]:
@@ -193,27 +191,31 @@ def _ask(shown: str, gateway: Any, engagement_id: str, later: bool) -> tuple[dic
                                  options={"temperature": 0, "num_predict": 600, "num_ctx": 8192, "chances": True}))
     except GatewayError:
         return None
-    return None if reply.data is None else (reply.data, _certainty(getattr(reply, "chances", None) or []))
+    return None if reply.data is None else (reply.data, _certainty(getattr(reply, "chances", None) or [], len(reply.data.get("said") or [])))
 
 
 def taken(text: str, data: dict[str, Any], sure: Sequence[dict[str, float]] = ()) -> list[Said]:
-    """The answer of the model as places in the message. What does not stand there is passed over, unless it is to go: then it is open."""
+    """The answer of the model as places in the message. What does not stand there is passed over, unless it is to go: then it is open.
+    ``sure``: how sure it was of each word. Without it (another provider, or no chances given) nobody knows how sure, so nothing goes on its word: that is open too."""
     out: list[Said] = []
     at = 0
     for n, one in enumerate(data.get("said") or []):
         label, words = str(one.get("in_list")), " ".join(str(one.get("entries") or "").split()).strip(" .,;:")
         start, end = _place(text, words, at)
-        how = sure[n] if n < len(sure) else {label: 1.0}
-        stands, go = _LABELS.get(label, OPEN), how.get("no", 0.0)
-        if stands == OUT and go < SURE or stands == IN and go >= HARDLY:
+        stands, known = _LABELS.get(label, OPEN), n < len(sure)
+        how = sure[n] if known else {}
+        go = how.get("no", 0.0) if known else float(stands != IN)      # that these go cannot be ruled out
+        if not known:
+            stands = IN if stands == IN else OPEN
+        elif stands == OUT and go < SURE or stands == IN and go >= HARDLY:
             stands = OPEN
         elif stands == OPEN and how.get(label, 0.0) < LIKELY and go < HARDLY:
             stands = IN                                    # it wavers between shown and unclear
         if start < 0:
             if stands != IN and words:
-                out.append(Said(words, 0, OPEN, 0.0, how.get("no", 0.0)))
+                out.append(Said(words, 0, OPEN, 0.0, go))
             continue
-        out.append(Said(text[start:end], start, stands, round(how.get(label, 0.0), 3), round(how.get("no", 0.0), 3)))
+        out.append(Said(text[start:end], start, stands, round(how.get(label, 0.0), 3), round(go, 3)))
         at = end
     return out
 
@@ -247,9 +249,10 @@ def _standing(text: str, pieces: list[str], after: int, anywhere: bool) -> tuple
     return -1, -1
 
 
-def _certainty(chances: Sequence[dict[str, Any]]) -> list[dict[str, float]]:
+def _certainty(chances: Sequence[dict[str, Any]], many: int) -> list[dict[str, float]]:
     """For every answer of the model the chances of the three words it could have said. ``chances``: its words one after the other, each with the
-    logarithms of the chances of the words it thought of."""
+    logarithms of the chances of the words it thought of. Nothing when they are not as ``many`` as the answers: one chance too few or too many and
+    each would be taken for the one beside it."""
     out, told = [], ""
     for one in chances:
         before, told = told, told + str(one.get("token") or "")
@@ -262,4 +265,4 @@ def _certainty(chances: Sequence[dict[str, Any]]) -> list[dict[str, float]]:
                     if said_ and k.startswith(said_):
                         how[k] += math.exp(float(other.get("logprob") or -99))
             out.append(how)
-    return out
+    return out if len(out) == many else []

@@ -166,7 +166,7 @@ analyse analyze see let know help want need read say state mention note report
 wrong right correct incorrect error mistake difference different amount figure number total value result answer item entry detail reason matter issue exception problem case row line column
 export download extract file sheet register workbook excel document attached given client audit auditor book data record listing schedule statement paper working workpaper wp team
 year month period date current previous last first new old same other rule law act section rs inr rupee rupees lakh crore
-karo kar karke do hai hain kya aur ya ki ka ke ko me mein se par pe jo bhi batao dekho sab nikalo dikhao chahiye galat sahi kitna kitni kaun kaunsa kis wala wale wali banao mera iska isme ye yeh usme""".split())
+karo kar karke hai hain kya aur ya ki ka ke ko mein se par pe jo bhi batao dekho sab nikalo dikhao chahiye galat sahi kitna kitni kaun kaunsa kis wala wale wali banao mera iska isme ye yeh usme""".split())
 
 
 # "Which ones are wrong?" leans on what was named before it; as the first thing asked it is a question of its own.
@@ -183,11 +183,11 @@ def _stem(word: str) -> str:
 
 
 # Words that name records and the things listed in them: said to point at the data, not to ask for one more piece of work.
-_SOURCES = frozenset("""employee staff worker director asset party person account ledger general bank cash book passbook balance trial tb profit loss sheet register salary payroll wage muster roll
-invoice bill voucher cheque purchase sale expense income debit credit agreement deed letter loan sanction document file folder zip pack email mail deck slides presentation scan scanned pdf image photo excel word csv export download
-gstr gst 2b 3b 2a machinery plant equipment vehicle car computer laptop furniture fixture building land office general client company companies ltd limited pvt private india indian rule slab
-fixed slm wdv straight line written down method residual useful life deduct deducted kata kaata kati kaati kate katna properly cy py fy ay both same each per annum percent audit financial finance statement accounts accounting
-january february march april may june july august september october november december jan feb mar apr jun jul aug sep oct nov dec""".split())
+_SOURCES = frozenset("""employee staff worker director asset party person account ledger general bank cash passbook balance trial tb profit loss salary payroll wage muster roll
+invoice bill voucher cheque purchase sale expense income debit credit agreement deed letter loan sanction folder zip pack email mail deck slides presentation scan scanned pdf image photo word csv
+gstr gst 2b 3b 2a machinery plant equipment vehicle car computer laptop furniture fixture building land office company companies ltd limited pvt private india indian slab
+fixed slm wdv straight written method residual useful life deduct deducted kata kaata kati kaati kate katna properly cy py fy ay annum percent financial finance accounts accounting
+january february march april june july august september october november december jan feb mar apr jun jul aug sep oct nov dec""".split())
 _PLAIN_STEMS = frozenset(_stem(w) for w in _PLAIN | _SOURCES) | _PLAIN | _SOURCES
 _PAIRS = re.compile(r"\b(plant|furniture|land|debits?|profit|terms|cash|goods|income|receipts?|assets?|equity|property|loans?|salar(?:y|ies)|date|name|first)\s+(?:and|&)\s+"
                     r"(machinery|equipment|fixtures?|fittings?|buildings?|credits?|loss|conditions|bank|services?|expenditure|expenses?|payments?|liabilit(?:y|ies)|plant|advances?|wages|last)\b", re.I)
