@@ -320,6 +320,7 @@ def _statements(answer: str) -> list[tuple[int, int, str, str]]:
 
 _LAW_OF = re.compile(r"\b([a-z]+)\)?,?\s*\(?((?:19|20)\d\d)\b(?!-)", re.I)                # "Companies Act, 2013", "CARO 2020": the year is part of a name
 _COUNTED_OFF = re.compile(r"\b(?:schedules?|chapters?|parts?)\s+([ivx]+)\b", re.I)       # "Schedule VII"
+_PLACE = re.compile(r"\b([a-z]{3,})\.?\s+(\d+)\b(?![,.]\d)", re.I)                       # "paragraph 3"
 _LETTER = r"\(([a-z]{1,2}|[ivx]+)\)"                                                  # "(h)" of section 43B(h)
 
 
@@ -342,13 +343,18 @@ def _laws() -> frozenset[tuple[str, str]]:
 
 def _not_given(text: str, above: str, note: Note) -> list[str]:
     """The figures of a statement that the text of its note does not give, as the statement writes them: numbers, amounts, percentages, periods, and the
-    numbers of sections and clauses. The note's own number ("clause (vii) of CARO") and the year of a law in its name are names. Of the line above a
-    list all but a bare number counts: "the 3 points are:" counts the list."""
+    numbers of sections and clauses. What the note is called in its title and source ("CARO 2020, paragraph 3, clause (vii)") and the year of a law in its
+    name are names. Of the line above a list all but a bare number counts: "the 3 points are:" counts the list."""
+    called = [part.strip() for part in re.split(r",\s|[|;:]", f"{note.title} | {note.source}") if re.search(r"\d", part) and len(part.strip()) > 5]
+    places = [(a.casefold(), b) for a, b in _PLACE.findall(f"{note.title} | {note.source}")]
     own = {*note.called, *named(f"{note.title} | {note.source}")}
     laws = _laws() | {(a.casefold(), b) for a, b in _LAW_OF.findall(f"{note.title} {note.source} {note.text}")}
 
     def bare(said: str) -> str:
         said = re.sub(r"(?<=[ivx])\(", " (", re.sub(rf"(?m)^{_ITEM.pattern}|{_CITED}", " ", said), flags=re.I)
+        for part in called:                                # "MCA notification S.O. 849(E)"
+            said = re.sub(rf"(?<!\w){re.escape(part)}(?!\w)", " ", said, flags=re.I)
+        said = _PLACE.sub(lambda m: m.group(1) if any(n == m.group(2) and (a.startswith(w := m.group(1).casefold()) or w.startswith(a)) for a, n in places) else m.group(), said)      # "para 3"
         said = _LAW_OF.sub(lambda m: m.group(1) if (m.group(1).casefold(), m.group(2)) in laws else m.group(), said)
         for kind, m in sorted([*_names(said), *(("caro", m) for m in _CARO.finditer(said))], key=lambda x: -x[1].start()):
             numbers = [int(w) if w.isdigit() else _ROMAN.get(w, 0) for w in re.findall(r"\d+|\b[ivx]+\b", m.group(1).casefold())]

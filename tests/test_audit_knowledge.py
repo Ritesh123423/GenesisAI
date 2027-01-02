@@ -234,6 +234,11 @@ class UnderTheAnswer(unittest.TestCase):
                 self.assertEqual((backed, self.refusal in text), (want, not want), said)
         for said, want in (("Working capital limits above Rs. 5,00,00,000 from banks [1].", True), ("Working capital limits above 5 crore from banks [1].", True), ("Working capital limits above Rs 50 crore from banks [1].", False)):
             self.assertEqual(knowledge.sourced(said, [stock])[2], want, said)
+        for named in ("CARO 2020, paragraph 3, clause (xx)", "para 3 (xx) of CARO 2020", "paragraph 3(xx) of CARO", "clause 20 of CARO 2020", "MCA notification S.O. 849(E), 25 Feb 2020", "CARO, clause 3(xx)(a)", "the Companies (Auditor's Report) Order, 2020, clause (xx)"):
+            self.assertEqual(knowledge.refused(f"According to {named}, the unspent amount goes to a fund within six months [1].", [csr]), [], named)      # what the note is called is no claim
+            self.assertEqual(knowledge.refused(f"According to {named}, the unspent amount goes to a fund within 3 months [1].", [csr]), [csr], named)
+        for named in ("CARO 2020, paragraph 4, clause (xx)", "clause (xxi) of CARO 2020", "MCA notification S.O. 850(E), 25 Feb 2020"):
+            self.assertEqual(knowledge.refused(f"According to {named}, the unspent amount goes to a fund within six months [1].", [csr]), [csr], named)
         for said, want in (("The unspent amount goes to the special account, section 135(6) of the Companies Act, 2013 [1].", True), ("The unspent amount goes to a fund of Schedule VII [1].", True), ("Clause (xx) of CARO 2020 asks about the unspent amount and the fund [1].", True),
                            ("The unspent amount goes to the special account, section 136 [1].", False), ("The unspent amount goes to the special account, section 135(7) [1].", False), ("The unspent amount goes to a fund of Schedule III [1].", False),
                            ("Clause (xix) of CARO 2020 asks about the unspent amount and the fund [1].", False), ("The unspent amount of 7 projects goes to the special account [1].", False), ("The unspent amount goes to a fund under the Companies Act, 1956 [1].", False)):
