@@ -38,9 +38,9 @@ def _plain(name: Any) -> str:
 def _grids(path: Path, sheet_name: str | None = None) -> list[tuple[str, list[list[Any]]]]:
     if path.suffix.lower() in (".csv", ".tsv"):
         return [(path.stem, readers._csv_grid(path))]
-    from openpyxl import load_workbook
+    from audit_agent.tools import office_file
     out = []
-    for sheet in load_workbook(path, data_only=True):
+    for sheet in office_file.book(path, data_only=True):
         if sheet.sheet_state == "visible" and (not sheet_name or sheet.title == sheet_name):
             grid = readers._grid(sheet)
             readers._fill_merged(sheet, grid)
@@ -48,14 +48,15 @@ def _grids(path: Path, sheet_name: str | None = None) -> list[tuple[str, list[li
     return out
 
 
-def read_any_layout(path: str | Path, sheet_name: str | None = None, change: Callable[[list[list[Any]]], None] | None = None) -> dict[str, Any] | None:
+def read_any_layout(path: str | Path, sheet_name: str | None = None, change: Callable[[list[list[Any]]], None] | None = None,
+                    grids: list[tuple[str, list[list[Any]]]] | None = None) -> dict[str, Any] | None:
     """The listing in a file, whichever line its headings are on; of several, the one with dates and amounts, then the longest.
-    ``change`` may put figures right in the rows before they are read."""
+    ``change`` may put figures right in the rows before they are read. ``grids``: the sheets, when they are at hand already: a large workbook takes seconds to open."""
     path = Path(path)
     if path.suffix.lower() not in SHEET_TYPES:
         return None
     best: tuple[tuple[bool, int], readers.Table] | None = None
-    for name, grid in _grids(path, sheet_name):
+    for name, grid in _grids(path, sheet_name) if grids is None else grids:
         if change is not None:
             change(grid)
         table = readers.read_sheet(name, grid, path.name)

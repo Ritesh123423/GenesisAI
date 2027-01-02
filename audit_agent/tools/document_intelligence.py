@@ -19,7 +19,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from audit_agent.tools import formats
+from audit_agent.tools import formats, office_file
 from audit_agent.tools.document_classifier import classify_document
 
 CONTRACT_VERSION = "1.0"
@@ -473,8 +473,8 @@ def _excel(path: Path, evidence_id: str | None, sha256: str | None, version: int
         if sum(member.file_size for member in archive.infolist()) > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
             raise ValueError("Workbook uncompressed contents exceed the extraction limit.")
 
-    formula_wb = openpyxl.load_workbook(str(path), data_only=False, read_only=True, keep_vba=path.suffix.lower() == ".xlsm")
-    cached_wb = openpyxl.load_workbook(str(path), data_only=True, read_only=True, keep_vba=path.suffix.lower() == ".xlsm")
+    formula_wb = openpyxl.load_workbook(office_file.readable(path), data_only=False, read_only=True, keep_vba=path.suffix.lower() == ".xlsm")
+    cached_wb = openpyxl.load_workbook(office_file.readable(path), data_only=True, read_only=True, keep_vba=path.suffix.lower() == ".xlsm")
     warnings: list[ExtractionWarning] = []
     validations: list[ValidationResult] = []
     tables: list[ExtractedTable] = []
@@ -761,7 +761,7 @@ def _pptx(path: Path):
     with zipfile.ZipFile(str(path), "r") as archive:
         if sum(member.file_size for member in archive.infolist()) > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
             raise ValueError("PPTX uncompressed contents exceed the extraction limit.")
-    deck = Presentation(str(path))
+    deck = Presentation(office_file.readable(path))
     whole = (deck.slide_width or 1) * (deck.slide_height or 1)
     sections: list[DocumentSection] = []
     tables: list[ExtractedTable] = []

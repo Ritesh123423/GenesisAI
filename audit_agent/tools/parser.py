@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from audit_agent.tools import office_file
 from audit_agent.tools.pdf_reader import CURRENCY, DATE, WHOLE, pages_note, read_pdf
 
 
@@ -375,7 +376,7 @@ def parse_tabular_file(
                 import openpyxl  # type: ignore[import-not-found]
             except ImportError:
                 return {"error": "openpyxl is required to parse .xlsx files", "records": [], "row_count": 0}
-            wb = openpyxl.load_workbook(str(file_path), data_only=True, read_only=True)
+            wb = openpyxl.load_workbook(office_file.readable(file_path), data_only=True, read_only=True)
 
         def header_score(row: tuple[Any, ...]) -> int:
             cells = [re.sub(r"[^a-z0-9]+", " ", str(v or "").lower()).strip() for v in row]

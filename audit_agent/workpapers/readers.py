@@ -10,10 +10,10 @@ Every figure keeps the cell it came from, so it can be checked later.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 _STOP = {"the", "of", "and", "a", "an", "in", "for", "on", "to", "as", "at", "per", "than"}
@@ -764,13 +764,17 @@ class Inputs:
         self.unread: list[str] = []
         self.sheets: dict[tuple[str, str], list[list[Any]]] = {}
         self.request = ""   # what the user asked for, so that a check can show only that
+        self._dates: dict[tuple[Any, ...], tuple[list[Any], Any]] = {}
         self.period_given: Any = None   # the period end the user states; it goes before what the files say
         self.start_given: Any = None    # and the first day, when the message names it
         self.everything = False         # a full review: also keep checks that found nothing to say
         self.by_file = False            # files of different kinds together: each is held to the period it names itself
         self.hidden: list[tuple[str, str, int]] = []   # (file, hidden sheet, rows with figures on it): not read, so it can be said
         for path in sorted(Path(folder).iterdir()) if folder else ():
-            self.read(path)
+            try:
+                self.read(path)
+            except Exception:                                # one that cannot be opened does not keep the others from being read
+                self.unread.append(path.name)
 
     def read(self, path: Path, called: str = "") -> None:
         """Every visible sheet of one file among the inputs. ``called``: the client's own name for a file kept under another one."""
@@ -783,7 +787,8 @@ class Inputs:
                 return
             self.add(source, Path(source).stem, grid, source)
         elif path.suffix.lower() in (".xlsx", ".xlsm"):
-            for sheet in load_workbook(path, data_only=True).worksheets:
+            from audit_agent.tools import office_file
+            for sheet in office_file.book(path, data_only=True).worksheets:
                 grid = _grid(sheet)
                 if sheet.sheet_state != "visible":
                     self.hidden.append((source, sheet.title, sum(any(num(v) is not None for v in row) for row in grid)))
@@ -845,8 +850,18 @@ class Inputs:
     @property
     def period_end(self):
         """The date the period ends: as the user gives it, else from the statements' headings or the titles of the sheets; None if none says."""
-        return self.period_given or period_end_in(str(v or "") for grid in self.sheets.values() for row in grid[:6] for v in row) or period_end_in(
-            line for grid in self.sheets.values() for line in _said(grid) if re.search(r"\bperiod\b|\bfrom\b|\bdated?\b", line, re.I))
+        return self.period_given or self._ends(list(self.sheets.values()))
+
+    def _once(self, what: str, grids: list[Any], find: Callable[[], Any]) -> Any:
+        """A date these sheets name. It is asked for every table, so for the same sheets it is looked up once: a workbook can have hundreds of both."""
+        key = (what, *map(id, grids))
+        if key not in self._dates:
+            self._dates[key] = (grids, find())               # the sheets are kept with it, so that their ids stay theirs
+        return self._dates[key][1]
+
+    def _ends(self, grids: list[Any]) -> Any:
+        return self._once("end", grids, lambda: period_end_in(str(v or "") for grid in grids for row in grid[:6] for v in row) or period_end_in(
+            line for grid in grids for line in _said(grid) if re.search(r"\bperiod\b|\bfrom\b|\bdated?\b", line, re.I)))
 
     def end_for(self, item) -> Any:
         """The period end for one listing. With ``by_file`` a file that names its own period is held to that, not to the latest of all the files
@@ -854,8 +869,7 @@ class Inputs:
         if self.period_given or not self.by_file:
             return self.period_end
         for grids in ([self.sheets.get((item.source, item.name)) or []], [g for (source, _), g in self.sheets.items() if source == item.source]):
-            own = period_end_in(str(v or "") for grid in grids for row in grid[:6] for v in row) or period_end_in(
-                line for grid in grids for line in _said(grid) if re.search(r"\bperiod\b|\bfrom\b|\bdated?\b", line, re.I))
+            own = self._ends(grids)
             if own:
                 return own
         return self.period_end
@@ -866,7 +880,7 @@ class Inputs:
             return self.start_given
         end = self.end_for(item)
         for grids in ([self.sheets.get((item.source, item.name)) or []], [g for (source, _), g in self.sheets.items() if source == item.source]):
-            own = period_start_in([line for grid in grids for line in _said(grid)], end)
+            own = self._once(f"start before {end}", grids, lambda grids=grids: period_start_in([line for grid in grids for line in _said(grid)], end))
             if own:
                 return own
         return None

@@ -364,11 +364,13 @@ class Evidence:
         for (source, sheet), grid in self.inputs.sheets.items():
             if f"{source} › {sheet}" in unread or source in unread:
                 self._grid(source, sheet, grid, per_file.get(source, 1))
-        from openpyxl import load_workbook
+        from audit_agent.tools import office_file
         for path in self.files:
             suffix = path.suffix.lower()
+            if not any(file == path.name for file, _, _ in self.inputs.hidden):
+                continue                                     # only its hidden sheets are still to be read; a large workbook takes seconds to open
             if suffix in (".xlsx", ".xlsm"):
-                book = load_workbook(path, data_only=True)
+                book = office_file.book(path, data_only=True)
                 for ws in book:
                     if ws.sheet_state == "visible":
                         continue

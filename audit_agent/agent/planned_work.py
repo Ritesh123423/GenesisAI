@@ -19,7 +19,7 @@ from typing import Any
 
 from audit_agent.agent import completion, orchestrator, task_router
 from audit_agent.genesis import amend, cash_class, checker, intent, paper, planner, removal, runner, sandbox, when
-from audit_agent.genesis.gateway import Gateway, GatewayError
+from audit_agent.genesis.gateway import Call, Gateway, GatewayError
 from audit_agent.workpapers import asked, corrections
 
 IN_WORDS = {"explain", "read_documents"}   # answered in words; no workbook is made
@@ -117,7 +117,7 @@ def days_left_out(prepared: Any) -> list[str]:
 def _folder(service: Any, prepared: Any, rows: list[dict[str, Any]] | None = None) -> Path:
     """The files of the turn (or ``rows``) under the names the user gave them."""
     folder = Path(tempfile.mkdtemp(prefix="planned-")).resolve()
-    for row in _attached(prepared) if rows is None else rows:
+    for row in [r for r in _attached(prepared) if not r.get("unopened")] if rows is None else rows:
         path, name = Path(prepared.workspace) / row["file"], re.sub(r"[/\\:]", "_", Path(str(row["filename"])).name)
         if Path(name).suffix.lower() != path.suffix.lower():
             name += path.suffix
@@ -164,6 +164,40 @@ def _with_the_answer(request: str, about: dict[str, Any], said: str, engagement_
     return f"{request}. {said}"
 
 
+_TAKEN_AS = ("Your message did not say which check or table you want, so I made every check that fits what is attached. "
+             "For one thing only, name it with the sheet, for example: the bank reconciliation of the sheet “Summary”.")
+_LINE = """Someone gave an assistant files and a request. Instead of doing the work the assistant wrote a line back. Say what that line wants from the person.
+"attached": it asks for a file, document or data to be given, and one that fits stands in the list of files, or it names no particular one.
+"another": it asks for a particular file, document or data that is not in the list.
+"answer": it asks for a decision or a fact: which one, what date, what rate, what to make."""
+_LINES = [("Files: bus_log_july.xlsx (Trips)", "look at this and do the needful", "Kindly share the log so I can begin.", "attached"),
+          ("Files: bus_log_july.xlsx (Trips)", "compare the trips with the fuel bills", "Please upload the fuel bills.", "another"),
+          ("Files: bus_log_july.xlsx (Trips); fuel_bills.pdf", "compare both", "Please upload the fuel bills.", "attached"),
+          ("Files: bus_log_july.xlsx (Trips)", "make the summary", "Should the summary be by driver or by route?", "answer"),
+          ("Files: bus_log_july.xlsx (Trips)", "iska analysis karo", "File bhej dijiye.", "attached"),
+          ("Files: bus_log_july.xlsx (Trips)", "late trips ki list", "After how many minutes does a trip count as late?", "answer")]
+
+
+def _asks_for_what_is_here(line: str, request: str, prepared: Any, evidence: Any) -> bool:
+    """Whether the model only asks for a file that is attached and was read. The local model reads the line; where it cannot, the line stands as it is."""
+    if not evidence.frames and not evidence.inputs.sheets:
+        return False
+    sheets: dict[str, list[str]] = {}
+    for source, sheet in evidence.inputs.sheets:
+        sheets.setdefault(source, []).append(sheet)
+    names = "; ".join(f"{r['filename']} ({', '.join(sheets.get(r['filename'], [])[:12])})".replace(" ()", "") for r in _attached(prepared))
+    turns = [{"role": "system", "content": _LINE}]
+    for given, asked_for, said, want in _LINES:
+        turns += [{"role": "user", "content": f"{given}\nRequest: {asked_for}\nLine: {said}"}, {"role": "assistant", "content": f'{{"wants": "{want}"}}'}]
+    turns.append({"role": "user", "content": f"Files: {names[:1500]}\nRequest: {request[:600]}\nLine: {line[:300]}"})
+    form = {"type": "object", "properties": {"wants": {"type": "string", "enum": ["attached", "another", "answer"]}}, "required": ["wants"]}
+    try:                                                   # without the engagement's name no outside provider may take it: names of files stay here
+        reply = Gateway().ask(Call("checking", turns, timeout=60, schema=form, options={"temperature": 0, "num_predict": 20, "num_ctx": 8192}))
+    except GatewayError:
+        return False
+    return (reply.data or {}).get("wants") == "attached"
+
+
 def _carry_out(service: Any, prepared: Any, prompt: str, request: str, references: list[dict[str, Any]], stream: Any, plan: planner.Plan, shown: list[Any], evidence: Any, answered: bool) -> bool:
     if plan.procedures and set(plan.procedures) <= IN_WORDS and not plan.sheets:
         _in_words(service, prepared, request, references, stream, plan.procedures[0])
@@ -171,6 +205,12 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
     stream.publish("tool_start", {"step": 1, "tool": "plan_request", "arguments": {"files": [r["filename"] for r in _attached(prepared)]}})
     if not plan.procedures and not plan.sheets:
         stream.publish("tool_result", {"step": 1, "ok": True, "tool": "plan_request", "preview": {"question": plan.question}})
+        if not plan.asked and plan.question.strip() and _asks_for_what_is_here(plan.question, request, prepared, evidence):
+            ask = task_router.full_review("Check everything")      # there is nothing to wait for: the work starts on what is attached
+            if ask is not None:
+                ask.own = request
+                if service._run_full_review(prepared, prompt, ask, references, stream, taken_as=_TAKEN_AS):
+                    return True
         if answered:       # one question is enough; the other engines try the request as it stands
             return False
         plan.question = plan.question.strip() or "I could not tell what to do with that. What should I make or change, and in which of your files or workbooks?"

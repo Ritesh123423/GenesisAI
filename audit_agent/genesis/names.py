@@ -58,14 +58,14 @@ class OfEngagements:
 
     def _of(self, row: Any) -> tuple[str, ...]:
         from audit_agent.genesis.evidence import Evidence
-        from audit_agent.tools import formats
+        from audit_agent.tools import formats, office_file
         key, suffix = str(row["sha256"]), str(row["extension"]).lower()
         if key not in self._read and suffix in formats.PROSE | formats.CONTAINERS:
             self._read[key] = ()                           # a letter has no columns
         if key not in self._read:
             folder = Path(tempfile.mkdtemp(prefix="names-"))
             try:
-                shutil.copyfile(row["stored_path"], folder / f"file{suffix}")
+                office_file.copy(row["stored_path"], folder / f"file{suffix}")
                 held = Evidence(folder, quick=True)
                 if not held.frames and not held.inputs.sheets and suffix != ".pdf":
                     raise ValueError("no sheet could be read")

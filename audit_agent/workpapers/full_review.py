@@ -388,7 +388,10 @@ def _layout_of(t: Table, paths: dict[str, Path], data: Inputs) -> list[dict[str,
     path = paths.get(t.source)
     if path is not None:
         try:
-            read = bank_books.read_any_layout(path, t.name if path.suffix.lower() in (".xlsx", ".xlsm") else None, partial(data.put_right, t.source, t.name))
+            if path.suffix.lower() in (".xlsx", ".xlsm"):
+                read = bank_books.read_any_layout(path, grids=[(t.name, data.sheets[(t.source, t.name)])])
+            else:
+                read = bank_books.read_any_layout(path, None, partial(data.put_right, t.source, t.name))
         except Exception:
             read = None
         if read and read.get("records"):

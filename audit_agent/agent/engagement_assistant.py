@@ -30,7 +30,7 @@ from audit_agent.agent.knowledge import KnowledgeStore, telling
 from audit_agent.agent.loop import AuditAgent
 from audit_agent.agent.ollama_client import OllamaError
 from audit_agent.agent.prompts import AUDIT_SYSTEM_PROMPT
-from audit_agent.tools import bank_books, formats, loan_review
+from audit_agent.tools import bank_books, formats, loan_review, office_file
 from audit_agent.tools.registry import AuditToolRegistry, ToolSpec
 from audit_agent.workpapers import asked, revision
 
@@ -744,7 +744,7 @@ class EngagementAssistantService:
             destination = workspace / alias
             try:
                 destination.resolve().relative_to(workspace.resolve())
-                shutil.copyfile(source, destination)
+                office_file.copy(source, destination)
             except (OSError, ValueError):
                 raise ScopedAssistantError(400, "An evidence file could not be staged safely.")
             row: dict[str, Any] = {
@@ -766,6 +766,8 @@ class EngagementAssistantService:
                 context, extraction_status, locations, intelligence = self._extract_evidence_context(
                     user, item, destination, prompt, task_intent)
                 row["extraction_status"] = extraction_status
+                if extraction_status == "FAILED" and (why := office_file.trouble(destination)):
+                    row["unopened"] = why                    # named in the reply; the work on the other files goes on
                 row["source_locations"] = locations
                 row["context"] = context
                 row["document_intelligence"] = intelligence
@@ -937,6 +939,8 @@ class EngagementAssistantService:
                 from audit_agent.agent import planned_work
                 prepared.work.faults += [line for line in planned_work.days_left_out(prepared) if line not in prepared.work.faults]
             claims = payload.get("status") in completion._CLAIMS
+            if not prepared.work.exempt:
+                prepared.work.faults += [f"the file “{name}”: {why}" for name, why in self._unopened(prepared).items() if not any(name in line for line in [*prepared.work.faults, *prepared.work.unable.values()])]
             others = completion.carry(prepared.session, prepared.work, prompt, prepared.about, prepared.made_again) if claims else []
             settled = completion.with_others(completion.settle(payload, prepared.work, files=bool(prepared.turn_evidence_ids)), others)
             made = next((str(a["artifact_id"]) for a in settled.get("artifacts") or [] if a.get("artifact_id")), "")
@@ -950,16 +954,27 @@ class EngagementAssistantService:
         stream = events.EventStream(emit, prepared.session_id, persist=prepared.add_event, before_final=settle)
         running = self._running.setdefault(self._scope_key(str(prepared.user.get("id") or ""), prepared.engagement_id), [])
         running.append(prepared)
+        stopped = ""
         # Work on files is a job: the model leaves the Mac's memory when it is done. A plain conversation keeps it five minutes.
         work = gateway.job() if prepared.turn_evidence_ids else contextlib.nullcontext()
         try:
             with work:
                 self._dispatch_turn(prepared, prompt, stream)
+        except Exception as problem:
+            logging.getLogger(__name__).exception("A turn stopped with an error")      # the cause stands in the window the app runs in
+            stopped = f" ({type(problem).__name__})"
+            raise
         finally:
             running.remove(prepared)
             if stream.terminal is None:
                 stream.publish("error", {"code": "assistant_execution_failed",
-                                         "message": "The assistant could not complete this turn."})
+                                         "message": f"The program stopped with an error{stopped} before this was finished. Your files are unchanged. Please send the message "
+                                                    "once more; if it stops again, the exact cause is shown in the window the app was started from."})
+
+    @staticmethod
+    def _unopened(prepared: PreparedTurn) -> dict[str, str]:
+        """The files of this turn that could not be opened, each with the reason and what to do about it."""
+        return {str(row["filename"]): str(row["unopened"]) for row in prepared.inventory if row.get("unopened") and row["id"] in set(prepared.turn_evidence_ids)}
 
     def stop_turns(self, user_id: str, engagement_id: str, session_id: Any = None) -> int:
         """The user pressed Stop: long work of theirs in this engagement ends after the step it is on. Returns how many turns were told."""
@@ -1018,6 +1033,12 @@ class EngagementAssistantService:
                 self._run_general_turn(prepared, prompt, [], stream)
             finally:
                 prepared.inventory = files
+            return
+        closed = self._unopened(prepared)
+        if closed and len(closed) == len(set(prepared.turn_evidence_ids)) and (self._reading(prepared, prompt).kind != "question" or self._OF_A_FILE.search(prompt) or completion.of_these_files(prompt)):
+            prepared.agent.messages.append({"role": "user", "content": prompt.strip()})
+            self._finish_assistant_turn(prepared, "Nothing was done yet:\n" + "\n".join(f"- The file “{name}”: {why}." for name, why in closed.items()), "NEEDS_INPUT", references, stream,
+                                        extra={"clarification": {"question": "Please attach a copy that opens.", "options": [], "field": "files"}})
             return
         if self._run_checks(prepared, prompt, references, stream):
             return
@@ -1496,9 +1517,10 @@ class EngagementAssistantService:
                 found.limits, found.own = limits, f"{found.own}. {prompt.strip()}"
         return found
 
-    def _run_full_review(self, prepared: PreparedTurn, prompt: str, ask: Any, references: list[dict[str, Any]], stream: events.EventStream) -> bool:
+    def _run_full_review(self, prepared: PreparedTurn, prompt: str, ask: Any, references: list[dict[str, Any]], stream: events.EventStream, taken_as: str = "") -> bool:
         """Every check that fits the attached files, without the model (workpapers/full_review.py), in one workbook. The turn ends as completed only
-        when each check that applies was made. False (nothing said yet) when no file is attached, or none holds anything a check is for."""
+        when each check that applies was made. False (nothing said yet) when no file is attached, or none holds anything a check is for.
+        ``taken_as``: how a message was understood that did not say what to make; it is told, and the turn is not called simply completed."""
         from audit_agent.workpapers import full_review
 
         chosen = set(prepared.turn_evidence_ids)
@@ -1547,7 +1569,7 @@ class EngagementAssistantService:
             text += "\n\nThe attached workbook has an index, one sheet for each kind of check with the file and row of every figure, and a sheet of what was not done and why."
         else:
             prepared.work.faults.append(f"the workbook: {files_out[0]['error'] if files_out else 'it could not be saved'}")
-        self._finish_assistant_turn(prepared, text, "COMPLETED", references, stream, extra={"artifacts": files_out})
+        self._finish_assistant_turn(prepared, f"{text}\n\n{taken_as}" if taken_as else text, "COMPLETED_WITH_WARNINGS" if taken_as else "COMPLETED", references, stream, extra={"artifacts": files_out})
         return True
 
     @staticmethod

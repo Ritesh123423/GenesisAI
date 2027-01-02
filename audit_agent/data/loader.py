@@ -199,8 +199,10 @@ def _build(name: str, source_rows: Iterator[tuple[int, list[Any]]], limits: dict
 
 def _excel_tables(path: Path, limits: dict[str, int]) -> Iterator[TableSource]:
     from openpyxl import load_workbook
+
+    from audit_agent.tools import office_file
     try:
-        workbook = load_workbook(str(path), read_only=True, data_only=True)
+        workbook = load_workbook(office_file.readable(path), read_only=True, data_only=True)
     except Exception as exc:
         raise LoadError(f"The workbook could not be opened ({type(exc).__name__}).") from exc
     try:
