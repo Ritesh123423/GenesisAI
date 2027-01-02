@@ -342,6 +342,7 @@ class Mind:
         self.known: set[float] = set()
         self.sure: dict[str, Any] = {}     # figures confirmed so far: name -> amount, or name -> {party: amount}
         self.request = ""
+        self.methods: list[knowledge.Note] = []
 
     # ------------------------------------------------------------------ talking to the model
     def _ask(self, user: str | list[dict[str, str]], schema: dict[str, Any] | None = None, *, temperature: float = 0.1, most: int = 900) -> Any:

@@ -863,6 +863,9 @@ class Inputs:
         return self._once("end", grids, lambda: period_end_in(str(v or "") for grid in grids for row in grid[:6] for v in row) or period_end_in(
             line for grid in grids for line in _said(grid) if re.search(r"\bperiod\b|\bfrom\b|\bdated?\b", line, re.I)))
 
+    def _starts(self, grids: list[Any], end: Any) -> Any:
+        return self._once(f"start before {end}", grids, lambda: period_start_in([line for grid in grids for line in _said(grid)], end))
+
     def end_for(self, item) -> Any:
         """The period end for one listing. With ``by_file`` a file that names its own period is held to that, not to the latest of all the files
         (this year's ledger next to next month's bank statement)."""
@@ -880,7 +883,7 @@ class Inputs:
             return self.start_given
         end = self.end_for(item)
         for grids in ([self.sheets.get((item.source, item.name)) or []], [g for (source, _), g in self.sheets.items() if source == item.source]):
-            own = self._once(f"start before {end}", grids, lambda grids=grids: period_start_in([line for grid in grids for line in _said(grid)], end))
+            own = self._starts(grids, end)
             if own:
                 return own
         return None

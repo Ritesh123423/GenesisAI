@@ -7,6 +7,7 @@ and it is called completed only when every part of the plan was carried out and 
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -167,15 +168,22 @@ def _with_the_answer(request: str, about: dict[str, Any], said: str, engagement_
 _TAKEN_AS = ("Your message did not say which check or table you want, so I made every check that fits what is attached. "
              "For one thing only, name it with the sheet, for example: the bank reconciliation of the sheet “Summary”.")
 _LINE = """Someone gave an assistant files and a request. Instead of doing the work the assistant wrote a line back. Say what that line wants from the person.
-"attached": it asks for a file, document or data to be given, and one that fits stands in the list of files, or it names no particular one.
-"another": it asks for a particular file, document or data that is not in the list.
-"answer": it asks for a decision or a fact: which one, what date, what rate, what to make."""
-_LINES = [("Files: bus_log_july.xlsx (Trips)", "look at this and do the needful", "Kindly share the log so I can begin.", "attached"),
-          ("Files: bus_log_july.xlsx (Trips)", "compare the trips with the fuel bills", "Please upload the fuel bills.", "another"),
-          ("Files: bus_log_july.xlsx (Trips); fuel_bills.pdf", "compare both", "Please upload the fuel bills.", "attached"),
-          ("Files: bus_log_july.xlsx (Trips)", "make the summary", "Should the summary be by driver or by route?", "answer"),
-          ("Files: bus_log_july.xlsx (Trips)", "iska analysis karo", "File bhej dijiye.", "attached"),
-          ("Files: bus_log_july.xlsx (Trips)", "late trips ki list", "After how many minutes does a trip count as late?", "answer")]
+"wants": "file" when it asks for a file, document or data to be given; "answer" when it asks for a decision or a fact: which one, what date, what rate, what to make.
+"named": every document the line asks for by what it is, with the file that holds it. "not given" when no file in the list is that document: a file of another kind does not count.
+Words that fit any file name none, also with what it is wanted for (the file, the data, the document to be checked): then the list stays empty.
+Names of files are often short: "FA" is fixed assets, "SO" sales orders."""
+_LINES: list[tuple[str, str, str, str, list[tuple[str, str]]]] = [
+    ("File 1: bus_log_july.xlsx (Trips)", "look at this and do the needful", "Kindly share the file so I can begin.", "file", []),
+    ("File 1: bus_log_july.xlsx (Trips)", "compare the trips with the fuel bills", "Please upload the fuel bills.", "file", [("fuel bills", "not given")]),
+    ("File 1: bus_log_july.xlsx (Trips)\nFile 2: fuel_bills.pdf", "compare both", "I need the trip log and the fuel bills.", "file", [("trip log", "File 1"), ("fuel bills", "File 2")]),
+    ("File 1: bus_log_july.xlsx (Trips)", "check this report for me", "Could you share the report to be checked?", "file", []),
+    ("File 1: SO_july.xlsx (SO)", "see if all is fine", "Please send the sales orders.", "file", [("sales orders", "File 1")]),
+    ("File 1: bus_log_july.xlsx (Trips)", "check the permits", "Please attach the permits.", "file", [("permits", "not given")]),
+    ("File 1: bus_log_july.xlsx (Trips)", "make the summary", "Should the summary be by driver or by route?", "answer", []),
+    ("File 1: bus_log_july.xlsx (Trips)", "iska analysis karo", "Document bhej dijiye.", "file", []),
+    ("File 1: bus_log_july.xlsx (Trips)", "driver ki salary check karo", "Salary sheet bhejiye.", "file", [("salary sheet", "not given")]),
+    ("File 1: bus_log_july.xlsx (Trips)", "compare with June", "Please share the log for June.", "file", [("log for June", "not given")]),
+    ("File 1: bus_log_july.xlsx (Trips)", "late trips ki list", "After how many minutes does a trip count as late?", "answer", [])]
 
 
 def _asks_for_what_is_here(line: str, request: str, prepared: Any, evidence: Any) -> bool:
@@ -185,17 +193,21 @@ def _asks_for_what_is_here(line: str, request: str, prepared: Any, evidence: Any
     sheets: dict[str, list[str]] = {}
     for source, sheet in evidence.inputs.sheets:
         sheets.setdefault(source, []).append(sheet)
-    names = "; ".join(f"{r['filename']} ({', '.join(sheets.get(r['filename'], [])[:12])})".replace(" ()", "") for r in _attached(prepared))
+    given = [str(r["filename"]) for r in _attached(prepared)][:12]
+    files = "\n".join(f"File {n}: {name[:120]} ({', '.join(sheets.get(name, [])[:8])[:200]})".replace(" ()", "") for n, name in enumerate(given, 1))
     turns = [{"role": "system", "content": _LINE}]
-    for given, asked_for, said, want in _LINES:
-        turns += [{"role": "user", "content": f"{given}\nRequest: {asked_for}\nLine: {said}"}, {"role": "assistant", "content": f'{{"wants": "{want}"}}'}]
-    turns.append({"role": "user", "content": f"Files: {names[:1500]}\nRequest: {request[:600]}\nLine: {line[:300]}"})
-    form = {"type": "object", "properties": {"wants": {"type": "string", "enum": ["attached", "another", "answer"]}}, "required": ["wants"]}
+    for held, asked_for, said, wants, named in _LINES:
+        turns += [{"role": "user", "content": f"{held}\nRequest: {asked_for}\nLine: {said}"},
+                  {"role": "assistant", "content": json.dumps({"wants": wants, "named": [{"what": what, "where": where} for what, where in named]})}]
+    turns.append({"role": "user", "content": f"{files}\nRequest: {request[:600]}\nLine: {line[:300]}"})
+    one = {"type": "object", "properties": {"what": {"type": "string", "maxLength": 80}, "where": {"type": "string", "enum": [*(f"File {n}" for n in range(1, len(given) + 1)), "not given"]}}, "required": ["what", "where"]}
+    form = {"type": "object", "properties": {"wants": {"type": "string", "enum": ["file", "answer"]}, "named": {"type": "array", "items": one, "maxItems": 6}}, "required": ["wants", "named"]}
     try:                                                   # without the engagement's name no outside provider may take it: names of files stay here
-        reply = Gateway().ask(Call("checking", turns, timeout=60, schema=form, options={"temperature": 0, "num_predict": 20, "num_ctx": 8192}))
+        reply = Gateway().ask(Call("checking", turns, timeout=60, schema=form, options={"temperature": 0, "num_predict": 250, "num_ctx": 8192}))
     except GatewayError:
         return False
-    return (reply.data or {}).get("wants") == "attached"
+    data = reply.data or {}
+    return data.get("wants") == "file" and all(x.get("where") != "not given" for x in data.get("named") or [])
 
 
 def _carry_out(service: Any, prepared: Any, prompt: str, request: str, references: list[dict[str, Any]], stream: Any, plan: planner.Plan, shown: list[Any], evidence: Any, answered: bool) -> bool:

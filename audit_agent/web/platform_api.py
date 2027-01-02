@@ -1563,7 +1563,7 @@ class PlatformAPI:
             )
             return 200, {"ok": True, "workpaper": self._decorate_wp(updated, user)}
 
-        changes = {field: _str(body, field) for field in ("wp_ref", "audit_area", "objective", "procedure_performed", "conclusion", "reporting_period") if field in body}
+        changes: dict[str, str] = {field: _str(body, field) for field in ("wp_ref", "audit_area", "objective", "procedure_performed", "conclusion", "reporting_period") if field in body}
         if not changes:
             raise HttpError(HTTPStatus.BAD_REQUEST, "Nothing to update.")
         self.workpapers.edit(user=user, wp=wp, given=changes, reason=_str(body, "reason"))

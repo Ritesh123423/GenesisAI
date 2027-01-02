@@ -171,14 +171,15 @@ class AWorkbookOfManySheets(unittest.TestCase):
 class Reads(Scripted):
     """A scripted planner whose model also says what a line of the planner wants."""
 
-    def __init__(self, *answers, wants="attached"):
+    def __init__(self, *answers, wants=("file", ())):
         super().__init__(*answers)
         self.wants, self.lines = wants, []
 
     def ask(self, call):
         if "wants" in ((call.schema or {}).get("properties") or {}) and call.role == "checking":
             self.lines.append(call)
-            return Reply("", {"wants": self.wants}, "scripted", "scripted", 0.0, {})
+            kind, named = self.wants
+            return Reply("", {"wants": kind, "named": [{"what": w, "where": f} for w, f in named]}, "scripted", "scripted", 0.0, {})
         return super().ask(call)
 
 
@@ -192,7 +193,7 @@ class FilesInAChat(test_planner.InTheChat):
         cls.ids |= {name: cls.upload(name, data) for name, data in {
             "strict.xlsx": strict(workbook()), "chart.xlsx": workbook(dates=False), "damaged.xlsx": DAMAGED, "other.xlsx": b"PK\x03\x04 and this one too"}.items()}
 
-    def reading(self, prompt, *answers, wants="attached", **how):
+    def reading(self, prompt, *answers, wants=("file", ()), **how):
         model = Reads(*answers, wants=wants)
         with mock.patch.object(test_planner, "Scripted", lambda *a: model):
             final, _ = self.say(prompt, *answers, **how)
@@ -248,7 +249,7 @@ class FilesInAChat(test_planner.InTheChat):
                 self.assertIn("Bharat", json.dumps([[[c.value for c in r] for r in ws.iter_rows()] for ws in self.workbook(final)], default=str))
 
     def test_any_other_question_of_the_model_is_still_asked(self):
-        for wants in ("another", "answer"):
+        for wants in (("file", [("rate list", "not given")]), ("file", [("payroll", "File 1"), ("rate list", "not given")]), ("answer", [])):
             final, model = self.reading("ghanton ka hisaab lagao", *[plan(question="What is the rate per hour?", asks=[ask("ghanton ka hisaab lagao")])] * 2, wants=wants)
             self.assertEqual((final["status"], len(model.lines)), ("NEEDS_INPUT", 1))
             self.assertIn("rate per hour", final["content"])
