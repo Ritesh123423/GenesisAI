@@ -268,7 +268,7 @@ The run took 27 hours and not one: the lid was closed at 16:05 on 31 Dec with th
 
 ## Work order, phase 1: the five causes of a false Completed (2 Jan 2027)
 
-Commit: the one named “Fix the five causes of a false Completed” of 2 Jan 2027.  
+Commit: `aeeb5be`.  
 Tests: 1,133 passed, 0 failed, 12 skipped; labs 176 of 176 files, 240 of 240 and 485 of 487 requests (the same two as before), 51 of 51 planted errors; lint 459 (limit 463). The type checker is no longer whole on this Mac, so types are checked on GitHub only.  
 Pattern count: planner 356 / 1,410 / 1,305, the same. Readers (`asked.py`, `when.py`, `blanks.py`, `removal.py`), counted for the first time: 70 / 516 / 3,361 on `7df9a56`, now 69 / 512 / 2,657; with the examples of the new `intent.py`, which are text for the model and no list, 69 / 512 / 3,073. The daily check fails when either group rises.
 
