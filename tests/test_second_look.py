@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path[:0] = [str(Path(__file__).parent)]
 from test_checks_and_status import book  # noqa: E402
 from test_planner import InTheChat, Scripted, ask, column, files, plan, sheet  # noqa: E402
@@ -174,6 +176,7 @@ class InTheChatOfTheNursery(InTheChat):
         super().setUpClass()
         cls.ids["sales.xlsx"] = cls.upload("sales.xlsx", book(Sales=SALES))
 
+    @pytest.mark.needs("sandbox")
     def test_asked_once_and_done_as_answered(self):
         words = "list the sales and remove the cash sales"
         whole = plan(wants="A list of sales", asks=[ask(words)], sheets=[sheet("Sales", MEMOS)])

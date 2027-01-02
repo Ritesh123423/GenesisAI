@@ -181,6 +181,7 @@ class AWorkingPaperFromACutDocument(planned.InTheChat):
         super().setUpClass()
         cls.ids["receipts.html"] = cls.upload("receipts.html", RECEIPTS.encode())
 
+    @pytest.mark.needs("sandbox")
     def test_it_is_not_completed(self):
         words = "list the receipts"
         made = planned.plan(asks=[planned.ask(words)], sheets=[planned.sheet("Receipts", (planned.column("Receipt", "copy", "Receipt"), planned.column("Amount", "copy", "Amount")))])

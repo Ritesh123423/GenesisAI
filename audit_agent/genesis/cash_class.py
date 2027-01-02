@@ -226,7 +226,8 @@ def _texts(fields: Sequence[tuple[str, Any]]) -> list[str]:
 
 def _called(table: Any, column: str, n: int) -> str:
     """The account of a row by as many of its texts as tell it from every other row: "Sagar Bank 90060"."""
-    said, same = [], list(range(len(table)))
+    said: list[str] = []
+    same = list(range(len(table)))
     for k in table.columns:
         v = table[k].iloc[n]
         if k != column and not str(k).startswith("_") and isinstance(v, str) and v.strip():
