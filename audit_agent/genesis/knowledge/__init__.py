@@ -95,7 +95,8 @@ def tied(record: dict[str, Any]) -> Note:
     """A record of the knowledge store as a note, with the country, the framework and the days it is tied to."""
     p = record.get("provenance") or {}
     return Note(record["title"], record["content"], "approved", str(p.get("source") or p.get("filename") or "approved by the user"), record.get("category", ""),
-                *(str(p.get(k) or "") for k in ("jurisdiction", "framework", "effective_from", "effective_to")), record.get("scope", "GENERAL"))
+                jurisdiction=str(p.get("jurisdiction") or ""), framework=str(p.get("framework") or ""), effective_from=str(p.get("effective_from") or ""),
+                effective_to=str(p.get("effective_to") or ""), scope=record.get("scope", "GENERAL"))
 
 
 _MARKED = re.compile(r"\s*(?:#{1,6}\s+(?P<hash>.+?)\s*#*|\*\*(?P<bold>[^*]+)\*\*:?)\s*")

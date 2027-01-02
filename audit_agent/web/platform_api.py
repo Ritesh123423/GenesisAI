@@ -1563,10 +1563,10 @@ class PlatformAPI:
             )
             return 200, {"ok": True, "workpaper": self._decorate_wp(updated, user)}
 
-        given = {field: _str(body, field) for field in ("wp_ref", "audit_area", "objective", "procedure_performed", "conclusion", "reporting_period") if field in body}
-        if not given:
+        changes = {field: _str(body, field) for field in ("wp_ref", "audit_area", "objective", "procedure_performed", "conclusion", "reporting_period") if field in body}
+        if not changes:
             raise HttpError(HTTPStatus.BAD_REQUEST, "Nothing to update.")
-        self.workpapers.edit(user=user, wp=wp, given=given, reason=_str(body, "reason"))
+        self.workpapers.edit(user=user, wp=wp, given=changes, reason=_str(body, "reason"))
         return 200, {"ok": True, "workpaper": self._decorate_wp(self.workpapers.get_workpaper(wp_id, user), user)}
 
     def _export_workpaper(self, headers: Any, wp_id: str, fmt: str):
