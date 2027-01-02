@@ -296,6 +296,7 @@ class Evidence:
         self.frames: dict[str, Frame] = {}
         self.rules: list[Rule] = []
         self.unread: list[str] = []
+        self.partly: dict[str, list[str]] = {}      # document -> what of it was never read
         self.files = sorted(p for p in self.folder.iterdir() if p.is_file() and not p.name.startswith((".", "~$")))
         self.inputs = Inputs(self.folder)
         per_file: dict[str, int] = {}
@@ -391,6 +392,7 @@ class Evidence:
     def _documents(self) -> None:
         from audit_agent.agent import retrieval
         from audit_agent.tools.document_intelligence import read_document_intelligence
+        from audit_agent.workpapers.documents import not_read
         for path in self.files:
             suffix = path.suffix.lower()
             if suffix in SHEETS:
@@ -403,6 +405,7 @@ class Evidence:
                         self._rule(block, f"{path.name} paragraph {n}")
                     continue
                 document = read_document_intelligence(path).to_dict()
+                self.partly[path.name] = not_read(document)
                 passages = retrieval.passages_from({**document, "tables": []})
                 for p in passages:
                     self._rule(p.text, f"{path.name}" + (f" page {p.page}" if p.page else f" paragraph {p.paragraph}" if p.paragraph else ""))

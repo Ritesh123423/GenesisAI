@@ -2245,7 +2245,8 @@ class EngagementAssistantService:
                 document["items"] = [i for i in document["items"] if not (i["key"] == "finding" and i["status"] == "needs_review")]
         items = [item for document in documents for item in document["items"]]
         statuses = {item["status"] for item in items}
-        if omitted or statuses & {"needs_review", "not_found_in_reviewed"}:
+        cut = [row for row in coverage_rows if row.get("reason_code") == "extraction_limit"]      # a part of the document was never read
+        if omitted or cut or statuses & {"needs_review", "not_found_in_reviewed"}:
             status = "PARTIAL"
         elif statuses == {"not_found"}:
             status = "NOT_FOUND"
@@ -2257,6 +2258,7 @@ class EngagementAssistantService:
             status = "PARTIAL"
         warnings = [{"code": "document_not_reviewed", "message": f"{r['filename']}: {r.get('detail')}",
                      "evidence_id": r["evidence_id"]} for r in omitted]
+        warnings += [{"code": "document_cut", "message": f"The rest of {r['filename']}: {r['detail']}", "evidence_id": r["evidence_id"]} for r in cut]
         review = sum(item["status"] == "needs_review" for item in items)
         if review:
             warnings.append({"code": "needs_review", "message": f"{review} item(s) need review.", "evidence_id": None})
@@ -2474,6 +2476,11 @@ class EngagementAssistantService:
             usage = getattr(prepared.agent.client, "last_usage", None) or {}
             warnings = [{"code": "document_not_reviewed", "message": f"{row['filename']} was not reviewed.",
                          "evidence_id": row["evidence_id"]} for row in omitted]
+            from audit_agent.workpapers.documents import not_read
+            used = {data["evidence_id"] for data in included}
+            unseen = [f"The rest of {row['filename']}: {why}" for row in selected if row["id"] in used for why in not_read(row.get("document_payload") or {})]
+            warnings += [{"code": "document_cut", "message": line, "evidence_id": None} for line in unseen]
+            prepared.work.faults += unseen
             if unverified:
                 warnings.append({"code": "unverified_figures", "evidence_id": None,
                                  "message": f"{len(unverified)} figure(s) could not be matched to the retrieved rows."})
@@ -2482,7 +2489,7 @@ class EngagementAssistantService:
             prepared.work.unvouched = ("it is in the local model's own words; " + ("the figures in it are in the file, but the reasoning was not checked"
                                                                                    if verified and not unverified else "the program did not check it") + ", so please compare it with the file")
             payload = {"content": content, "session_id": prepared.session_id,
-                       "status": "PARTIAL" if omitted or unverified or usage.get("answer_cut_short") else "COMPLETED",
+                       "status": "PARTIAL" if omitted or unseen or unverified or usage.get("answer_cut_short") else "COMPLETED",
                        "evidence_references": references,
                        "retrieved_evidence_ids": [item["evidence_id"] for item in included],
                        "retrieval_partial": bool(omitted),
@@ -2826,6 +2833,7 @@ class EngagementAssistantService:
         engine_data["proof"] = proven
         if data["undated_left"] or data["undated_right"]:
             prepared.work.faults.append(f"{len(data['undated_left']) + len(data['undated_right'])} row(s) with an amount but no readable date were not compared")
+        prepared.work.faults += [f"the rest of {one['row']['filename']}: {why}" for one in (book, statement) for why in registry.dataset_metadata.get(one["name"], {}).get("not_read") or []]
         prepared.work.did(("bank_reconciliation", "unmatched"), "matched entry by entry, with the difference proven")
         if abs(proven["unexplained"]) >= 0.01:
             prepared.work.faults.append(f"{proven['unexplained']:,.2f} of the difference between the bank and the books is not explained by the open items")

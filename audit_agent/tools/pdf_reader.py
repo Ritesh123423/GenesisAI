@@ -6,6 +6,7 @@ so PDFs can be inspected even in minimal environments without third-party PDF li
 
 from __future__ import annotations
 
+import calendar
 import re
 import shutil
 import subprocess
@@ -19,6 +20,32 @@ from typing import Any
 
 from audit_agent.tools import formats
 from audit_agent.tools.document_classifier import classify_document
+
+
+SHORT_PAGE = 40          # a page with fewer characters may be a picture: OCR looks at it
+TEXT_LIMIT = 100_000     # characters of a document that are shown and handed on
+
+
+def shortened(text: str) -> dict[str, Any]:
+    """The text of a document as far as it is handed on, whether it was cut, and the words that say so."""
+    cut = len(text) > TEXT_LIMIT
+    return {"full_text": text[:TEXT_LIMIT], "text_truncated": cut,
+            "warnings": [f"Only the first {TEXT_LIMIT:,} of {len(text):,} characters of the text are included. The rest is not covered by this result."] if cut else []}
+
+
+def pages_note(read: dict[str, Any]) -> list[str]:
+    """The words for the pages nobody could read, if there are any."""
+    pages = read.get("pages_not_read") or []
+    if not pages:
+        return []
+    pictures = {p.get("page") for p in read.get("pages") or [] if isinstance(p, dict) and p.get("pictures")}
+    why = "could not be read" if not pictures.issuperset(pages) else "is a picture without readable text" if len(pages) == 1 else "are pictures without readable text"
+    return [f"Page {', '.join(map(str, pages[:20]))}{' and more' if len(pages) > 20 else ''} {why}."]
+
+
+def used_ocr(read: dict[str, Any]) -> bool:
+    """Whether any page of a document was read from its picture."""
+    return read.get("engine") == "tesseract_ocr" or bool(read.get("ocr_pages"))
 
 
 def _which(name: str) -> str | None:
@@ -41,7 +68,8 @@ def _extract_with_pdfplumber(path: Path, pages: list[int] | None, extract_tables
         for idx in target_indices:
             page = pdf.pages[idx]
             text = page.extract_text() or ""
-            page_texts.append({"page": idx + 1, "text": text, **({} if text.strip() else {"pictures": len(page.images)})})
+            drawn = {} if len(text.strip()) >= SHORT_PAGE else {"pictures": len(page.images), "blank": not text.strip() and not any(page.objects.values()) and not page.annots}
+            page_texts.append({"page": idx + 1, "text": text, **drawn})
             if extract_tables:
                 found_tables = []
                 try:
@@ -93,7 +121,7 @@ def _extract_with_pdftotext(path: Path) -> dict[str, Any] | None:
     proc = subprocess.run([binary, "-layout", str(path), "-"], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return None
-    raw_pages = [p.strip() for p in proc.stdout.split("\x0c") if p.strip()]
+    raw_pages = [p.strip() for p in proc.stdout.removesuffix("\x0c").split("\x0c")]      # an empty page keeps its number
     pages = [{"page": i + 1, "text": text} for i, text in enumerate(raw_pages)]
     return {
         "engine": "pdftotext",
@@ -279,21 +307,56 @@ def _extraction_confidence(result: dict[str, Any]) -> dict[str, Any]:
         }.get(engine, 0.9)
         score = round(quality["score"] * engine_ceiling, 3)
         method = "text_quality"
+        if result.get("ocr_pages") and (ocr := _ocr_confidence(result)) is not None:      # no surer than its scanned pages
+            score, method = min(score, round(0.7 * ocr + 0.3 * quality["score"], 3)), "text_quality_and_ocr"
 
     return {"score": score, "method": method, "quality": quality,
-            "ocr_mean_word_confidence": _ocr_confidence(result) if engine == "tesseract_ocr" else None}
+            "ocr_mean_word_confidence": _ocr_confidence(result) if used_ocr(result) else None}
+
+
+# --------------------------------------------------------------------------- #
+# Dates and amounts
+# --------------------------------------------------------------------------- #
+_MONTHS = "|".join(sorted({*calendar.month_name[1:], *calendar.month_abbr[1:], "Sept"}, key=len, reverse=True))
+DATE = (r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}-\d{1,2}-\d{4}"
+        rf"|\d{{1,2}}-(?:{_MONTHS})-(?:\d{{4}}|\d{{2}})|\d{{1,2}}(?:st|nd|rd|th)?[ .](?:{_MONTHS})[ .,]{{1,2}}\d{{4}})")
+WHOLE = r"(?:\d{1,3}(?:(?:,\d{2})*,\d{3}|(?:,\d{3})+)|\d+)"                  # 1,25,00,000 and 125,000,000 and 125000000
+CURRENCY = r"(?:(?<![^\W\d_])(?:Rs|INR|USD|EUR|GBP)\.?|[₹$€£])"
+_DATE = re.compile(rf"(?<!\d)(?<!\d\.){DATE}(?!\d)(?!\.\d)", re.I)
+_AMOUNT = re.compile(rf"(?:(?P<money>{CURRENCY}[^\S\n]*[-+]?)|(?:(?<!\w)[-+])?(?<!\d)(?<!\d[.,/])(?<![^\W\d]-))(?P<whole>{WHOLE})(?P<part>\.\d+)?(?!\d)(?![.,]\d)(?!\s?%)", re.I)
+_DAY_AND_MONTH = re.compile(r"(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])")
+
+
+def _is_date(found: re.Match[str]) -> bool:
+    """ "45.13.2026" is none: written with dots or hyphens, the day comes first and the month second."""
+    day_first = re.fullmatch(r"(\d{1,2})[.-](\d{1,2})[.-]\d{4}", found.group())
+    return not day_first or 1 <= int(day_first[1]) <= 31 and 1 <= int(day_first[2]) <= 12
+
+
+def _amounts(text: str) -> list[str]:
+    """The amounts in a text as they are written, each with its whole number. A figure counts as an amount when a currency stands before it, when
+    its digits are grouped (12,34,567 or 1,234,567), or when it has two decimals; "31.03" alone is a day and a month."""
+    from audit_agent.workpapers.documents import _SCALE
+    text = _DATE.sub(lambda m: "\0" if _is_date(m) else m.group(), text)
+    out = []
+    for m in _AMOUNT.finditer(text):
+        scale = re.match(rf"[^\S\n]?(?:{'|'.join(_SCALE)})\b", text[m.end():], re.I)
+        bare = not m["money"] and not scale
+        if bare and _DAY_AND_MONTH.fullmatch(m.group()):
+            continue
+        if m["money"] or len(m["part"] or ".00") == 3 and ("," in m["whole"] or m["part"]):
+            out.append(" ".join((m.group() + (scale.group() if scale else "")).split()))
+    return out
 
 
 def extract_audit_fields_from_text(text: str) -> dict[str, Any]:
     """Extract common audit-relevant fields (invoice numbers, dates, amounts, tax IDs) from text."""
     invoice_nums = re.findall(r"\b(?:INV|INVOICE|PO|REF)[-#:\s]*([A-Z0-9-]{3,20})\b", text, flags=re.IGNORECASE)
-    dates = re.findall(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})\b", text)
-    amounts = re.findall(r"(?:USD|\$|EUR|GBP)?\s*[-+]?\d{1,3}(?:,\d{3})*(?:\.\d{2})", text)
     emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", text)
     return {
         "invoice_or_ref_numbers": sorted(set(invoice_nums)),
-        "dates": sorted(set(dates)),
-        "monetary_amounts": [a.strip() for a in amounts],
+        "dates": sorted({m.group() for m in _DATE.finditer(text) if _is_date(m)}),
+        "monetary_amounts": _amounts(text),
         "emails": sorted(set(emails)),
     }
 
@@ -367,6 +430,33 @@ def _ocr_tables(lines: list[dict[str, Any]], page: int) -> list[dict[str, Any]]:
         else:
             i += 1
     return tables
+
+
+def _weak_pages(result: dict[str, Any]) -> list[int]:
+    """The pages without text or with hardly any."""
+    if result.get("engine") == "pure_python_fallback":      # it knows one text for the whole file
+        return list(range(1, int(result["total_pages"]) + 1)) if len(result["full_text"].strip()) < SHORT_PAGE else []
+    return [int(p["page"]) for p in result["pages"] if len(p["text"].strip()) < SHORT_PAGE]
+
+
+def _put_ocr_in(result: dict[str, Any], ocr: dict[str, Any] | None, weak: list[int]) -> None:
+    """Merge what OCR read on the weak pages into the rest, and note which pages it gave and which nobody could read."""
+    pages = {int(p["page"]): p for p in result["pages"]}
+    looked = {int(p["page"]): p for p in (ocr or {}).get("pages", [])}
+    for n in weak:
+        page = pages.setdefault(n, {"page": n, "text": ""})
+        seen = looked.get(n, {})
+        if len(str(seen.get("text") or "").strip()) > len(page["text"].strip()):
+            page.update(text=seen["text"], ocr_lines=seen.get("ocr_lines") or [])
+            result["ocr_pages"].append(n)
+        elif page.get("blank"):
+            continue                                       # there is nothing on it to be read
+        elif not page["text"].strip() and (page.get("pictures", 1) or n not in looked) or page.get("pictures", 1) and n not in looked:
+            result["pages_not_read"].append(n)
+    result["pages"] = [pages[n] for n in sorted(pages)]
+    if result["ocr_pages"]:
+        result["tables"] = sorted([*result.get("tables", []), *(t for t in (ocr or {}).get("tables", []) if t["page"] in result["ocr_pages"])], key=lambda t: int(t.get("page") or 0))
+        result["full_text"] = "\n\n".join(p["text"] for p in result["pages"])
 
 
 def _finalize_document(result: dict[str, Any], path: Path, extract_fields: bool) -> dict[str, Any]:
@@ -443,6 +533,7 @@ def read_image(path: str, extract_fields: bool = True) -> dict[str, Any]:
         "tables": _ocr_tables(lines, 1),
         "full_text": "\n".join(x["text"] for x in lines),
         "ocr_available": True,
+        "ocr_pages": [1] if lines else [], "pages_not_read": [] if lines else [1],
     }
     return _finalize_document(result, img_path, extract_fields)
 
@@ -470,7 +561,8 @@ def read_pdf(
         extract_fields: Whether to run regex-based audit field extraction on the text.
 
     Returns:
-        Structured dictionary with extracted text, tables, engine used, and audit fields.
+        Structured dictionary with extracted text, tables, engine used, and audit fields. ``ocr_pages`` are the pages whose
+        text comes from OCR, ``pages_not_read`` those that hold something nobody could read.
     """
     pdf_path = Path(path).expanduser().resolve()
     if not pdf_path.exists() or not pdf_path.is_file():
@@ -495,18 +587,28 @@ def read_pdf(
     if result is None:
         result = _extract_pure_python(pdf_path)
 
-    result["extraction_confidence"] = _extraction_confidence(result)
-
-    # Decide whether OCR would read this better. A text-native parse that came
-    # back short or noisy is the classic scanned document: run OCR and keep
-    # whichever read is more confident, so the bot always reports its best.
-    text_len = len((result.get("full_text") or "").strip())
+    before = _extraction_confidence(result)
     ocr_capable = bool(_which("tesseract") and
                        (_which("pdftoppm") or _which("pdftocairo")))
-    needs_ocr = text_len < 120 or result["extraction_confidence"]["score"] < 0.55
-    result["ocr_available"] = ocr_capable
+    result.update(ocr_available=ocr_capable, ocr_pages=[], pages_not_read=[])
 
-    if needs_ocr and ocr_capable:
+    # Pages without text, or with hardly any, are pictures more often than not: OCR looks at those pages and at no others.
+    weak = _weak_pages(result)
+    if weak:
+        result["ocr_attempted"] = ocr_capable
+        _put_ocr_in(result, _extract_with_ocr(pdf_path, weak) if ocr_capable else None, weak)
+        if result["ocr_pages"] and not any(p["text"].strip() for p in result["pages"] if p["page"] not in result["ocr_pages"]):
+            result["text_native_fallback"] = {"engine": result["engine"], "confidence": before["score"]}
+            result["engine"] = "tesseract_ocr"             # a scan from the first page to the last
+    result["extraction_confidence"] = _extraction_confidence(result)
+
+    # Decide whether OCR would read the whole better. A text-native parse that came
+    # back short or noisy has a bad text layer: run OCR and keep
+    # whichever read is more confident, so the bot always reports its best.
+    text_len = len((result.get("full_text") or "").strip())
+    needs_ocr = text_len < 120 or result["extraction_confidence"]["score"] < 0.55
+
+    if needs_ocr and ocr_capable and any(p["page"] not in weak and p["text"].strip() for p in result["pages"]):
         ocr_result = _extract_with_ocr(pdf_path, pages)
         if ocr_result is not None:
             ocr_result["extraction_confidence"] = _extraction_confidence(ocr_result)
@@ -519,8 +621,10 @@ def read_pdf(
                     "engine": result.get("engine"),
                     "confidence": result["extraction_confidence"]["score"],
                 }
+                ocr_result.update(ocr_available=True, ocr_attempted=True, pages_not_read=result["pages_not_read"],
+                                  ocr_pages=[p["page"] for p in ocr_result["pages"] if p["text"].strip()])
                 result = ocr_result
-    elif needs_ocr and not ocr_capable:
+    elif (needs_ocr or result["pages_not_read"]) and not ocr_capable:
         result["ocr_recommended"] = True
 
     # --- document identification + confidence (shared with read_image) ----

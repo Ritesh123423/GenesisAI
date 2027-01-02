@@ -18,7 +18,7 @@ from audit_agent.tools.cleaner import clean_dataset
 from audit_agent.tools.document_intelligence import read_document_intelligence, read_mail
 from audit_agent.tools.format_detection import detect_format
 from audit_agent.tools.parser import parse_tabular_file
-from audit_agent.tools.pdf_reader import extract_audit_fields_from_text, read_document, read_pdf
+from audit_agent.tools.pdf_reader import extract_audit_fields_from_text, pages_note, read_document, read_pdf, shortened, used_ocr
 from audit_agent.tools.document_classifier import classify_document
 from audit_agent.tools.reporter import generate_excel_workpaper, generate_pdf_report
 from audit_agent.tools.ppt_reporter import generate_reconciliation_pptx
@@ -177,7 +177,9 @@ class EvidenceService:
                     "document_type_confidence": pdf.get("document_type_confidence", 0.0),
                     "extraction_confidence": (pdf.get("extraction_confidence") or {}).get("score"),
                     "overall_confidence": pdf.get("overall_confidence"),
-                    "ocr_used": pdf.get("engine") == "tesseract_ocr",
+                    "ocr_used": used_ocr(pdf),
+                    "ocr_pages": pdf.get("ocr_pages") or [],
+                    "pages_not_read": pdf.get("pages_not_read") or [],
                     "matched_terms": (pdf.get("classification") or {}).get("matched_terms", [])[:8],
                 }
                 if pdf.get("error") or not str(pdf.get("full_text") or "").strip():
@@ -309,8 +311,10 @@ class EvidenceService:
             pdf = read_pdf(item["stored_path"])
             pages = pdf.get("pages") if isinstance(pdf.get("pages"), list) else []
             score = (pdf.get("extraction_confidence") or {}).get("score")
-            ocr_used = pdf.get("engine") == "tesseract_ocr"
-            review_required = bool(ocr_used or (score is not None and float(score) < 0.80))
+            ocr_used = used_ocr(pdf)
+            shown = shortened(pdf.get("full_text", ""))
+            shown["warnings"] += pages_note(pdf)
+            review_required = bool(shown["warnings"] or ocr_used or (score is not None and float(score) < 0.80))
             page_confidences = []
             for index, page in enumerate(pages[:100]):
                 if not isinstance(page, dict):
@@ -324,7 +328,8 @@ class EvidenceService:
                                          "method": "tesseract_word_confidence" if conf is not None else "unavailable"})
             return {
                 "id": item["id"], "filename": item["original_filename"], "type": "pdf",
-                "text": pdf.get("full_text", "")[:4000], "full_text": pdf.get("full_text", "")[:100000],
+                "text": pdf.get("full_text", "")[:4000], **shown,
+                "ocr_pages": pdf.get("ocr_pages") or [], "pages_not_read": pdf.get("pages_not_read") or [],
                 "pages": [{"page": p.get("page", i + 1), "text": str(p.get("text") or "")[:20000],
                            "tables": p.get("tables") or [], "ocr": bool(p.get("ocr_lines")),
                            "confidence": next((x["score"] for x in page_confidences if x["page"] == p.get("page", i + 1)), None)}
@@ -344,14 +349,15 @@ class EvidenceService:
             txt = document_text(Path(item["stored_path"]))
             classification = classify_document(txt)
             confidence = float(classification.get("confidence") or 0.0)
+            shown = shortened(txt)
             return {
                 "id": item["id"], "filename": item["original_filename"], "type": ext[1:],
-                "text": txt[:4000], "full_text": txt[:100000], "pages": [], "ocr_used": False,
+                "text": txt[:4000], **shown, "pages": [], "ocr_used": False,
                 "page_confidences": [],
                 "extraction_confidence": None, "document_type": classification.get("document_type", "unknown"),
                 "document_type_confidence": confidence, "overall_confidence": confidence,
                 "extracted_fields": extract_audit_fields_from_text(txt), "review_required": True,
-                "review_status": "REVIEW_REQUIRED" if confidence < 0.80 else "EXTRACTED_REVIEW_REQUIRED",
+                "review_status": "REVIEW_REQUIRED" if confidence < 0.80 or shown["text_truncated"] else "EXTRACTED_REVIEW_REQUIRED",
                 "processing_status": item.get("processing_status", "UNKNOWN"),
                 **{k: (item.get("metadata") or {}).get(k) for k in ("members", "left_out") if formats.kind(ext) == "email"},
             }

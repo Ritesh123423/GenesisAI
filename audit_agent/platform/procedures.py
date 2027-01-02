@@ -17,7 +17,7 @@ from audit_agent.tools.analyzer import audit_sample, detect_anomalies, detect_du
 from audit_agent.tools.cleaner import clean_dataset, normalize_column_name, parse_currency_or_number
 from audit_agent.tools.document_classifier import classify_document
 from audit_agent.tools.parser import parse_tabular_file
-from audit_agent.tools.pdf_reader import extract_audit_fields_from_text, read_document
+from audit_agent.tools.pdf_reader import extract_audit_fields_from_text, pages_note, read_document, shortened, used_ocr
 
 
 class ProcedureExecutionError(Exception):
@@ -184,14 +184,15 @@ class DeterministicProcedureRunner:
                 raise ProcedureExecutionError(422, f"No readable text was extracted from the {extension[1:].upper()} file.")
             classification = classify_document(text)
             confidence = float(classification.get("confidence") or 0.0)
+            shown = shortened(text)
             return {
                 "filename": item["original_filename"], "format": extension, "engine": {".docx": "stdlib_docx_xml", ".txt": "utf8_text"}.get(extension, f"{extension[1:]}_text"),
-                "full_text": text[:100000], "pages": [], "ocr_used": False,
+                **shown, "pages": [], "ocr_used": False,
                 "confidence": {"document_type": confidence, "overall": confidence},
                 "document_type": classification.get("document_type", "unknown"),
                 "extracted_fields": extract_audit_fields_from_text(text),
                 "review_required": True,
-                "review_reasons": ["Extracted content and classification require auditor review."],
+                "review_reasons": [*shown["warnings"], "Extracted content and classification require auditor review."],
             }
         extracted = read_document(str(path))
         text = str(extracted.get("full_text") or "")
@@ -200,8 +201,10 @@ class DeterministicProcedureRunner:
         raw_confidence = extracted.get("extraction_confidence") or {}
         score = raw_confidence.get("score") if isinstance(raw_confidence, dict) else None
         overall = extracted.get("overall_confidence")
-        ocr_used = extracted.get("engine") == "tesseract_ocr"
-        review_reasons = []
+        ocr_used = used_ocr(extracted)
+        shown = shortened(text)
+        shown["warnings"] += pages_note(extracted)
+        review_reasons = list(shown["warnings"])
         if ocr_used:
             review_reasons.append("OCR-derived text requires visual verification against the source.")
         if score is not None and float(score) < 0.80:
@@ -213,7 +216,8 @@ class DeterministicProcedureRunner:
                       for index, page in enumerate(pages) if isinstance(page, dict)]
         return {
             "filename": item["original_filename"], "format": path.suffix.lower(),
-            "engine": extracted.get("engine"), "full_text": text[:100000], "pages": safe_pages[:100],
+            "engine": extracted.get("engine"), **shown, "pages": safe_pages[:100],
+            "ocr_pages": extracted.get("ocr_pages") or [], "pages_not_read": extracted.get("pages_not_read") or [],
             "tables": extracted.get("tables") or [], "ocr_used": ocr_used,
             "ocr_attempted": bool(extracted.get("ocr_attempted")),
             "confidence": {"extraction": score, "document_type": extracted.get("document_type_confidence"),
@@ -341,8 +345,9 @@ class DeterministicProcedureRunner:
 
             evidence_ref = {"id": item["id"], "filename": item["original_filename"],
                             "format": item["extension"], "sha256": item["sha256"]}
+            status = "PARTIAL" if procedure_id == "document_extraction" and result["warnings"] else "COMPLETED"      # cut, or with pages nobody could read
             payload = {
-                "id": run_id, "status": "COMPLETED", "procedure_id": procedure_id,
+                "id": run_id, "status": status, "procedure_id": procedure_id,
                 "engine": engine, "engagement_id": engagement["id"], "evidence": [evidence_ref],
                 "parameters": normalized_parameters, "result": result,
                 "review_required": bool(result.get("review_required", True)),
@@ -351,7 +356,7 @@ class DeterministicProcedureRunner:
             }
             result_hash = canonical_result_hash(payload["result"])
             payload["result_hash"] = result_hash
-            self._log(user, engagement, run_id, procedure_id, engine, "COMPLETED", [item["id"]],
+            self._log(user, engagement, run_id, procedure_id, engine, status, [item["id"]],
                       {"result_hash": result_hash, "review_required": payload["review_required"]})
             return payload
         except ProcedureExecutionError as exc:

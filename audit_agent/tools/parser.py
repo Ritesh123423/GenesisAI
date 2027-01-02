@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from audit_agent.tools.pdf_reader import read_pdf
+from audit_agent.tools.pdf_reader import CURRENCY, DATE, WHOLE, pages_note, read_pdf
 
 
 def _parse_ocr_transaction_lines(pages: list[dict[str, Any]], max_rows: int | None = None) -> list[dict[str, Any]]:
@@ -446,6 +446,7 @@ def parse_tabular_file(
         pdf = read_pdf(str(file_path), extract_tables=True)
         if "error" in pdf:
             return {"error": pdf["error"], "records": [], "row_count": 0}
+        unseen = {"not_read": pages_note(pdf)} if pdf.get("pages_not_read") else {}
         tables = pdf.get("tables", [])
         selected: list[tuple[list[str], list[list[Any]], int, int]] = []
         for table in tables:
@@ -471,7 +472,7 @@ def parse_tabular_file(
                 if ocr_records:
                     columns = list(ocr_records[0].keys())
                     return {"file":str(file_path), "format":"pdf", "engine":pdf.get("engine"),
-                            "columns":columns, "row_count":len(ocr_records), "records":ocr_records}
+                            "columns":columns, "row_count":len(ocr_records), "records":ocr_records, **unseen}
             active_headers: list[str] | None = None
             active_starts: list[int] = []
             page_records: list[dict[str, Any]] = []
@@ -530,7 +531,7 @@ def parse_tabular_file(
                 records = page_records[:max_rows] if max_rows is not None else page_records
                 columns = list(records[0].keys())
                 return {"file":str(file_path), "format":"pdf", "engine":pdf.get("engine"),
-                        "columns":columns, "row_count":len(records), "records":records}
+                        "columns":columns, "row_count":len(records), "records":records, **unseen}
             return {"error": "No transaction rows could be safely read from the PDF. Check that its columns are extractable or install local OCR for scanned files.",
                     "records": [], "row_count": 0, "format": "pdf", "engine": pdf.get("engine"),
                     "full_text": pdf.get("full_text", "")[:4000], "ocr_available": pdf.get("ocr_available", False)}
@@ -572,6 +573,7 @@ def parse_tabular_file(
         "row_count": len(records),
         "records": records,
         **({"sheet_name": selected_sheet, "header_row": selected_header_row} if ext in {".xlsx", ".xlsm", ".xlsb"} else {}),
+        **(unseen if ext == ".pdf" else {}),
     }
 
 
@@ -598,9 +600,9 @@ def parse_unstructured_text(text: str, pattern_type: str = "key_value") -> dict[
         items: list[dict[str, Any]] = []
         # Matches lines like: "2026-10-01 | INV-1001 | Acme Corp | $1,250.00" or whitespace-separated
         pattern = re.compile(
-            r"(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})?\s*[|\t ]+\s*"
+            rf"(?P<date>{DATE})?\s*[|\t ]+\s*"
             r"(?P<description>[A-Za-z0-9 .,&'/-]{3,}?)\s+[|\t ]+\s*"
-            r"(?P<amount>[-+(]?\$?\d{1,3}(?:,\d{3})*(?:\.\d{2})\)?)\s*$"
+            rf"(?P<amount>[-+(]?(?:{CURRENCY}\s*)?{WHOLE}\.\d{{2}}\)?)\s*$", re.I
         )
         for line in text.splitlines():
             m = pattern.search(line.strip())

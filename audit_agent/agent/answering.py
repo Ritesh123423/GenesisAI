@@ -28,7 +28,7 @@ _EMPTY_VALUES = re.compile(r"^(?:n/?a|none|null|not\s+(?:stated|found|specified|
 _COMMON = frozenset("the and for with from that this each shall will after before under over into per not any all its "
                     "are was were been being have has had which whose their there party parties".split())
 _EXTRACTION_LIMITS = frozenset({"pdf_page_limit", "document_limit_reached", "document_size_limit",
-                                "worksheet_limit_reached", "row_limit_reached"})
+                                "worksheet_limit_reached", "row_limit_reached", "text_limit_reached", "pages_not_read", "ocr_unavailable"})
 
 
 def _normal(text: Any) -> str:
@@ -216,7 +216,7 @@ class DocumentAnswerer:
 
         self.notify("verify")
         complete = len(reviewed) == everything
-        limited = sorted({w.get("code") for w in document.get("warnings") or [] if w.get("code") in _EXTRACTION_LIMITS})
+        limited = list(dict.fromkeys(str(w.get("message") or w.get("code")) for w in document.get("warnings") or [] if w.get("code") in _EXTRACTION_LIMITS))
         full = complete and not limited
         missing_status = "not_found" if full else "not_found_in_reviewed"
         if free:
@@ -230,12 +230,14 @@ class DocumentAnswerer:
         coverage = {
             "evidence_id": evidence_id, "filename": filename,
             "status": "included_full" if full else "included_partial",
-            "reason_code": None if full else ("extraction_limit" if limited else
+            "reason_code": None if full else ("extraction_limit" if limited and not location else
                                               "context_budget" if self.budget_limited else
                                               "location_requested" if location else "relevant_passages_only"),
             "passages_included": len(reviewed), "passages_total": everything,
             "pages_reviewed": pages, "pages_total": max((p.page or 0 for p in passages), default=0) or None,
         }
+        if coverage["reason_code"] == "extraction_limit":
+            coverage["detail"] = " ".join(limited)
         retrieved = [{"id": p.id, "page": p.page, "paragraph": p.paragraph, "text": p.text[:300]}
                      for p in passages if p.id in reviewed][:12]
         return {"items": answered, "coverage": coverage, "retrieved": retrieved,

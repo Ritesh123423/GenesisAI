@@ -5411,6 +5411,9 @@ function renderDocumentPreview(d) {
     wrap.appendChild(h(`<div class="banner" data-tone="warn">${I.alert}
         <span><strong>Auditor review required.</strong> OCR and extracted document fields are heuristic and must be confirmed against the source file.</span></div>`));
   }
+  if (Array.isArray(d.warnings) && d.warnings.length) {
+    wrap.appendChild(h(`<div class="banner" data-tone="warn">${I.alert}<span><strong>Not read in full.</strong> ${esc(d.warnings.join(' '))}</span></div>`));
+  }
 
   const extScore = d.extraction_confidence && d.extraction_confidence.score != null
     ? `${(Number(d.extraction_confidence.score) * 100).toFixed(0)}%` : 'Unavailable';
@@ -7084,7 +7087,7 @@ async function openProcedureRunner(p) {
         });
         if (!apiRes.ok || !apiRes.data || !apiRes.data.ok || !apiRes.data.run) {
           error = apiRes.error || (apiRes.data && apiRes.data.error) || 'The procedure execution failed.';
-        } else if (apiRes.data.run.status !== 'COMPLETED' || !apiRes.data.run.result) {
+        } else if (!['COMPLETED', 'PARTIAL'].includes(apiRes.data.run.status) || !apiRes.data.run.result) {
           error = `Procedure ended with status ${apiRes.data.run.status || 'FAILED'} and returned no usable result.`;
         } else {
           run = apiRes.data.run;
@@ -7113,8 +7116,9 @@ function renderProcedureResult(out, run, p) {
   const r = run.result || {};
   const evList = Array.isArray(run.evidence) ? run.evidence : [];
   const evLabel = evList.map(e => `${e.filename || e.id}${e.id ? ` (${e.id})` : ''}`).join(', ');
-  out.appendChild(h(`<div class="banner" data-tone="ok">${I.checkCircle}
-      <span><strong>${esc(run.status || 'COMPLETED')}</strong> · Run <code class="mono">${esc(run.id)}</code> · Engine <code class="mono">${esc(run.engine || run.procedure_id)}</code></span></div>`));
+  const partial = run.status === 'PARTIAL';
+  out.appendChild(h(`<div class="banner" data-tone="${partial ? 'warn' : 'ok'}">${partial ? I.alert : I.checkCircle}
+      <span><strong>${esc(partial ? 'Not finished' : run.status || 'COMPLETED')}</strong>${partial ? ` · ${esc((r.warnings || []).join(' '))}` : ''} · Run <code class="mono">${esc(run.id)}</code> · Engine <code class="mono">${esc(run.engine || run.procedure_id)}</code></span></div>`));
   if (run.review_required) {
     out.appendChild(h(`<div class="banner" data-tone="warn" style="margin-top:8px">${I.alert}
         <span><strong>Auditor review required.</strong> Confirm deterministic outputs and extracted fields against source evidence before relying on them.</span></div>`));
@@ -7199,7 +7203,7 @@ function renderProcedureResult(out, run, p) {
     const ocrPct = conf.extraction != null ? `${(Number(conf.extraction) * 100).toFixed(0)}%` : 'Unavailable';
     out.appendChild(h(`<div class="panel" style="margin-top:10px;box-shadow:none"><div class="panel-body"><dl class="dl" style="font-size:var(--fs-11)">
         <dt>Classification</dt><dd class="u-strong">${esc(r.document_type || 'unknown')}</dd>
-        <dt>OCR used</dt><dd>${r.ocr_used ? 'Yes (Tesseract OCR)' : 'No (native text)'}</dd>
+        <dt>OCR used</dt><dd>${r.ocr_used ? `Yes (Tesseract OCR)${Array.isArray(r.ocr_pages) && r.ocr_pages.length ? ` · page ${esc(r.ocr_pages.join(', '))}` : ''}` : 'No (native text)'}</dd>
         <dt>Confidence</dt><dd class="mono">Overall: ${esc(overallPct)} · Extraction: ${esc(ocrPct)}</dd>
         <dt>Review status</dt><dd>${chip('REVIEW_REQUIRED', { tone: 'warn', noDot: true, text: 'Review required' })}</dd>
       </dl>
@@ -7217,7 +7221,7 @@ function renderProcedureResult(out, run, p) {
         <dl class="dl" style="font-size:var(--fs-11)">${flat.map(([k, v]) => `<dt>${esc(Fmt.label(k))}</dt><dd class="mono">${esc(String(v))}</dd>`).join('')}</dl></div></div>`));
   }
 
-  if (Store.engagementId) {
+  if (Store.engagementId && !partial) {       // only a completed run can stand behind a workpaper
     const wpBtn = h(`<button class="btn btn-sm btn-primary" style="margin-top:12px">${I.book} Create workpaper from this result</button>`);
     wpBtn.onclick = () => {
       Overlay.pop();

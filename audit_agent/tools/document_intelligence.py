@@ -1227,15 +1227,12 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                 tables = [_ruled_table(grid, n, "email_table", warnings, section="Email") for n, grid in enumerate(mail.tables, 1)]
                 parser, method, ok = "extract_msg" if ext == ".msg" else "stdlib-email", "email_headers_and_body", True
             elif ext == ".pdf" or formats.kind(ext) == "image":
-                from audit_agent.tools.pdf_reader import read_document
+                from audit_agent.tools.pdf_reader import pages_note, read_document
                 extracted = read_document(str(file_path), pages=list(range(1, MAX_PDF_PAGES + 1)),
                                           extract_tables=True) if ext == ".pdf" else read_document(str(file_path))
                 if ext == ".pdf" and int(extracted.get("total_pages") or 0) > MAX_PDF_PAGES:
                     warnings.append(ExtractionWarning("pdf_page_limit", f"Only the first {MAX_PDF_PAGES} PDF pages were read."))
-                silent = [int(p.get("page") or 0) for p in extracted.get("pages") or [] if isinstance(p, dict) and p.get("pictures") and not str(p.get("text") or "").strip()]
-                if silent and len(silent) < len(extracted.get("pages") or []):   # scanned pages bound into a document that has text
-                    warnings.append(ExtractionWarning("pages_not_read", f"Page {', '.join(map(str, silent[:20]))}{' and more' if len(silent) > 20 else ''} "
-                                                      f"{'is a picture' if len(silent) == 1 else 'are pictures'} without readable text."))
+                warnings += [ExtractionWarning("pages_not_read", note) for note in pages_note(extracted)]
                 if extracted.get("error"):
                     warnings.append(ExtractionWarning("document_reader_error", str(extracted["error"]), severity="error"))
                 full_text = str(extracted.get("full_text") or "")
@@ -1291,6 +1288,9 @@ def read_document_intelligence(path: str | Path, *, evidence_id: str | None = No
                     warnings.append(ExtractionWarning("ocr_text_only", "Image OCR returned text; table structure and column alignment are not considered reliable."))
                 if ext == ".pdf" and extracted.get("ocr_recommended") and not extracted.get("ocr_available"):
                     warnings.append(ExtractionWarning("ocr_unavailable", "The PDF appears to need OCR, but no local OCR engine was available; extracted text may be incomplete."))
+                scanned = extracted.get("ocr_pages") or []
+                if scanned and extracted.get("engine") != "tesseract_ocr":      # scanned pages bound into a document that has text
+                    warnings.append(ExtractionWarning("ocr_extraction", f"Page {', '.join(map(str, scanned[:20]))}{' and more' if len(scanned) > 20 else ''} was read by OCR; verify its text and values against the image."))
                 if extracted.get("engine") == "tesseract_ocr":
                     warnings.append(ExtractionWarning("ocr_extraction", "Content was obtained by OCR; verify OCR text and financial values against the image."))
                     if tables:

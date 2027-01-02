@@ -407,7 +407,7 @@ class AuditToolRegistry:
         if "error" not in res:
             name = dataset_name or Path(resolved_path).stem
             self.datasets[name] = res["records"]
-            self.dataset_metadata[name] = {k:res.get(k) for k in ("file","format","sheet_name","header_row","row_count") if res.get(k) is not None}
+            self.dataset_metadata[name] = {k:res.get(k) for k in ("file","format","sheet_name","header_row","row_count","not_read") if res.get(k) is not None}
             # Return preview to keep LLM context compact
             return {
                 "dataset_name": name,

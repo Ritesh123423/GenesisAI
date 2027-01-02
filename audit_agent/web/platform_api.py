@@ -951,7 +951,7 @@ class PlatformAPI:
         if raw.get("text"):
             out["text"] = raw["text"]
         for key in (
-            "full_text", "pages", "page_confidences", "ocr_used", "ocr_attempted", "extraction_confidence",
+            "full_text", "text_truncated", "warnings", "ocr_pages", "pages_not_read", "pages", "page_confidences", "ocr_used", "ocr_attempted", "extraction_confidence",
             "document_type", "document_type_confidence", "overall_confidence",
             "extracted_fields", "review_required", "review_status", "processing_status",
         ):
@@ -2138,8 +2138,9 @@ class PlatformAPI:
             out["sources"] = [item["original_filename"]]
             out["figures"] = [
                 {"k": "Pages", "v": res.get("total_pages", 0)},
-                {"k": "Invoice references", "v": len(res.get("invoice_numbers") or [])},
-                {"k": "Amounts found", "v": len(res.get("amounts") or [])},
+                {"k": "Invoice references", "v": len((res.get("extracted_fields") or {}).get("invoice_or_ref_numbers") or [])},
+                {"k": "Amounts found", "v": len((res.get("extracted_fields") or {}).get("monetary_amounts") or [])},
+                *([{"k": "Pages not read", "v": len(res["pages_not_read"]), "tone": "warn"}] if res.get("pages_not_read") else []),
             ]
         else:
             raise HttpError(HTTPStatus.BAD_REQUEST, f"{spec['name']} cannot be run on its own.")
@@ -2284,13 +2285,14 @@ class PlatformAPI:
             # Read and identify the PDF or scanned image (OCR if needed) so the
             # client is told what the audit team will see it as, and whether it
             # read cleanly.
-            from audit_agent.tools.pdf_reader import read_document
+            from audit_agent.tools.pdf_reader import pages_note, read_document, used_ocr
             pdf = read_document(item["stored_path"])
             report["readable"] = True
             report["document_type"] = pdf.get("document_label", "Unidentified")
             report["type_confidence"] = pdf.get("document_type_confidence", 0.0)
             report["read_confidence"] = (pdf.get("extraction_confidence") or {}).get("score")
-            report["scanned"] = pdf.get("engine") == "tesseract_ocr"
+            report["scanned"] = used_ocr(pdf)
+            report["issues"] += [{"level": "warning", "text": note, "fix": "Upload a clearer scan of it, or the original digital PDF."} for note in pages_note(pdf)]
             report["pages"] = pdf.get("total_pages", 1)
             if report["type_confidence"] and report["type_confidence"] < 0.4:
                 report["issues"].append({

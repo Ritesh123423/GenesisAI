@@ -218,6 +218,8 @@ def _carry_out(service: Any, prepared: Any, prompt: str, request: str, reference
         files += made
         missing += left
         checked = left
+        used = {t for s in plan.sheets for t in s.tables or [shown[0].name]}
+        missing += [f"the rest of {name}: {why}" for name in dict.fromkeys(f.source.split(" › ")[0] for f in shown if f.name in used) for why in evidence.partly.get(name, [])]
     missing += [f"{line}: this could not be carried out" for line in prepared.looked[1] if line not in prepared.looked[0]]
     if plan.charts and sum(proof.charts for proof in prepared.proofs) < len(plan.charts):
         missing += [f"“{chart.words}”: the chart is not in the workbook" for chart in plan.charts]

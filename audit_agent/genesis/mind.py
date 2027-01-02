@@ -1304,7 +1304,7 @@ def conclude(done: Done, evidence: Evidence) -> None:
     settled = asked and all(s.status == Status.VERIFIED for s in asked if s.kind == "figure")
     done.disputed = [d for s in (asked if settled else done.steps) for d in s.disputed]
     done.limitations = list(dict.fromkeys([*done.understanding.get("missing", []), *(x for s in done.steps for x in s.limitations),
-                                           *(f"Could not be read: {u}" for u in evidence.unread)]))
+                                           *(f"Could not be read: {u}" for u in evidence.unread), *(f"Not read: the rest of {name}: {why}" for name, notes in evidence.partly.items() for why in notes)]))
     if done.understanding.get("find_exceptions") and done.steps and all(s.kind != "test" for s in done.steps):
         done.limitations.append("Only what the lists and columns show by themselves was looked at. No rule or condition was tested, so other errors would not be seen.")
     states = {s.status for s in asked or done.steps}
